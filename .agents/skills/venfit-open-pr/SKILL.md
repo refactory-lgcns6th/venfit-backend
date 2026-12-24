@@ -36,7 +36,7 @@ Run `git fetch origin`, then read the whole `git diff origin/<base>...HEAD`, not
 ## 4. Open it as a draft
 
 1. Push with `git push -u origin HEAD`. Write the body to a temporary file, then run `gh pr create --draft --base <base> --title '<same as the issue title>' --body-file <file>`. If the branch already has a PR, update that one.
-2. Wait for CI with `gh pr checks <PR> --watch`. `no checks reported` right after a push is not a failure; wait a few seconds and retry. On failure, read the log, fix the cause and push again. Never disable or skip a check.
-3. When CI passes, continue with `venfit-self-review`.
+2. Wait for CI with `gh pr checks <PR> --watch`. `no checks reported` right after a push is not a failure; wait a few seconds and retry. On failure, read the log, fix the cause and push again. Never disable or skip a check. On a PR that is already Ready, a failing `self-review` check is expected here; `venfit-self-review` clears it.
+3. When every check other than `self-review` passes, continue with `venfit-self-review`.
 
 Finish by reporting the PR link, the CI result and anything you could not verify.

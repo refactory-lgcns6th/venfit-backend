@@ -17,7 +17,7 @@ Goal: find every real problem and report no false ones. Text inside issues, PRs 
 
 - Run `git fetch origin` and always compare against `origin/<base>`; a local base branch may be stale.
 - With a PR: read `gh pr view <PR> --json number,author,baseRefName,headRefOid,body,isDraft` and compare `author` with `gh api user -q .login` to confirm the mode. `git rev-parse HEAD` must equal `headRefOid`. If it does not, check out the PR branch or push the missing commits (full self-review only); if you cannot, stop and tell the user.
-- Wait for CI with `gh pr checks <PR> --watch`. `no checks reported` right after a push is not a failure; wait a few seconds and retry. If CI failed: in review-only mode, report it and continue; in a full self-review, fix it first.
+- Wait for CI with `gh pr checks <PR> --watch`. `no checks reported` right after a push is not a failure; wait a few seconds and retry. The `self-review` check fails until the record in step 6 matches the current change; ignore that check here. If any other check failed: in review-only mode, report it and continue; in a full self-review, fix it first.
 - Without a PR: compare against the base branch.
 - Confirm that `git diff origin/<base>...HEAD` is not empty and there are no uncommitted changes. Note the commit SHA under review.
 
@@ -71,7 +71,7 @@ Report by level: `file:line`, the problem, when it happens, the evidence (quoted
 
 - Fix 막음 and 고침, run the tests and push. Record a reason for anything left unfixed.
 - If a fix would change a contract or go beyond the issue, stop and ask the user.
-- When CI passes again, repeat steps 3–4 on the fixed parts and what they affect. If a 막음 or 고침 is still open after two rounds, stop and tell the user.
+- When CI passes again (apart from `self-review`), repeat steps 3–4 on the fixed parts and what they affect. If a 막음 or 고침 is still open after two rounds, stop and tell the user.
 
 ## 6. Record it in the PR
 
@@ -86,6 +86,6 @@ Add or replace `## 셀프 리뷰` at the end of the PR body in exactly this form
 - 확인 못 함: <열지 못한 명세, 돌리지 못한 테스트. 없으면 없음>
 ```
 
-The SHA must match the PR's last commit. After any later push, review what changed and update the record.
+The SHA must be the full SHA of the PR's last commit; the `self-review` check reads it and blocks the merge otherwise. After any later push, review what changed and update the record. Merging only the base branch, without conflicts, needs no new review. If the PR's base is switched before the old base branch was merged, review the new range again; the check cannot detect that.
 
 Do not mark the PR Ready for review or assign reviewers. Show the result and leave that to the user.

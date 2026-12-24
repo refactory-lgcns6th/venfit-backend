@@ -2,7 +2,7 @@ name: PR 규칙
 
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
 
 permissions: {}
 
@@ -31,3 +31,35 @@ jobs:
               || { echo "::error::PR 본문에 템플릿 항목이 빠졌습니다: $h"; fail=1; }
           done
           exit $fail
+
+  # draft에서는 건너뛰고, Ready for review가 되면 본문의 셀프 리뷰 기록을 확인한다. 시험: .github/tests/self-review.sh
+  self-review:
+    name: self-review
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 셀프 리뷰 기록 확인
+        env:
+          BASE: ${{ github.event.pull_request.base.ref }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          sha=$(printf '%s' "$BODY" | grep -oE '리뷰한 커밋: *`?[0-9a-f]{40}' | tail -n 1 | grep -oE '[0-9a-f]{40}$' || true)
+          if [ -z "$sha" ]; then
+            echo "::error::PR 본문에 셀프 리뷰 기록이 없습니다. venfit-self-review 스킬을 돌리고 '리뷰한 커밋: <전체 SHA>'를 남기세요."
+            exit 1
+          fi
+          git fetch -q origin "$sha" 2>/dev/null || true
+          # 리뷰한 커밋에 기준 브랜치만 합친 결과가 지금 내용과 같으면 통과시킨다.
+          merged=$(git merge-tree --write-tree "$sha" "$(git merge-base "origin/$BASE" HEAD)" 2>/dev/null) || merged=
+          if [ "$merged" != "$(git rev-parse 'HEAD^{tree}')" ]; then
+            echo "::error::$sha 이후에 바뀐 내용이 있습니다. 바뀐 부분을 셀프 리뷰하고 '리뷰한 커밋'을 $(git rev-parse HEAD)로 고치세요."
+            exit 1
+          fi

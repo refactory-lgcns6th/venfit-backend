@@ -27,7 +27,7 @@
 | draft PR의 CI가 통과했을 때, Ready for review로 바꾸기 전(5~6번) | `.agents/skills/venfit-self-review/SKILL.md` |
 | 리뷰 코멘트가 달렸을 때, 머지하기 전(7~8번) | `.agents/skills/venfit-resolve-review/SKILL.md` |
 
-PR 형식은 `pr-rules` 검사가 확인하며, 통과하지 않으면 머지되지 않음.
+PR 형식은 `pr-rules`, 셀프 리뷰 기록은 `self-review` 검사가 확인하며, 통과하지 않으면 머지되지 않음. `self-review`는 Ready for review인 PR만 보고, 기록한 커밋 뒤에 기준 브랜치만 합친 경우는 통과시킴.
 
 ## 작업 범위
 

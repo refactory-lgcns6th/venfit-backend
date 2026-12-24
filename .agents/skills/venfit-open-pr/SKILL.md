@@ -1,37 +1,40 @@
 ---
 name: venfit-open-pr
-description: 벤핏 레포에서 이슈·브랜치·커밋·draft PR을 규칙대로 만듦. 새 작업을 시작할 때, 커밋할 때, PR을 만들거나 PR 제목·본문을 고칠 때 사용.
+description: Take Venfit work from issue to draft PR following the team rules (issue, branch, commit, PR title and body). Use when starting a task, committing, opening a PR, or editing a PR title or body, e.g. "작업 시작해 줘", "커밋해 줘", "PR 올려 줘".
 ---
 
-# 이슈부터 draft PR까지
+# From issue to draft PR
 
-형식은 루트 `AGENTS.md`의 "작업 순서" 1~4번이 기준. "이 레포"에 예외가 있으면 그쪽이 우선.
+The formats are defined in steps 1–4 of "작업 순서" in the root `AGENTS.md`. Exceptions under "이 레포" win.
 
-## 1. 이슈 확인
+**Language:** write everything people read (issues, commit messages, PR titles and bodies, replies to the user) in Korean. Keep code, identifiers, commands and error text as they are.
 
-- 이슈 번호가 없으면 org 공통 템플릿(작업·버그·계약 변경)대로 이슈 내용을 써서 보여 주고, 사용자가 OK하면 만듦.
-- 이슈의 작업 내용과 완료 조건을 읽음. 애매하면 추측하지 않고 물어봄.
-- API·이벤트·DB를 바꾸는 일이면 계약 변경 이슈와 담당자 OK가 있는지 확인함. 없으면 구현 전에 멈추고 알림.
+## 1. Check the issue
 
-## 2. 브랜치와 커밋
+- No issue number: draft one from the matching org template (작업, 버그, 계약 변경), show it, and create it only after the user approves.
+- Read the task and its completion criteria (완료 조건). If something is ambiguous, ask instead of guessing.
+- If the work changes an API, event or DB schema, confirm that a contract-change issue (계약 변경) exists and the affected owners approved it. If not, stop before implementing and tell the user.
 
-- 기준 브랜치의 최신 상태에서 `종류/이슈번호/내용` 브랜치를 만듦.
-- 커밋 전에 `git status`와 diff를 보고 이 이슈의 변경만 담음. 내가 만들지 않은 변경은 섞지 않고 사용자에게 알림.
-- `.env`, 키, 토큰, 실제 고객사 데이터가 들어가면 커밋하지 않음.
+## 2. Branch and commit
 
-## 3. PR 본문
+- Create the `종류/이슈번호/내용` branch from the latest base branch.
+- Before committing, read `git status` and the diff. Commit only changes that belong to this issue. Leave changes you did not make alone and tell the user about them.
+- Never commit `.env`, keys, tokens or real customer data.
 
-마지막 커밋이 아니라 `git diff <기준>...HEAD` 전체를 읽고 씀. org PR 템플릿(`gh api repos/refactory-lgcns6th/.github/contents/.github/pull_request_template.md -H "Accept: application/vnd.github.raw"`)의 항목을 모두 채움.
+## 3. Write the PR body
 
-- **변경 내용:** 파일 목록이 아니라 무엇이 어떻게 달라지는지, 왜 이렇게 했는지. 리뷰어가 먼저 볼 곳이 있으면 적음.
-- **다른 영역 영향:** 바뀐 API·이벤트·DB·공통 설정과 영향받는 담당. 없으면 "없음".
-- **확인 방법:** 실제로 실행한 명령과 결과만 적음. 실행하지 않은 것은 "확인 못 함"으로 적음.
-- **체크리스트:** 실제로 한 항목만 체크함. 셀프 리뷰는 아직 하지 않았으므로 비워 둠.
+Read the whole `git diff <base>...HEAD`, not just the last commit. Fill in every section of the org template:
+`gh api repos/refactory-lgcns6th/.github/contents/.github/pull_request_template.md -H "Accept: application/vnd.github.raw"`
 
-## 4. draft로 올리기
+- **변경 내용:** what behaves differently and why, not a file list. Say where the reviewer should start if that is not obvious.
+- **다른 영역(서비스) 영향:** changed APIs, events, DB or shared config and who is affected. Otherwise "없음".
+- **확인 방법:** only commands you actually ran, with their results. Mark anything you did not run as "확인 못 함".
+- **체크리스트:** tick only what was really done. Leave the self-review line unticked; it has not happened yet.
 
-1. 본문을 임시 파일에 쓰고 `gh pr create --draft --base <기준> --title '<이슈와 같은 제목>' --body-file <파일>`로 만듦. 이미 PR이 있으면 새로 만들지 않고 고침.
-2. `gh pr checks <PR>`로 CI 결과를 확인함. 실패하면 로그를 읽고 원인을 고쳐 다시 push함. 검사를 끄거나 건너뛰지 않음.
-3. CI가 통과하면 `venfit-self-review`로 넘어감.
+## 4. Open it as a draft
 
-끝나면 PR 링크, CI 결과, 확인하지 못한 것을 알림.
+1. Write the body to a temporary file, then run `gh pr create --draft --base <base> --title '<same as the issue title>' --body-file <file>`. If the branch already has a PR, update that one.
+2. Check CI with `gh pr checks <PR>`. On failure, read the log, fix the cause and push again. Never disable or skip a check.
+3. When CI passes, continue with `venfit-self-review`.
+
+Finish by reporting the PR link, the CI result and anything you could not verify.

@@ -1,6 +1,6 @@
 ---
 name: venfit-self-review
-description: 벤핏 PR을 이슈·명세, 벤핏 규칙, 버그·보안 세 관점으로 셀프 리뷰하고 검증된 지적만 남김. draft PR의 CI가 통과했을 때, Ready for review로 바꾸기 전, 변경 사항 리뷰를 요청받았을 때 사용.
+description: Self-review a Venfit change along three axes (issue and spec, Venfit rules, bugs and security) and keep only verified findings. Use when a draft PR's CI has passed, before marking it Ready for review, or whenever a review of changes is requested, e.g. "리뷰해 줘", "셀프 리뷰 돌려 줘", "PR 마무리해 줘".
 ---
 
-레포 루트의 `.agents/skills/venfit-self-review/SKILL.md`를 읽고 그대로 따름. 내용은 그 파일에서만 고침.
+Read `.agents/skills/venfit-self-review/SKILL.md` at the repository root and follow it exactly. Edit the instructions only in that file.

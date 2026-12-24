@@ -86,6 +86,6 @@ Add or replace `## 셀프 리뷰` at the end of the PR body in exactly this form
 - 확인 못 함: <열지 못한 명세, 돌리지 못한 테스트. 없으면 없음>
 ```
 
-The SHA must be the full SHA of the PR's last commit; the `self-review` check reads it and blocks the merge otherwise. After any later push, review what changed and update the record. Merging only the base branch, without conflicts, needs no new review. If the PR's base is switched before the old base branch was merged, review the new range again; the check cannot detect that.
+The SHA must be the full SHA of the PR's last commit; the `self-review` check reads it and blocks the merge otherwise. After any later push, review what changed and update the record. Merging only the base branch, without conflicts, needs no new review. If the PR's base is switched to another branch, review the new range again unless the old base was already merged into the new one; the check cannot detect that.
 
 Do not mark the PR Ready for review or assign reviewers. Show the result and leave that to the user.

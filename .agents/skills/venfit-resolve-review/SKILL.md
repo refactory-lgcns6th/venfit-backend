@@ -37,7 +37,7 @@ Show the user a short summary of your judgements.
 
 ## 3. Fix
 
-Start with broken behaviour and security. Fix and verify one at a time. Fix the same problem elsewhere too, if it is within this PR's scope. Push, then check CI.
+Start with broken behaviour and security. Fix and verify one at a time. Fix the same problem elsewhere too, if it is within this PR's scope. Push, then check CI. The `self-review` check stays red until step 5.
 
 ## 4. Reply, then resolve
 

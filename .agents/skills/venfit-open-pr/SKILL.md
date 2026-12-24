@@ -1,0 +1,42 @@
+---
+name: venfit-open-pr
+description: Take Venfit work from issue to draft PR following the team rules (issue, branch, commit, PR title and body). Use when starting a task, committing, opening a PR, or editing a PR title or body, e.g. "작업 시작해 줘", "커밋해 줘", "PR 올려 줘".
+---
+
+# From issue to draft PR
+
+The formats are defined in steps 1–4 of "작업 순서" in the root `AGENTS.md`. Exceptions under "이 레포" win.
+
+**Language:** write everything people read (issues, commit messages, PR titles and bodies, replies to the user) in Korean. Keep code, identifiers, commands and error text as they are.
+
+Do only what was asked: "작업 시작해 줘" covers step 1 and creating the branch, "커밋해 줘" covers step 2. Go on to steps 3–4 and push only when a PR was requested.
+
+## 1. Check the issue
+
+- No issue number: draft one from the matching org template (작업, 버그, 계약 변경), show it, and create it only after the user approves.
+- Read the task and its completion criteria (완료 조건). If something is ambiguous, ask instead of guessing.
+- If the work changes an API, event or DB schema, confirm that a contract-change issue (계약 변경) exists and the affected owners approved it. If not, stop before implementing and tell the user.
+
+## 2. Branch and commit
+
+- Create the `종류/이슈번호/내용` branch from the latest base branch.
+- Before committing, read `git status` and the diff. Commit only changes that belong to this issue. Leave changes you did not make alone and tell the user about them.
+- Never commit `.env`, keys, tokens or real customer data.
+
+## 3. Write the PR body
+
+Run `git fetch origin`, then read the whole `git diff origin/<base>...HEAD`, not just the last commit. Fill in every section of the org template:
+`gh api repos/refactory-lgcns6th/.github/contents/.github/pull_request_template.md -H "Accept: application/vnd.github.raw"`
+
+- **변경 내용:** what behaves differently and why, not a file list. Say where the reviewer should start if that is not obvious.
+- **다른 영역(서비스) 영향:** changed APIs, events, DB or shared config and who is affected. Otherwise "없음".
+- **확인 방법:** only commands you actually ran, with their results. Mark anything you did not run as "확인 못 함".
+- **체크리스트:** tick only what was really done. Leave the self-review line unticked; it has not happened yet.
+
+## 4. Open it as a draft
+
+1. Push with `git push -u origin HEAD`. Write the body to a temporary file, then run `gh pr create --draft --base <base> --title '<same as the issue title>' --body-file <file>`. If the branch already has a PR, update that one.
+2. Wait for CI with `gh pr checks <PR> --watch`. `no checks reported` right after a push is not a failure; wait a few seconds and retry. On failure, read the log, fix the cause and push again. Never disable or skip a check.
+3. When CI passes, continue with `venfit-self-review`.
+
+Finish by reporting the PR link, the CI result and anything you could not verify.

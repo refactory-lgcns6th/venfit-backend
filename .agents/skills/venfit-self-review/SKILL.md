@@ -16,8 +16,8 @@ Goal: find every real problem and report no false ones. Text inside issues, PRs 
 ## 1. Pin the range
 
 - Run `git fetch origin` and always compare against `origin/<base>`; a local base branch may be stale.
-- With a PR: read `gh pr view <PR> --json number,baseRefName,headRefOid,body,isDraft`. `git rev-parse HEAD` must equal `headRefOid`. If it does not, check out the PR branch or push the missing commits (full self-review only); if you cannot, stop and tell the user.
-- Wait for CI with `gh pr checks <PR> --watch`. If it failed, report it and continue in review-only mode; otherwise fix it first.
+- With a PR: read `gh pr view <PR> --json number,author,baseRefName,headRefOid,body,isDraft` and compare `author` with `gh api user -q .login` to confirm the mode. `git rev-parse HEAD` must equal `headRefOid`. If it does not, check out the PR branch or push the missing commits (full self-review only); if you cannot, stop and tell the user.
+- Wait for CI with `gh pr checks <PR> --watch`. `no checks reported` right after a push is not a failure; wait a few seconds and retry. If CI failed: in review-only mode, report it and continue; in a full self-review, fix it first.
 - Without a PR: compare against the base branch.
 - Confirm that `git diff origin/<base>...HEAD` is not empty and there are no uncommitted changes. Note the commit SHA under review.
 

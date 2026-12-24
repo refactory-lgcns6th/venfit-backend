@@ -19,6 +19,14 @@
 8. 코멘트가 모두 resolve되고 승인 1명을 받으면 작성자가 최신 `main`을 반영하고, 마지막 커밋의 검사 통과를 확인한 뒤 머지함.
 9. 커밋·PR·댓글에 `Co-Authored-By`, `Generated with` 같은 자동 서명을 넣지 않음.
 
+작업이 아래 때가 되면 사용자가 따로 말하지 않아도 해당 스킬 파일을 읽고 그대로 따름. 스킬 기능이 없는 에이전트도 파일을 직접 열어 읽음.
+
+| 때 | 스킬 |
+|---|---|
+| 작업을 시작하거나 커밋·PR을 만들 때(1~4번) | `.agents/skills/venfit-open-pr/SKILL.md` |
+| draft PR의 CI가 통과했을 때, Ready for review로 바꾸기 전(5~6번) | `.agents/skills/venfit-self-review/SKILL.md` |
+| 리뷰 코멘트가 달렸을 때, 머지하기 전(7~8번) | `.agents/skills/venfit-resolve-review/SKILL.md` |
+
 PR 형식은 `pr-rules` 검사가 확인하며, 통과하지 않으면 머지되지 않음.
 
 ## 작업 범위

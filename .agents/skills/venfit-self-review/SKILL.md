@@ -71,7 +71,7 @@ Report by level: `file:line`, the problem, when it happens, the evidence (quoted
 
 - Fix 막음 and 고침, run the tests and push. Record a reason for anything left unfixed.
 - If a fix would change a contract or go beyond the issue, stop and ask the user.
-- When CI passes again, repeat steps 3–4 on the fixed parts and what they affect. If a 막음 or 고침 is still open after two rounds, stop and tell the user.
+- When CI passes again (apart from `self-review`), repeat steps 3–4 on the fixed parts and what they affect. If a 막음 or 고침 is still open after two rounds, stop and tell the user.
 
 ## 6. Record it in the PR
 
@@ -86,6 +86,6 @@ Add or replace `## 셀프 리뷰` at the end of the PR body in exactly this form
 - 확인 못 함: <열지 못한 명세, 돌리지 못한 테스트. 없으면 없음>
 ```
 
-The SHA must be the full SHA of the PR's last commit; the `self-review` check reads it and blocks the merge otherwise. After any later push, review what changed and update the record. Merging only the base branch, without conflicts, needs no new review.
+The SHA must be the full SHA of the PR's last commit; the `self-review` check reads it and blocks the merge otherwise. After any later push, review what changed and update the record. Merging only the base branch, without conflicts, needs no new review. If the PR's base is switched before the old base branch was merged, review the new range again; the check cannot detect that.
 
 Do not mark the PR Ready for review or assign reviewers. Show the result and leave that to the user.

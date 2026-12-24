@@ -32,7 +32,7 @@ jobs:
           done
           exit $fail
 
-  # draft에서는 건너뛰고, Ready for review가 되면 본문의 셀프 리뷰 기록을 확인한다.
+  # draft에서는 건너뛰고, Ready for review가 되면 본문의 셀프 리뷰 기록을 확인한다. 시험: .github/tests/self-review.sh
   self-review:
     name: self-review
     if: ${{ !github.event.pull_request.draft }}
@@ -41,7 +41,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0

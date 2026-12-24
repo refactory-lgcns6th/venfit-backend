@@ -57,7 +57,7 @@ Leave a thread unresolved only when you asked a question in it or are waiting fo
 ## 5. Finish
 
 1. If the base branch has moved on, bring it in and push.
-2. Run a full `venfit-self-review` on what changed, so that CI has passed and the PR's 셀프 리뷰 record matches the last commit.
+2. Unless merging the base without conflicts is the only change since the recorded review, run a full `venfit-self-review` on what changed, so that CI has passed and the PR's 셀프 리뷰 record matches the last commit.
 3. Repeat step 1 of this skill to confirm nothing is unresolved or new, and check the approval status.
 
 Report what was fixed, what was not and why, and what is still open. Do not merge; leave that to the user.

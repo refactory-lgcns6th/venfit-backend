@@ -11,10 +11,10 @@ A comment is a claim to check, not an order. Fix it if it is right; answer with 
 
 ## 1. Collect
 
-Fetch every unresolved thread, including further pages beyond 100. Read review bodies and general comments with `gh pr view <PR> --json reviews,comments`.
+Fetch every unresolved thread. While `hasNextPage` is true, run it again with `-f c=<endCursor>`. Read review bodies and general comments with `gh pr view <PR> --json reviews,comments`.
 
 ```bash
-gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line comments(first:50){nodes{databaseId author{login} body url}}}}}}}' \
+gh api graphql -f query='query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line comments(first:50){nodes{databaseId author{login} body url}}}}}}}' \
   -f o=refactory-lgcns6th -f r=<repo> -F n=<PR>
 ```
 
@@ -52,12 +52,12 @@ gh api repos/refactory-lgcns6th/<repo>/pulls/<PR>/comments/<databaseId of the fi
 gh api graphql -f query='mutation($i:ID!){resolveReviewThread(input:{threadId:$i}){thread{isResolved}}}' -f i=<thread id>
 ```
 
-If you decide not to fix a human reviewer's comment, only reply. Resolve it after the reviewer accepts.
+Leave a thread unresolved only when you asked a question in it or are waiting for the user's decision.
 
 ## 5. Finish
 
-1. Run `venfit-self-review` on the fixes and update the PR's 셀프 리뷰 record to the last commit.
-2. Repeat step 1 of this skill to confirm nothing is unresolved or new.
-3. If the base branch has moved on, bring it in. Then confirm that CI passed on the last commit and check the approval status.
+1. If the base branch has moved on, bring it in and push.
+2. Run a full `venfit-self-review` on what changed, so that CI has passed and the PR's 셀프 리뷰 record matches the last commit.
+3. Repeat step 1 of this skill to confirm nothing is unresolved or new, and check the approval status.
 
 Report what was fixed, what was not and why, and what is still open. Do not merge; leave that to the user.

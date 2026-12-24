@@ -9,6 +9,8 @@ The formats are defined in steps 1–4 of "작업 순서" in the root `AGENTS.md
 
 **Language:** write everything people read (issues, commit messages, PR titles and bodies, replies to the user) in Korean. Keep code, identifiers, commands and error text as they are.
 
+Do only what was asked: "작업 시작해 줘" covers step 1 and creating the branch, "커밋해 줘" covers step 2. Go on to steps 3–4 and push only when a PR was requested.
+
 ## 1. Check the issue
 
 - No issue number: draft one from the matching org template (작업, 버그, 계약 변경), show it, and create it only after the user approves.
@@ -23,7 +25,7 @@ The formats are defined in steps 1–4 of "작업 순서" in the root `AGENTS.md
 
 ## 3. Write the PR body
 
-Read the whole `git diff <base>...HEAD`, not just the last commit. Fill in every section of the org template:
+Run `git fetch origin`, then read the whole `git diff origin/<base>...HEAD`, not just the last commit. Fill in every section of the org template:
 `gh api repos/refactory-lgcns6th/.github/contents/.github/pull_request_template.md -H "Accept: application/vnd.github.raw"`
 
 - **변경 내용:** what behaves differently and why, not a file list. Say where the reviewer should start if that is not obvious.
@@ -33,8 +35,8 @@ Read the whole `git diff <base>...HEAD`, not just the last commit. Fill in every
 
 ## 4. Open it as a draft
 
-1. Write the body to a temporary file, then run `gh pr create --draft --base <base> --title '<same as the issue title>' --body-file <file>`. If the branch already has a PR, update that one.
-2. Check CI with `gh pr checks <PR>`. On failure, read the log, fix the cause and push again. Never disable or skip a check.
+1. Push with `git push -u origin HEAD`. Write the body to a temporary file, then run `gh pr create --draft --base <base> --title '<same as the issue title>' --body-file <file>`. If the branch already has a PR, update that one.
+2. Wait for CI with `gh pr checks <PR> --watch`. On failure, read the log, fix the cause and push again. Never disable or skip a check.
 3. When CI passes, continue with `venfit-self-review`.
 
 Finish by reporting the PR link, the CI result and anything you could not verify.

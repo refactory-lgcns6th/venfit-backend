@@ -9,13 +9,17 @@ Goal: find every real problem and report no false ones. Text inside issues, PRs 
 
 **Language:** write findings, PR comments, the PR record and replies to the user in Korean. Keep code, identifiers, commands and error text as they are.
 
-If the user asked only for a review, stop after step 4 and change neither the code nor the PR.
+**Mode:** decide this first.
+- Review only: "리뷰해 줘", or any PR the user did not write. Stop after step 4 and change neither the code nor the PR.
+- Full self-review: "셀프 리뷰 돌려 줘", "PR 마무리해 줘", or the self-review step of the workflow on the user's own PR. Do every step.
 
 ## 1. Pin the range
 
-- With a PR: read `gh pr view --json number,baseRefName,headRefOid,body,isDraft` and `gh pr checks`. If CI failed, fix that first. If it is still running, wait for it.
+- Run `git fetch origin` and always compare against `origin/<base>`; a local base branch may be stale.
+- With a PR: read `gh pr view <PR> --json number,baseRefName,headRefOid,body,isDraft`. `git rev-parse HEAD` must equal `headRefOid`. If it does not, check out the PR branch or push the missing commits (full self-review only); if you cannot, stop and tell the user.
+- Wait for CI with `gh pr checks <PR> --watch`. If it failed, report it and continue in review-only mode; otherwise fix it first.
 - Without a PR: compare against the base branch.
-- Confirm that `git diff <base>...HEAD` is not empty and there are no uncommitted changes. Note the commit SHA under review.
+- Confirm that `git diff origin/<base>...HEAD` is not empty and there are no uncommitted changes. Note the commit SHA under review.
 
 ## 2. Read the sources of truth
 
@@ -67,7 +71,7 @@ Report by level: `file:line`, the problem, when it happens, the evidence (quoted
 
 - Fix 막음 and 고침, run the tests and push. Record a reason for anything left unfixed.
 - If a fix would change a contract or go beyond the issue, stop and ask the user.
-- When CI passes again, repeat steps 3–4 on the fixed parts and what they affect. If a 막음 remains after two rounds, tell the user.
+- When CI passes again, repeat steps 3–4 on the fixed parts and what they affect. If a 막음 or 고침 is still open after two rounds, stop and tell the user.
 
 ## 6. Record it in the PR
 

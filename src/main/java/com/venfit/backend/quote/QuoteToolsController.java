@@ -1,0 +1,60 @@
+package com.venfit.backend.quote;
+
+import java.util.UUID;
+
+import com.venfit.backend.common.Data;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/** 견적 에이전트 도구 API (/tools/v1). */
+@RestController
+@RequestMapping("/tools/v1")
+class QuoteToolsController {
+
+	private final Quotes quotes;
+	private final QuoteComparisons comparisons;
+	private final FinalReviews finalReviews;
+
+	QuoteToolsController(Quotes quotes, QuoteComparisons comparisons, FinalReviews finalReviews) {
+		this.quotes = quotes;
+		this.comparisons = comparisons;
+		this.finalReviews = finalReviews;
+	}
+
+	@PostMapping("/quotes/{quoteId}/extract")
+	Data<Quotes.ExtractResponse> extract(
+			@PathVariable UUID quoteId,
+			@RequestHeader(name = "X-Pr-Line-Id", required = false) String headerLineId,
+			@RequestBody(required = false) Quotes.ExtractRequest body) {
+		return new Data<>(quotes.extract(quoteId, body, headerLineId));
+	}
+
+	@PostMapping("/purchase-request-lines/{purchaseRequestLineId}/comparisons")
+	Data<QuoteComparisons.ComparisonResponse> compare(
+			@PathVariable UUID purchaseRequestLineId,
+			@RequestHeader(name = "X-Pr-Line-Id", required = false) String headerLineId,
+			@RequestBody(required = false) QuoteComparisons.CompareRequest body) {
+		return new Data<>(comparisons.compareForTool(purchaseRequestLineId, body, headerLineId));
+	}
+
+	@GetMapping("/purchase-request-lines/{purchaseRequestLineId}/comparisons")
+	Data<QuoteComparisons.ComparisonResponse> latestComparison(
+			@PathVariable UUID purchaseRequestLineId,
+			@RequestHeader(name = "X-Pr-Line-Id", required = false) String headerLineId) {
+		return new Data<>(comparisons.latestForTool(purchaseRequestLineId, headerLineId));
+	}
+
+	@PostMapping("/purchase-request-lines/{purchaseRequestLineId}/final-reviews")
+	Data<FinalReviews.PrepareResponse> prepareFinalReview(
+			@PathVariable UUID purchaseRequestLineId,
+			@RequestHeader(name = "X-Pr-Line-Id", required = false) String headerLineId,
+			@RequestBody FinalReviews.PrepareRequest body) {
+		return new Data<>(finalReviews.prepareForTool(purchaseRequestLineId, body, headerLineId));
+	}
+
+}

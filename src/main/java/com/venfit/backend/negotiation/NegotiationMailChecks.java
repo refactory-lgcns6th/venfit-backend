@@ -1,0 +1,127 @@
+package com.venfit.backend.negotiation;
+
+import java.math.BigDecimal;
+import java.text.Normalizer;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.negotiation.NegotiationSupport.Quote;
+import com.venfit.backend.rfq.NegotiationMailRules;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+
+/** 협상 메일의 내용과 발송 조건. 업체에 다른 업체의 이름이나 금액을 알리지 않는다. */
+@Component
+class NegotiationMailChecks implements NegotiationMailRules {
+
+	private final NegotiationSupport support;
+	private final JdbcClient jdbc;
+
+	NegotiationMailChecks(NegotiationSupport support, JdbcClient jdbc) {
+		this.support = support;
+		this.jdbc = jdbc;
+	}
+
+	private record Party(String name, boolean mine) {
+	}
+
+	private record Amounts(BigDecimal finalAmount, BigDecimal unitPrice, boolean mine) {
+	}
+
+	@Override
+	public boolean check(UUID rfqVendorId, UUID targetVersionId, String subject, String body) {
+		String text = normal(subject + "\n" + body);
+		BigDecimal target = jdbc.sql("SELECT CAST(content ->> 'targetAmount' AS numeric) FROM venfit.draft_version WHERE draft_version_id = ?")
+			.param(targetVersionId)
+			.query(BigDecimal.class)
+			.single();
+		if (namesOther(rfqVendorId, text) || quotesOther(rfqVendorId, target, text)) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "다른 업체의 이름이나 금액은 넣을 수 없습니다.", List.of("subject", "body"));
+		}
+		// 애매하면 법률 검토를 거치게 한다.
+		return support.validQuote(rfqVendorId).map(Quote::finalAmount).filter(now -> target.compareTo(now) >= 0).isEmpty()
+				|| MailPrices.priceTalk(text, known(rfqVendorId));
+	}
+
+	/** 메일에 적혀도 금액이 아닌 이 품목행의 이름·규격·품번·문서번호. */
+	private List<String> known(UUID rfqVendorId) {
+		return jdbc.sql("""
+				SELECT DISTINCT word FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+				JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = r.purchase_request_line_id
+				JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
+				CROSS JOIN LATERAL (VALUES (l.item_name), (l.erp_item_code), (p.erp_pr_no), (v.erp_rfq_no)) AS w (word)
+				WHERE v.rfq_vendor_id = :id AND word IS NOT NULL
+				UNION SELECT s.value #>> '{}' FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+				JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = r.purchase_request_line_id
+				CROSS JOIN LATERAL jsonb_path_query(l.specs, 'strict $.**') AS s (value)
+				WHERE v.rfq_vendor_id = :id AND jsonb_typeof(s.value) IN ('string', 'number')""")
+			.param("id", rfqVendorId).query(String.class).list().stream().map(NegotiationMailChecks::normal).toList();
+	}
+
+	private boolean namesOther(UUID rfqVendorId, String text) {
+		var parties = jdbc.sql("""
+				SELECT c.vendor_name AS name, v.rfq_vendor_id = me.rfq_vendor_id AS mine
+				FROM venfit.rfq_vendor me JOIN venfit.rfq_vendor v ON v.rfq_id = me.rfq_id JOIN common_mirror.vendor c ON c.vendor_id = v.vendor_id
+				WHERE me.rfq_vendor_id = ?""").param(rfqVendorId).query(Party.class).list();
+		String mine = parties.stream().filter(Party::mine).map(p -> company(p.name())).findFirst().orElse("");
+		String compact = text.replaceAll("\\s", "");
+		return parties.stream().filter(p -> !p.mine()).map(p -> company(p.name())).filter(n -> !n.isEmpty())
+			// 이 업체의 이름 안에 다른 업체의 이름이 들어 있을 수 있다.
+			.anyMatch(n -> (mine.contains(n) ? compact.replace(mine, " ") : compact).contains(n));
+	}
+
+	private boolean quotesOther(UUID rfqVendorId, BigDecimal target, String text) {
+		var others = new HashSet<BigDecimal>();
+		var allowed = new HashSet<BigDecimal>();
+		allowed.add(target.stripTrailingZeros());
+		jdbc.sql("""
+				SELECT q.final_amount, q.unit_price, v.rfq_vendor_id = me.rfq_vendor_id AS mine
+				FROM venfit.rfq_vendor me JOIN venfit.rfq_vendor v ON v.rfq_id = me.rfq_id JOIN venfit.quote q ON q.rfq_vendor_id = v.rfq_vendor_id
+				WHERE me.rfq_vendor_id = ?""").param(rfqVendorId).query(Amounts.class).list().forEach(a -> {
+			for (BigDecimal amount : new BigDecimal[] { a.finalAmount(), a.unitPrice() }) {
+				if (amount != null) {
+					(a.mine() ? allowed : others).add(amount.stripTrailingZeros());
+				}
+			}
+		});
+		others.removeAll(allowed);
+		return MailPrices.amounts(text).stream().map(BigDecimal::stripTrailingZeros).anyMatch(others::contains);
+	}
+
+	/** 전각 숫자와 ㈜ 같은 글자를 풀고 보이지 않는 글자를 지워 같은 글자로 만든다. */
+	static String normal(String text) {
+		return Normalizer.normalize(text, Normalizer.Form.NFKC).replaceAll("\\p{Cf}", "").toLowerCase(Locale.ROOT);
+	}
+
+	private static String company(String name) {
+		return normal(name).replaceAll("\\s|\\(주\\)|주식회사|\\(유\\)|유한회사", "");
+	}
+
+	private record Mail(String vendorStatus, boolean targetApproved, boolean priceCutRequested, boolean reviewed, boolean ackRequired, boolean acked) {
+	}
+
+	@Override
+	public void requireSendable(UUID draftVersionId) {
+		Mail mail = jdbc.sql("""
+				SELECT v.status AS vendor_status, n.price_cut_requested, n.legal_review IS NOT NULL AS reviewed,
+				       COALESCE(CAST(n.legal_review ->> 'requiresRiskAck' AS boolean), false) AS ack_required, n.legal_ack_at IS NOT NULL AS acked,
+				       EXISTS (SELECT 1 FROM venfit.approval a WHERE a.draft_version_id = d.basis_draft_version_id AND a.decision = 'APPROVED'
+				               AND a.effect_status = 'VALID') AS target_approved
+				FROM venfit.draft_version n JOIN venfit.draft d ON d.draft_id = n.draft_id JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = d.rfq_vendor_id
+				WHERE n.draft_version_id = ?""").param(draftVersionId).query(Mail.class).single();
+		if (!mail.targetApproved() || !"NEGOTIATING".equals(mail.vendorStatus())) {
+			throw new ApiException(ErrorCode.TARGET_NOT_APPROVED, "협상 목표가 바뀌었거나 협상이 끝났습니다. 목표를 다시 승인해 주세요.");
+		}
+		if (mail.priceCutRequested() && !mail.reviewed()) {
+			throw new ApiException(ErrorCode.LEGAL_REVIEW_REQUIRED, "단가 인하 요청이 있어 법률 근거 검토가 필요합니다.");
+		}
+		if (mail.priceCutRequested() && mail.ackRequired() && !mail.acked()) {
+			throw new ApiException(ErrorCode.LEGAL_ACK_REQUIRED, "검토 결과의 위험·판단 불가 사유를 먼저 확인해 주세요.");
+		}
+	}
+
+}

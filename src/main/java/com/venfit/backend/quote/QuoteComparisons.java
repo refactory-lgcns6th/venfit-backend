@@ -17,6 +17,7 @@ import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Page;
 import com.venfit.backend.quote.QuoteSupport.LineInfo;
+import com.venfit.backend.rfq.RfqLines;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -73,16 +74,16 @@ public class QuoteComparisons {
 
 	/** T-17 POST: 도구 API 비교표 생성·재계산. */
 	@Transactional
-	public ComparisonResponse compareForTool(UUID lineId, CompareRequest req, String headerLineId) {
-		support.checkHeaderLineId(headerLineId, lineId);
+	public ComparisonResponse compareForTool(UUID lineId, CompareRequest req, UUID headerLineId) {
+		RfqLines.requireSameLine(headerLineId, lineId);
 		LineInfo line = support.lockLine(lineId, null);
 		return compareLocked(line, req, "TOOL", "quote.compare");
 	}
 
 	/** T-17 GET: 저장된 최신 비교표만 반환(없으면 404). */
 	@Transactional(readOnly = true)
-	public ComparisonResponse latestForTool(UUID lineId, String headerLineId) {
-		support.checkHeaderLineId(headerLineId, lineId);
+	public ComparisonResponse latestForTool(UUID lineId, UUID headerLineId) {
+		RfqLines.requireSameLine(headerLineId, lineId);
 		LineInfo line = support.findLine(lineId, null);
 		ComparisonHeader header = jdbc.sql("""
 				SELECT quote_comparison_id, purchase_request_line_id, version_no,

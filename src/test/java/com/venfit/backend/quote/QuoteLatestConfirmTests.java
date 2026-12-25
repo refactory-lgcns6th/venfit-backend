@@ -61,7 +61,7 @@ class QuoteLatestConfirmTests {
 
 		UUID m1 = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE", t1, false);
 		UUID q1 = quotes.open(m1);
-		quotes.extract(q1, new Quotes.ExtractRequest(null, m1), null);
+		quotes.extract(q1, new Quotes.ExtractRequest(null, m1), QuoteFixtures.LINE);
 
 		UUID m2 = QuoteFixtures.insertReply(jdbc, setup.v14(), "<v14-same@test>", "sales@v14.example", "RE: v2",
 				"""
@@ -72,7 +72,7 @@ class QuoteLatestConfirmTests {
 				납기: 발주 후 9일 이내 입고 (달력일 기준)
 				""", "REVISED_QUOTE", t1, false, null);
 		UUID q2 = quotes.open(m2);
-		quotes.extract(q2, new Quotes.ExtractRequest(null, m2), null);
+		quotes.extract(q2, new Quotes.ExtractRequest(null, m2), QuoteFixtures.LINE);
 		assertThat(quoteStatus(q2)).isEqualTo("VERSION_CONFIRM_WAIT");
 
 		int tasksBefore = compareTaskCount();
@@ -137,11 +137,11 @@ class QuoteLatestConfirmTests {
 		// v14: q1(VALID) + 뒤에 온 q2(INCOMPLETE) -> q2를 최신으로 확정하면 INCOMPLETE·QUOTE_REVIEW·비교 보류 유지
 		UUID m14a = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE", t1, false);
 		UUID q14a = quotes.open(m14a);
-		quotes.extract(q14a, new Quotes.ExtractRequest(null, m14a), null);
+		quotes.extract(q14a, new Quotes.ExtractRequest(null, m14a), QuoteFixtures.LINE);
 
 		UUID m14b = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V16_no_amount.json", "REVISED_QUOTE", t1.plusHours(1), false);
 		UUID q14b = quotes.open(m14b);
-		quotes.extract(q14b, new Quotes.ExtractRequest(null, m14b), null);
+		quotes.extract(q14b, new Quotes.ExtractRequest(null, m14b), QuoteFixtures.LINE);
 		assertThat(quoteStatus(q14b)).isEqualTo("INCOMPLETE");
 
 		mvc.perform(put("/api/v1/rfq-vendors/{id}/latest-quote", setup.v14())
@@ -161,11 +161,11 @@ class QuoteLatestConfirmTests {
 		// v16: q1(VALID) + q2(INCOMPLETE) + q3(REVIEWING, 미추출) + qLate(late_decision=PENDING)
 		UUID m16a = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), "reply_V16.json", "QUOTE", t1, false);
 		UUID q16a = quotes.open(m16a);
-		quotes.extract(q16a, new Quotes.ExtractRequest(null, m16a), null);
+		quotes.extract(q16a, new Quotes.ExtractRequest(null, m16a), QuoteFixtures.LINE);
 
 		UUID m16b = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), "reply_V16_no_amount.json", "REVISED_QUOTE", t1.plusHours(1), false);
 		UUID q16b = quotes.open(m16b);
-		quotes.extract(q16b, new Quotes.ExtractRequest(null, m16b), null);
+		quotes.extract(q16b, new Quotes.ExtractRequest(null, m16b), QuoteFixtures.LINE);
 
 		UUID m16Unread = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), "reply_V16.json", "REVISED_QUOTE", t1.plusHours(2), false);
 		UUID q16Unread = quotes.open(m16Unread);
@@ -175,7 +175,7 @@ class QuoteLatestConfirmTests {
 			.params(t1.plusHours(2).plusMinutes(30), setup.v16()).update();
 		UUID m16Late = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), "reply_V16.json", "REVISED_QUOTE", t1.plusHours(3), true);
 		UUID q16Late = quotes.open(m16Late);
-		quotes.extract(q16Late, new Quotes.ExtractRequest(null, m16Late), null);
+		quotes.extract(q16Late, new Quotes.ExtractRequest(null, m16Late), QuoteFixtures.LINE);
 
 		// 미추출(REVIEWING)이나 기한 후(PENDING) 견적 선택 -> 422
 		mvc.perform(put("/api/v1/rfq-vendors/{id}/latest-quote", setup.v16())
@@ -215,7 +215,7 @@ class QuoteLatestConfirmTests {
 		// v01: 정상 단일 견적 -> 대상 업체가 아니므로 422
 		UUID m01 = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v01(), "reply_V01.json", "QUOTE", t1, false);
 		UUID q01 = quotes.open(m01);
-		quotes.extract(q01, new Quotes.ExtractRequest(null, m01), null);
+		quotes.extract(q01, new Quotes.ExtractRequest(null, m01), QuoteFixtures.LINE);
 		mvc.perform(put("/api/v1/rfq-vendors/{id}/latest-quote", setup.v01())
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"quoteId\":\"" + q01 + "\"}"))
@@ -225,10 +225,10 @@ class QuoteLatestConfirmTests {
 		// v14: 같은 시각 두 견적으로 VERSION_CONFIRM_WAIT 생성
 		UUID m14a = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE", t1, false);
 		UUID q14a = quotes.open(m14a);
-		quotes.extract(q14a, new Quotes.ExtractRequest(null, m14a), null);
+		quotes.extract(q14a, new Quotes.ExtractRequest(null, m14a), QuoteFixtures.LINE);
 		UUID m14b = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "REVISED_QUOTE", t1, false);
 		UUID q14b = quotes.open(m14b);
-		quotes.extract(q14b, new Quotes.ExtractRequest(null, m14b), null);
+		quotes.extract(q14b, new Quotes.ExtractRequest(null, m14b), QuoteFixtures.LINE);
 
 		// 다른 업체 견적·없는 견적 -> 404, 본문 누락 -> 422
 		mvc.perform(put("/api/v1/rfq-vendors/{id}/latest-quote", setup.v14())

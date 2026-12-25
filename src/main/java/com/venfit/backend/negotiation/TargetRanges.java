@@ -68,9 +68,7 @@ class TargetRanges {
 
 	Range range(UUID headerLineId, UUID rfqVendorId, UUID quoteComparisonId) {
 		Vendor vendor = support.vendor(rfqVendorId);
-		if (headerLineId != null && !headerLineId.equals(vendor.purchaseRequestLineId())) {
-			throw RfqLines.notFound();
-		}
+		RfqLines.requireSameLine(headerLineId, vendor.purchaseRequestLineId());
 		return range(vendor, quoteComparisonId, pastPrice(vendor));
 	}
 

@@ -10,7 +10,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
@@ -34,8 +33,6 @@ public class Handoffs {
 
 	private static final Logger log = LoggerFactory.getLogger(Handoffs.class);
 
-	private static final Pattern HEX_32 = Pattern.compile("^[0-9a-fA-F]{32}$");
-
 	private final JdbcClient jdbc;
 	private final Access access;
 	private final ErpClient erp;
@@ -44,13 +41,6 @@ public class Handoffs {
 	private final QuoteComparisons comparisons;
 	private final ObjectProvider<TransferReconciler> reconcilerProvider;
 	private final TransactionTemplate tx;
-
-	/** 시험 전용 훅: 승인 커밋 직후·A-07 호출 직전 시점에 저장 내용 변조 시나리오를 검증한다. */
-	private volatile Runnable beforeDispatchHook;
-
-	void setBeforeDispatchHook(Runnable hook) {
-		this.beforeDispatchHook = hook;
-	}
 
 	Handoffs(JdbcClient jdbc, Access access, ErpClient erp, Executions executions,
 			HandoffSupport support, QuoteComparisons comparisons, ObjectProvider<TransferReconciler> reconcilerProvider,
@@ -66,9 +56,8 @@ public class Handoffs {
 	}
 
 	/** U-096: 업체 선정과 ERP 전송을 한 번에 승인하고 실행한다. */
-	public SelectOutcome selectAndApprove(UUID lineId, String idempotencyKey, SelectRequest req) {
+	public SelectOutcome selectAndApprove(UUID lineId, String key, SelectRequest req) {
 		CurrentUser buyer = support.requireBuyer();
-		String key = requireHexKey(idempotencyKey);
 		if (req == null || req.quoteComparisonId() == null || req.rfqVendorId() == null
 				|| req.draftId() == null || req.versionNo() == null
 				|| req.approvedPayloadHash() == null || req.approvedPayloadHash().isBlank()) {
@@ -109,9 +98,8 @@ public class Handoffs {
 	}
 
 	/** U-131: 이미 업체를 선정한 품목행의 전송 묶음을 다시 승인해 보낸다(선정 결과·VENDOR_SELECTED 미변경). */
-	public ReapproveResponse reapprove(UUID draftId, String idempotencyKey, ReapproveRequest req) {
+	public ReapproveResponse reapprove(UUID draftId, String key, ReapproveRequest req) {
 		CurrentUser buyer = support.requireBuyer();
-		String key = requireHexKey(idempotencyKey);
 		if (req == null || req.versionNo() == null
 				|| req.approvedPayloadHash() == null || req.approvedPayloadHash().isBlank()) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "필수 요청 항목이 누락되었습니다.");
@@ -143,13 +131,6 @@ public class Handoffs {
 		return new ReapproveResponse(committed.approvalId(), committed.draftId(), committed.executionId(), finalStatus);
 	}
 
-	private String requireHexKey(String idempotencyKey) {
-		if (idempotencyKey == null || !HEX_32.matcher(idempotencyKey.trim()).matches()) {
-			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key는 16진수 32자여야 합니다.");
-		}
-		return idempotencyKey.trim();
-	}
-
 	private void ensureErpReadyForSend(String erpWriteToken, LineInfo line) {
 		ErpClient.PrDetail prDetail = fetchPrForApproval(erpWriteToken, line.erpPrNo());
 		if (prDetail.erpCondition() == null || !prDetail.erpCondition().ready()) {
@@ -161,10 +142,6 @@ public class Handoffs {
 
 	/** 6~8단계 공통: 커밋 뒤 내용·견적·중복 재대조 -> A-07 -> 결과 저장 -> 접수 확인 -> 최종 상태 반환. */
 	private String dispatchAndReconcile(CommitResult committed, UUID tenantId, String erpWriteToken, String key) {
-		Runnable hook = beforeDispatchHook;
-		if (hook != null) {
-			hook.run();
-		}
 		DispatchCheck check = tx.execute(s -> verifyBeforeDispatch(committed, tenantId));
 		if (!check.ok()) {
 			tx.executeWithoutResult(s -> markPreDispatchRejected(committed, tenantId, check.reason()));
@@ -200,11 +177,8 @@ public class Handoffs {
 	}
 
 	/** U-098: 미확인 접수만 조회 전용 토큰으로 대사하고 현재 상태와 업체별 최신 접수를 반환한다. */
-	public ReconcileResponse reconcileForUser(UUID draftId, String idempotencyKey) {
+	public ReconcileResponse reconcileForUser(UUID draftId) {
 		CurrentUser user = support.requireAnyRole(CurrentUser.Role.BUYER, CurrentUser.Role.ADMIN, CurrentUser.Role.OPERATOR);
-		if (idempotencyKey == null || idempotencyKey.isBlank()) {
-			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key가 필요합니다.");
-		}
 		UUID tenantId = support.tenantId();
 		String buyerFilter = HandoffSupport.isOperatorOrAdmin(user) ? null : user.empNo();
 
@@ -226,15 +200,11 @@ public class Handoffs {
 	}
 
 	/** U-099: ERP 전송 승인을 철회한다. 이미 시작했거나 결과를 모르는 접수가 있으면 요청만 기록하고 409를 돌려준다. */
-	public RevokeResponse revokeForBuyer(UUID draftId, String idempotencyKey, RevokeRequest req) {
+	public RevokeResponse revokeForBuyer(UUID draftId, String key, RevokeRequest req) {
 		CurrentUser buyer = support.requireBuyer();
-		if (idempotencyKey == null || idempotencyKey.isBlank()) {
-			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key가 필요합니다.");
-		}
 		if (req == null || req.reason() == null || req.reason().isBlank()) {
 			throw new ApiException(ErrorCode.REASON_REQUIRED, "승인 철회 사유가 필요합니다.");
 		}
-		String key = idempotencyKey.trim();
 		String reason = req.reason().trim();
 		UUID tenantId = support.tenantId();
 

@@ -119,7 +119,6 @@ class MailSends {
 	/** U-054 */
 	Approved approve(UUID draftId, String key, Approve request) {
 		String buyer = lines.buyer();
-		RfqLines.requireKey(key);
 		Version version = drafts.version(draftId, null);
 		var before = previous(version, key, request);
 		if (before.isPresent()) {

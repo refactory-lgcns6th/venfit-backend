@@ -46,7 +46,7 @@ class QuoteNoSeamBootTests {
 
 		UUID quoteId = quotes.open(mailId);
 
-		mvc.perform(post("/tools/v1/quotes/{id}/extract", quoteId)
+		mvc.perform(post("/tools/v1/quotes/{id}/extract", quoteId).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"mailMessageId\":\"" + mailId + "\"}"))
 			.andExpect(status().isServiceUnavailable());

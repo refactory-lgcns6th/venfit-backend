@@ -45,7 +45,6 @@ class NegotiationMails {
 		UUID vendorId = targets.target(targetVersionId).rfqVendorId();
 		UUID lineId = support.vendor(vendorId).purchaseRequestLineId();
 		lines.owned(lineId);
-		RfqLines.requireKey(key);
 		lines.serialize(TASK + "/" + key);
 		var line = lines.lock(lineId);
 		var before = support.before(key, TASK, lineId, Map.of("draftVersionId", targetVersionId));

@@ -23,7 +23,7 @@ class HandoffToolsController {
 	@PostMapping("/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-drafts")
 	Data<TransferDrafts.TransferDraftResponse> prepareTransferDraft(
 			@PathVariable UUID purchaseRequestLineId,
-			@RequestHeader(name = "X-Pr-Line-Id", required = false) String headerLineId) {
+			@RequestHeader("X-Pr-Line-Id") UUID headerLineId) {
 		return new Data<>(transferDrafts.prepareForTool(purchaseRequestLineId, headerLineId));
 	}
 

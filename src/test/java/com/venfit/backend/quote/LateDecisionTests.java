@@ -182,7 +182,7 @@ class LateDecisionTests {
 		UUID mail = QuoteFixtures.insertReply(jdbc, vendor, "<" + UUID.randomUUID() + "@test>", "sales@v14.example", "RE",
 				"품목: 글라스 리프트 핀 (알루미나 세라믹, φ6 x 120mm)\n수량: 2 EA\n합계: 160,000원", "QUOTE", DEADLINE.plusMinutes(30), false, null);
 		UUID incomplete = quotes.open(mail);
-		quotes.extract(incomplete, new Quotes.ExtractRequest(null, mail), null);
+		quotes.extract(incomplete, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
 		var all = List.of(late, later, incomplete);
 		all.forEach(id -> decide(id, key(), "ACCEPTED", "반영"));
 		quotes.confirmLatestQuote(vendor, new Quotes.ConfirmLatestQuoteRequest(later, "확정"));
@@ -228,14 +228,14 @@ class LateDecisionTests {
 		assertThat(decide(late, key(), "ACCEPTED", "반영").status()).isEqualTo(200);
 		assertThat(latest(vendor)).isEqualTo(first);
 		assertThat(vendorStatus()).isEqualTo("QUOTE_REVIEW");
-		quotes.extract(late, new Quotes.ExtractRequest(null, mail), null);
+		quotes.extract(late, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
 		assertThat(latest(vendor)).isEqualTo(late);
 		assertThat(vendorStatus()).isEqualTo("QUOTED");
 
 		UUID pendingMail = mail(other, DEADLINE.plusMinutes(10), "150,000");
 		UUID pending = quotes.open(pendingMail);
 		jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = now() + interval '5 days'").update();
-		quotes.extract(pending, new Quotes.ExtractRequest(null, pendingMail), null);
+		quotes.extract(pending, new Quotes.ExtractRequest(null, pendingMail), QuoteFixtures.LINE);
 		assertThat(count("quote WHERE quote_id = '" + pending + "' AND late_decision = 'PENDING' AND NOT is_latest")).isEqualTo(1);
 	}
 
@@ -312,7 +312,7 @@ class LateDecisionTests {
 	private UUID extracted(UUID rfqVendorId, OffsetDateTime receivedAt, String amount) {
 		UUID mail = mail(rfqVendorId, receivedAt, amount);
 		UUID quote = quotes.open(mail);
-		quotes.extract(quote, new Quotes.ExtractRequest(null, mail), null);
+		quotes.extract(quote, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
 		return quote;
 	}
 

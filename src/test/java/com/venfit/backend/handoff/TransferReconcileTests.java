@@ -228,7 +228,7 @@ class TransferReconcileTests {
 	@Test
 	void dropOnSendThenReconcileRecoversReceiptNosUsesReadOnlyTokenAndRecordsDoneOnce() {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		// 로그에 금액·사유·토큰이 남지 않는지 확인
 		Logger handoffLogger = (Logger) LoggerFactory.getLogger("com.venfit.backend.handoff");
@@ -282,7 +282,7 @@ class TransferReconcileTests {
 	@Test
 	void mixedReceivedRejectedNotFoundBecomesCorrectionWaitAndNotFoundStaysUnknown() {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		dropOnSend = true;
 		submissionOverrides.put("V14", Map.of("status", "RECEIVED", "receiptNo", "8000000901", "revision", 1));
@@ -321,7 +321,7 @@ class TransferReconcileTests {
 	@Test
 	void mismatchedReceivedAmountSetsMatchedFalseAndNotDone() {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		Map<String, Object> badContent = new LinkedHashMap<>();
 		badContent.put("supplierCode", "V14");
@@ -352,7 +352,7 @@ class TransferReconcileTests {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
 
 		// 1) T-22 전송 묶음 초안 준비
-		String draftBody = mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE))
+		String draftBody = mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE).header("X-Pr-Line-Id", HandoffFixtures.LINE))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.targets.length()").value(3))
 			.andReturn().getResponse().getContentAsString();
@@ -414,11 +414,11 @@ class TransferReconcileTests {
 	@Test
 	void u098ReconcilesUnknownUsesReadOnlyTokenHandles503NotFoundPreApprovalAndRoles() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		// 승인 전 묶음(APPROVAL_WAIT): ERP를 부르지 않고 현재 상태를 돌려준다.
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/reconcile", draft.draftId())
-				.header("Idempotency-Key", "any-key-1")
+				.header("Idempotency-Key", "00000000000000000000000000000119")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{}"))
 			.andExpect(status().isOk())
@@ -437,7 +437,7 @@ class TransferReconcileTests {
 
 		// ERP 조회 실패 -> 503 ERP_UNAVAILABLE, 저장된 상태 변경 없음
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/reconcile", draft.draftId())
-				.header("Idempotency-Key", "reconcile-fail")
+				.header("Idempotency-Key", "00000000000000000000000000000120")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{}"))
 			.andExpect(status().isServiceUnavailable())
@@ -452,7 +452,7 @@ class TransferReconcileTests {
 		submissionOverrides.put("V16", Map.of("status", "NOT_FOUND"));
 		TempCommon.user = new CurrentUser("A00001", Set.of(Role.ADMIN));
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/reconcile", draft.draftId())
-				.header("Idempotency-Key", "reconcile-admin")
+				.header("Idempotency-Key", "00000000000000000000000000000121")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{}"))
 			.andExpect(status().isOk())
@@ -465,7 +465,7 @@ class TransferReconcileTests {
 		submissionOverrides.clear();
 		TempCommon.user = new CurrentUser("OP0001", Set.of(Role.OPERATOR));
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/reconcile", draft.draftId())
-				.header("Idempotency-Key", "reconcile-op")
+				.header("Idempotency-Key", "00000000000000000000000000000122")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{}"))
 			.andExpect(status().isOk())
@@ -479,7 +479,7 @@ class TransferReconcileTests {
 		int callsBeforeRepeat = submissionTokens.size();
 		TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/reconcile", draft.draftId())
-				.header("Idempotency-Key", "reconcile-repeat"))
+				.header("Idempotency-Key", "00000000000000000000000000000123"))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.status").value("DONE"));
 		assertThat(submissionTokens).hasSize(callsBeforeRepeat);
@@ -496,24 +496,24 @@ class TransferReconcileTests {
 		// 권한 확인: 다른 BUYER 404, REQUESTER 403, 없는 묶음 404
 		TempCommon.user = new CurrentUser("P99999", Set.of(Role.BUYER));
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/reconcile", draft.draftId())
-				.header("Idempotency-Key", "k"))
+				.header("Idempotency-Key", "00000000000000000000000000000124"))
 			.andExpect(status().isNotFound());
 
 		TempCommon.user = new CurrentUser("M20101", Set.of(Role.REQUESTER));
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/reconcile", draft.draftId())
-				.header("Idempotency-Key", "k"))
+				.header("Idempotency-Key", "00000000000000000000000000000124"))
 			.andExpect(status().isForbidden());
 
 		TempCommon.user = new CurrentUser("A00001", Set.of(Role.ADMIN));
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/reconcile", UUID.randomUUID())
-				.header("Idempotency-Key", "k"))
+				.header("Idempotency-Key", "00000000000000000000000000000124"))
 			.andExpect(status().isNotFound());
 	}
 
 	@Test
 	void correctionWaitU129SendsOnlyRejectedMismatchedAndChangedWithPreviousThenU131ReachesDone() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		// 1차 전송: V14 정상 접수·일치, V01 접수됐으나 금액 불일치(matched=false), V16 ERP 거절(REJECTED)
 		Map<String, Object> mismatchedV01 = new LinkedHashMap<>();
@@ -562,7 +562,7 @@ class TransferReconcileTests {
 
 		// v2 승인 전 U-098 호출 시 APPROVAL_WAIT를 유지하고 v1의 접수 행 3건이 모두 보인다.
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/reconcile", v1.draftId())
-				.header("Idempotency-Key", "check-before-v2"))
+				.header("Idempotency-Key", "00000000000000000000000000000125"))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.status").value("APPROVAL_WAIT"))
 			.andExpect(jsonPath("$.data.receipts.length()").value(3));
@@ -613,7 +613,7 @@ class TransferReconcileTests {
 	@Test
 	void correctionWaitU129IncludesChangedQuoteAfterReceiptWithPrevious() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		submissionOverrides.put("V16", Map.of("status", "REJECTED", "rejectReason", "RETRY"));
 		handoffs.selectAndApprove(HandoffFixtures.LINE, KEY_1,
@@ -646,7 +646,7 @@ class TransferReconcileTests {
 	@Test
 	void patchTwiceBeforeApproveKeepsPreviousInA07AndU131BlocksMissingOrStalePrevious() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		// 1차 전송: V14·V01 정상 접수·일치, V16 거절 -> CORRECTION_WAIT
 		submissionOverrides.put("V16", Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_UNAVAILABLE"));
@@ -707,7 +707,7 @@ class TransferReconcileTests {
 	@Test
 	void lateReconcileOfOldVersionSavesReceiptButKeepsUnapprovedNewVersionApprovalWait() {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		// v1 전송 중 응답 유실 + 초기 reconcile 실패 -> v1 접수 3건 모두 UNKNOWN
 		dropOnSend = true;
@@ -744,7 +744,7 @@ class TransferReconcileTests {
 	@Test
 	void u129ExcludingAllRejectedVendorsMarksDraftDoneAndAllowsLaterU130ForExcludedVendor() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		// 승인 전(접수 0건)에 모두 제외하면 APPROVAL_WAIT를 유지한다.
 		var excludeAll = new TransferDrafts.PatchDraftRequest(List.of(
@@ -796,7 +796,7 @@ class TransferReconcileTests {
 		// 뺀 V16은 나중에 U-130으로 추가 묶음을 만들어 보낼 수 있다.
 		submissionOverrides.clear();
 		String addRes = mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-excluded-v16")
+				.header("Idempotency-Key", "00000000000000000000000000000126")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new TransferDrafts.CreateAdditionalDraftRequest(List.of(setup.rv16())))))
 			.andExpect(status().isOk())
@@ -1009,7 +1009,7 @@ class TransferReconcileTests {
 			submissionOverrides.put(supplier, Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_UNAVAILABLE"));
 		}
 		exclude(send(setup, "CORRECTION_WAIT"), setup.rv01(), setup.rv16());
-		UUID extra = additional("add-1", setup.rv01(), setup.rv16());
+		UUID extra = additional("00000000000000000000000000000201", setup.rv01(), setup.rv16());
 		UUID newer = jdbc.sql("""
 				INSERT INTO venfit.quote (tenant_id, rfq_vendor_id, version_no, relation, mail_message_id, convert_status,
 				    source_locations, field_status, status, is_latest)
@@ -1038,21 +1038,21 @@ class TransferReconcileTests {
 		assertThat(bundleStatus(first)).isEqualTo("CLOSED");
 
 		// 보내기 전에 모두 뺀 추가 묶음도 끝난다
-		UUID second = additional("add-1", setup.rv16());
+		UUID second = additional("00000000000000000000000000000201", setup.rv16());
 		assertThat(exclude(second, setup.rv16())).isEmpty();
 		assertThat(bundleStatus(second)).isEqualTo("CLOSED");
 
 		// 보냈다가 거절된 추가 묶음도 끝나고 다른 업체를 보낼 수 있다
-		UUID third = additional("add-2", setup.rv16());
+		UUID third = additional("00000000000000000000000000000202", setup.rv16());
 		assertThat(approve(third, "66666666666666666666666666666666")).isEqualTo("CORRECTION_WAIT");
 		assertThat(exclude(third, setup.rv16())).isEmpty();
 		assertThat(bundleStatus(third)).isEqualTo("CLOSED");
 		submissionOverrides.clear();
-		assertThat(approve(additional("add-3", setup.rv01()), "77777777777777777777777777777777")).isEqualTo("DONE");
+		assertThat(approve(additional("00000000000000000000000000000203", setup.rv01()), "77777777777777777777777777777777")).isEqualTo("DONE");
 	}
 
 	private UUID send(HandoffFixtures.ReadySetup setup, String expected) {
-		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 		handoffs.selectAndApprove(HandoffFixtures.LINE, KEY_1,
 				new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv14(), "최저가", v1.draftId(), v1.versionNo(), v1.payloadHash()));
 		assertThat(bundleStatus(v1.draftId())).isEqualTo(expected);

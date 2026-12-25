@@ -24,6 +24,7 @@ import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Page;
 import com.venfit.backend.quote.QuoteSupport.LineInfo;
+import com.venfit.backend.rfq.RfqLines;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -53,18 +54,14 @@ public class FinalReviews {
 
 	/** U-090: 최종 검토판 생성. 추천만으로 업체를 확정하지 않는다. */
 	@Transactional
-	public FinalReviewResponse createForBuyer(UUID lineId, String idempotencyKey, FinalReviewRequest req) {
+	public FinalReviewResponse createForBuyer(UUID lineId, String key, FinalReviewRequest req) {
 		CurrentUser buyer = support.requireBuyer();
-		if (idempotencyKey == null || idempotencyKey.isBlank()) {
-			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key 헤더가 필요합니다.");
-		}
 		if (req == null || req.basisQuoteComparisonId() == null) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "기준 비교표 ID가 필요합니다.");
 		}
 		if (req.earlyDecision() != null && req.earlyDecision().reason() != null && req.earlyDecision().reason().indexOf('\0') >= 0) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.");
 		}
-		String key = idempotencyKey.trim();
 		String earlyReason = normalizeReason(req.earlyDecision());
 
 		LineInfo line = support.lockLine(lineId, buyer.empNo());
@@ -176,8 +173,8 @@ public class FinalReviews {
 
 	/** T-21: 최종 검토판 추천 사유 반영. 순위와 기준은 코드가 정하고, 글의 수치·날짜는 비교표와 대조한다. */
 	@Transactional
-	public PrepareResponse prepareForTool(UUID lineId, PrepareRequest req, String headerLineId) {
-		support.checkHeaderLineId(headerLineId, lineId);
+	public PrepareResponse prepareForTool(UUID lineId, PrepareRequest req, UUID headerLineId) {
+		RfqLines.requireSameLine(headerLineId, lineId);
 		if (req == null || req.basisQuoteComparisonId() == null) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "기준 비교표 ID가 필요합니다.");
 		}

@@ -21,6 +21,7 @@ import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.erpclient.ErpType;
 import com.venfit.backend.handoff.HandoffSupport.LineInfo;
 import com.venfit.backend.quote.QuoteComparisons;
+import com.venfit.backend.rfq.RfqLines;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -52,8 +53,8 @@ public class TransferDrafts {
 	}
 
 	/** T-22: 업체별 최신 유효 견적 1건씩으로 ERP 전송 묶음 초안을 준비한다. */
-	public TransferDraftResponse prepareForTool(UUID lineId, String headerLineId) {
-		support.checkHeaderLineId(headerLineId, lineId);
+	public TransferDraftResponse prepareForTool(UUID lineId, UUID headerLineId) {
+		RfqLines.requireSameLine(headerLineId, lineId);
 		UUID tenantId = support.tenantId();
 
 		// 1단계: DB 조회(트랜잭션 밖에서 A-05를 부르기 전에 필요한 정보만 읽는다).
@@ -107,12 +108,9 @@ public class TransferDrafts {
 	}
 
 	/** U-130: 선정 완료 뒤 거래처 등록이 확인된 업체만 담아 추가 전송 묶음을 만든다. */
-	public TransferDraftResponse createAdditionalForBuyer(UUID lineId, String idempotencyKey,
+	public TransferDraftResponse createAdditionalForBuyer(UUID lineId, String key,
 			CreateAdditionalDraftRequest req) {
 		CurrentUser buyer = support.requireBuyer();
-		if (idempotencyKey == null || idempotencyKey.isBlank()) {
-			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key가 필요합니다.");
-		}
 		if (req == null || req.rfqVendorIds() == null || req.rfqVendorIds().isEmpty()) {
 			throw new ApiException(ErrorCode.NO_TARGET_SELECTED, "추가 전송할 업체를 선택해야 합니다.");
 		}
@@ -123,7 +121,6 @@ public class TransferDrafts {
 			}
 		}
 
-		String key = idempotencyKey.trim();
 		String reqHash = support.canonicalHash(Map.of(
 				"lineId", lineId.toString(),
 				"rfqVendorIds", req.rfqVendorIds().stream().map(UUID::toString).sorted().toList()));

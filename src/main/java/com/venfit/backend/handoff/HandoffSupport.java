@@ -70,22 +70,6 @@ class HandoffSupport {
 		return access.tenantId();
 	}
 
-	void checkHeaderLineId(String headerLineId, UUID targetLineId) {
-		if (headerLineId == null || headerLineId.isBlank()) {
-			return;
-		}
-		UUID parsed;
-		try {
-			parsed = UUID.fromString(headerLineId.trim());
-		}
-		catch (IllegalArgumentException e) {
-			throw new ApiException(ErrorCode.VALIDATION_FAILED, "X-Pr-Line-Id 형식이 올바르지 않습니다.");
-		}
-		if (!parsed.equals(targetLineId)) {
-			throw new ApiException(ErrorCode.FORBIDDEN, "요청 헤더의 품목행과 대상 품목행이 다릅니다.");
-		}
-	}
-
 	LineInfo findLine(UUID lineId, String buyerEmpNo) {
 		return line(lineId, buyerEmpNo, "");
 	}

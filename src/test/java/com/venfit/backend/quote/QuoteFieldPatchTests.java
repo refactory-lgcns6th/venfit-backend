@@ -67,7 +67,7 @@ class QuoteFieldPatchTests {
 		UUID mail = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), "reply_V16_no_amount.json", "QUOTE",
 				OffsetDateTime.now(ZoneOffset.UTC).minusHours(1), false);
 		UUID q = quotes.open(mail);
-		quotes.extract(q, new Quotes.ExtractRequest(null, mail), null);
+		quotes.extract(q, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
 		assertThat(quoteStatus(q)).isEqualTo("INCOMPLETE");
 
 		String origSourceLocations = jdbc.sql("SELECT source_locations::text FROM venfit.quote WHERE quote_id = ?")
@@ -126,11 +126,11 @@ class QuoteFieldPatchTests {
 		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, deadline);
 		UUID m14 = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE", deadline.minusDays(1), false);
 		UUID q14 = quotes.open(m14);
-		quotes.extract(q14, new Quotes.ExtractRequest(null, m14), null);
+		quotes.extract(q14, new Quotes.ExtractRequest(null, m14), QuoteFixtures.LINE);
 
 		// 비교표와 최종 검토판 생성
 		var comp = comparisons.compareForBuyer(QuoteFixtures.LINE, new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null));
-		var review = finalReviews.createForBuyer(QuoteFixtures.LINE, "u127-fr-1",
+		var review = finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000145",
 				new FinalReviews.FinalReviewRequest(comp.quoteComparisonId(), null));
 
 		// 1) 필수 아닌 priceTerms 불일치 -> 열만 비우고 VALID 유지
@@ -175,7 +175,7 @@ class QuoteFieldPatchTests {
 
 		// 이전 비교표로 U-090 호출·이전 검토판으로 U-096 선정 호출 모두 409 REVIEW_VERSION_STALE
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
-				.header("Idempotency-Key", "u127-stale-check")
+				.header("Idempotency-Key", "00000000000000000000000000000144")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"basisQuoteComparisonId\":\"" + comp.quoteComparisonId() + "\"}"))
 			.andExpect(status().isConflict())
@@ -232,7 +232,7 @@ class QuoteFieldPatchTests {
 		UUID mailDel = QuoteFixtures.insertReply(jdbc, setup.v14(), "<del-mis@test>", "sales@v14.example", "RE",
 				itemPrefix + "납기: 2027-01-12 입고\n", "QUOTE", t1, false, null);
 		UUID qDel = quotes.open(mailDel);
-		quotes.extract(qDel, new Quotes.ExtractRequest(itemPrefix + "납기: 발주 후 20일 이내 입고 (달력일 기준)\n", mailDel), null);
+		quotes.extract(qDel, new Quotes.ExtractRequest(itemPrefix + "납기: 발주 후 20일 이내 입고 (달력일 기준)\n", mailDel), QuoteFixtures.LINE);
 		assertThat(quoteStatus(qDel)).isEqualTo("INCOMPLETE");
 
 		mvc.perform(patch("/api/v1/quotes/{id}/fields", qDel)
@@ -247,7 +247,7 @@ class QuoteFieldPatchTests {
 		UUID mailItem = QuoteFixtures.insertReply(jdbc, setup.v01(), "<item-mis@test>", "sales@hangyeol.example", "RE",
 				"견적번호: I-1\n품목: 별칭 세라믹 부품\n수량: 2 EA\n합계: 200,000원\n", "QUOTE", t1, false, null);
 		UUID qItem = quotes.open(mailItem);
-		quotes.extract(qItem, new Quotes.ExtractRequest(null, mailItem), null);
+		quotes.extract(qItem, new Quotes.ExtractRequest(null, mailItem), QuoteFixtures.LINE);
 		assertThat(quoteStatus(qItem)).isEqualTo("INCOMPLETE");
 
 		mvc.perform(patch("/api/v1/quotes/{id}/fields", qItem)
@@ -269,7 +269,7 @@ class QuoteFieldPatchTests {
 		// 3) 먼저 온 불완전 견적(t1 - 1h)을 보완 -> 이미 t1 최신 견적이 있으므로 SUPERSEDED
 		UUID mailOld = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V16_no_amount.json", "QUOTE", t1.minusHours(1), false);
 		UUID qOld = quotes.open(mailOld);
-		quotes.extract(qOld, new Quotes.ExtractRequest(null, mailOld), null);
+		quotes.extract(qOld, new Quotes.ExtractRequest(null, mailOld), QuoteFixtures.LINE);
 		mvc.perform(patch("/api/v1/quotes/{id}/fields", qOld)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new Quotes.PatchFieldsRequest(List.of(
@@ -280,7 +280,7 @@ class QuoteFieldPatchTests {
 		// 4) 같은 시각(t1) 불완전 견적을 보완 -> VERSION_CONFIRM_WAIT
 		UUID mailSame = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V16_no_amount.json", "REVISED_QUOTE", t1, false);
 		UUID qSame = quotes.open(mailSame);
-		quotes.extract(qSame, new Quotes.ExtractRequest(null, mailSame), null);
+		quotes.extract(qSame, new Quotes.ExtractRequest(null, mailSame), QuoteFixtures.LINE);
 		mvc.perform(patch("/api/v1/quotes/{id}/fields", qSame)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new Quotes.PatchFieldsRequest(List.of(
@@ -292,7 +292,7 @@ class QuoteFieldPatchTests {
 		jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = ? WHERE rfq_vendor_id = ?").params(t1.plusHours(1), setup.v16()).update();
 		UUID mailLate = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), "reply_V16_no_amount.json", "QUOTE", t1.plusHours(2), true);
 		UUID qLate = quotes.open(mailLate);
-		quotes.extract(qLate, new Quotes.ExtractRequest(null, mailLate), null);
+		quotes.extract(qLate, new Quotes.ExtractRequest(null, mailLate), QuoteFixtures.LINE);
 		mvc.perform(patch("/api/v1/quotes/{id}/fields", qLate)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new Quotes.PatchFieldsRequest(List.of(
@@ -310,7 +310,7 @@ class QuoteFieldPatchTests {
 		UUID mail = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), "reply_V16_no_amount.json", "QUOTE",
 				OffsetDateTime.now(ZoneOffset.UTC), false);
 		UUID q = quotes.open(mail);
-		quotes.extract(q, new Quotes.ExtractRequest(null, mail), null);
+		quotes.extract(q, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
 
 		mvc.perform(patch("/api/v1/quotes/{id}/fields", q)
 				.contentType(MediaType.APPLICATION_JSON)
@@ -338,11 +338,11 @@ class QuoteFieldPatchTests {
 		UUID m14a = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE",
 				OffsetDateTime.now(ZoneOffset.UTC).minusHours(2), false);
 		UUID q14a = quotes.open(m14a);
-		quotes.extract(q14a, new Quotes.ExtractRequest(null, m14a), null);
+		quotes.extract(q14a, new Quotes.ExtractRequest(null, m14a), QuoteFixtures.LINE);
 		UUID m14b = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "REVISED_QUOTE",
 				OffsetDateTime.now(ZoneOffset.UTC).minusHours(1), false);
 		UUID q14b = quotes.open(m14b);
-		quotes.extract(q14b, new Quotes.ExtractRequest(null, m14b), null);
+		quotes.extract(q14b, new Quotes.ExtractRequest(null, m14b), QuoteFixtures.LINE);
 		assertThat(quoteStatus(q14a)).isEqualTo("SUPERSEDED");
 
 		// 대체된 견적(SUPERSEDED) -> 422

@@ -30,6 +30,7 @@ import com.venfit.backend.quote.QuoteExtractor.Field;
 import com.venfit.backend.quote.QuoteExtractor.Fields;
 import com.venfit.backend.quote.QuoteSupport.LineInfo;
 import com.venfit.backend.quote.QuoteSupport.Mismatch;
+import com.venfit.backend.rfq.RfqLines;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -219,10 +220,10 @@ public class Quotes {
 	}
 
 	/** T-16: 견적 추출 및 코드 검증. */
-	public ExtractResponse extract(UUID quoteId, ExtractRequest req, String headerLineId) {
+	public ExtractResponse extract(UUID quoteId, ExtractRequest req, UUID headerLineId) {
 		UUID tenantId = support.tenantId();
 		QuoteContext ctx = loadContext(quoteId, tenantId);
-		support.checkHeaderLineId(headerLineId, ctx.lineId());
+		RfqLines.requireSameLine(headerLineId, ctx.lineId());
 		if (req != null && req.mailMessageId() != null && !req.mailMessageId().equals(ctx.mailMessageId())) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "견적에 연결된 메일과 요청 메일이 다릅니다.");
 		}
@@ -445,9 +446,6 @@ public class Quotes {
 	public LateDecisionResponse decideLate(UUID quoteId, String key, LateDecisionRequest req) {
 		CurrentUser buyer = support.requireBuyer();
 		QuoteLineRef ref = quoteLine(quoteId, buyer.empNo());
-		if (!key.matches("[0-9a-fA-F]{32}")) {
-			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key는 16진수 32자입니다.");
-		}
 		if (req == null || !("ACCEPTED".equals(req.decision()) || "DECLINED".equals(req.decision()))) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "decision은 ACCEPTED 또는 DECLINED입니다.", List.of("decision"));
 		}

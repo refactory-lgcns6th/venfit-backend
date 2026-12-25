@@ -39,7 +39,7 @@ class DodamTransferDraftTests {
 	void vendorsWithoutAnRfqNumberAreTargets() throws Exception {
 		HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
 		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL").update();
-		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE))
+		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE).header("X-Pr-Line-Id", HandoffFixtures.LINE))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.targets.length()").value(3))
 			.andExpect(jsonPath("$.data.excluded.length()").value(0));

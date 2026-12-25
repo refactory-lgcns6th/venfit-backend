@@ -59,7 +59,7 @@ class QuoteComparisonTests {
 	void noQuotesReturns409AndToolGetReturns404BeforeCreation() throws Exception {
 		QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
 
-		mvc.perform(get("/tools/v1/purchase-request-lines/{id}/comparisons", QuoteFixtures.LINE))
+		mvc.perform(get("/tools/v1/purchase-request-lines/{id}/comparisons", QuoteFixtures.LINE).header("X-Pr-Line-Id", QuoteFixtures.LINE))
 			.andExpect(status().isNotFound())
 			.andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
 
@@ -116,7 +116,7 @@ class QuoteComparisonTests {
 		assertThat(workDetailText).doesNotContain("196000");
 
 		// T-17 GET은 저장된 최신 비교표만 돌려준다.
-		mvc.perform(get("/tools/v1/purchase-request-lines/{id}/comparisons", QuoteFixtures.LINE))
+		mvc.perform(get("/tools/v1/purchase-request-lines/{id}/comparisons", QuoteFixtures.LINE).header("X-Pr-Line-Id", QuoteFixtures.LINE))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.quoteComparisonId").value(id1));
 
@@ -187,7 +187,7 @@ class QuoteComparisonTests {
 				납기: 발주 후 10일 이내 입고 (영업일 기준)
 				""", "QUOTE", OffsetDateTime.now(ZoneOffset.UTC), false, null);
 		UUID qBiz = quotes.open(bizMail);
-		quotes.extract(qBiz, new Quotes.ExtractRequest(null, bizMail), null);
+		quotes.extract(qBiz, new Quotes.ExtractRequest(null, bizMail), QuoteFixtures.LINE);
 
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/comparisons", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
@@ -220,7 +220,7 @@ class QuoteComparisonTests {
 		assertThat(held.rows().get(0).finalAmount()).isNull();
 		assertThat(held.rows().stream().filter(r -> r.rfqVendorId().equals(setup.v16())).findFirst().orElseThrow().inclusion()).isEqualTo("INCLUDED");
 
-		quotes.extract(quote, new Quotes.ExtractRequest(null, mail), null);
+		quotes.extract(quote, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
 		var fresh = comparisons.compareForBuyer(QuoteFixtures.LINE, req);
 		assertThat(fresh.rows().get(0).inclusion()).isEqualTo("INCLUDED");
 		assertThat(fresh.rows().get(0).finalAmount()).isEqualTo("220000.00");
@@ -300,11 +300,11 @@ class QuoteComparisonTests {
 				합계: 150,000원
 				납기: 발주 후 5일 이내 입고 (달력일 기준)
 				""", "REVISED_QUOTE", OffsetDateTime.now(ZoneOffset.UTC), true, null);
-		quotes.extract(quotes.open(late14), new Quotes.ExtractRequest(null, late14), null);
+		quotes.extract(quotes.open(late14), new Quotes.ExtractRequest(null, late14), QuoteFixtures.LINE);
 
 		UUID late16 = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), "reply_V16.json", "QUOTE",
 				OffsetDateTime.now(ZoneOffset.UTC), true);
-		quotes.extract(quotes.open(late16), new Quotes.ExtractRequest(null, late16), null);
+		quotes.extract(quotes.open(late16), new Quotes.ExtractRequest(null, late16), QuoteFixtures.LINE);
 
 		var second = comparisons.compareForBuyer(QuoteFixtures.LINE, new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null));
 		assertThat(second.quoteComparisonId()).isEqualTo(first.quoteComparisonId());
@@ -478,7 +478,7 @@ class QuoteComparisonTests {
 	private UUID extractFromResource(UUID rfqVendorId, String resource, OffsetDateTime receivedAt, boolean isLate) throws Exception {
 		UUID mailId = QuoteFixtures.insertReplyFromResource(jdbc, json, rfqVendorId, resource, "QUOTE", receivedAt, isLate);
 		UUID quoteId = quotes.open(mailId);
-		quotes.extract(quoteId, new Quotes.ExtractRequest(null, mailId), null);
+		quotes.extract(quoteId, new Quotes.ExtractRequest(null, mailId), QuoteFixtures.LINE);
 		return quoteId;
 	}
 

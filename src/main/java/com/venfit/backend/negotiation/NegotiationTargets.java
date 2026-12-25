@@ -140,7 +140,6 @@ class NegotiationTargets {
 	TaskRequested request(UUID lineId, String key, TargetsRequest request) {
 		String buyer = lines.buyer();
 		lines.owned(lineId);
-		RfqLines.requireKey(key);
 		if (request.rfqVendorIds() == null || request.rfqVendorIds().isEmpty()) {
 			throw new ApiException(ErrorCode.NO_TARGET_SELECTED, "협상할 업체를 선택해 주세요.");
 		}
@@ -206,9 +205,7 @@ class NegotiationTargets {
 	Saved propose(UUID headerLineId, UUID rfqVendorId, Proposal request) {
 		Vendor vendor = support.vendor(rfqVendorId);
 		UUID lineId = vendor.purchaseRequestLineId();
-		if (headerLineId != null && !headerLineId.equals(lineId)) {
-			throw RfqLines.notFound();
-		}
+		RfqLines.requireSameLine(headerLineId, lineId);
 		requireValues(request.targetAmount(), request.targetDeliveryDate(), request.targetLeadDays());
 		BigDecimal pastPrice = ranges.pastPrice(vendor);
 		return tx.execute(status -> {
@@ -305,7 +302,6 @@ class NegotiationTargets {
 		Target target = target(draftVersionId);
 		UUID lineId = support.vendor(target.rfqVendorId()).purchaseRequestLineId();
 		lines.owned(lineId);
-		RfqLines.requireKey(key);
 		lines.serialize("TARGET_APPROVE/" + key);
 		Line line = lines.lock(lineId);
 		var before = jdbc.sql("""

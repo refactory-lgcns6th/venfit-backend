@@ -1,6 +1,8 @@
 package com.venfit.backend.handoff;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -27,6 +29,7 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.Executions;
 import com.venfit.backend.temp.TempCommon;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -39,7 +42,10 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -126,6 +132,8 @@ class HandoffTests {
 	TransferDrafts transferDrafts;
 	@Autowired
 	Handoffs handoffs;
+	@MockitoSpyBean
+	Executions executions;
 	@Autowired
 	JdbcClient jdbc;
 	@Autowired
@@ -140,20 +148,31 @@ class HandoffTests {
 		dropOnSend = false;
 		sendCalls.set(0);
 		sentPayloads.clear();
-		handoffs.setBeforeDispatchHook(null);
 		TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
 	}
 
 	@AfterEach
 	void restore() {
-		handoffs.setBeforeDispatchHook(null);
 		TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
+	}
+
+	/** 승인이 커밋된 직후, ERP로 보내기 전에 다른 곳에서 바꾼 상황을 만든다. */
+	private void afterApproval(Runnable change) {
+		doAnswer(call -> {
+			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+				@Override
+				public void afterCommit() {
+					CompletableFuture.runAsync(change).join();
+				}
+			});
+			return call.callRealMethod();
+		}).when(executions).start(any());
 	}
 
 	@Test
 	void a07PayloadNeverContainsSelectionReasonOrRankAndRecordsWorkHistory() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		String secretReason = "UNIQUE_SELECTION_REASON_MARKER_9981";
 		var req = new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv14(), secretReason,
@@ -187,7 +206,7 @@ class HandoffTests {
 	@Test
 	void concurrentSameKeyNewKeyAndDifferentVendorsSendA07OnceAndSelectOnce() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		var req1 = new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv14(), "최저가 선정",
 				draft.draftId(), draft.versionNo(), draft.payloadHash());
@@ -212,7 +231,7 @@ class HandoffTests {
 	@Test
 	void erpNotReadyReturns409AndSavesZeroRows() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 		prReady = false;
 
 		var req = new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv14(), "선정 사유",
@@ -236,7 +255,7 @@ class HandoffTests {
 	@ValueSource(strings = { "REVIEWING", "INCOMPLETE", "분류 전" })
 	void unreadNewerReplyBlocksSelectionAndDispatchAndIsExcludedFromDraft(String newerStatus) throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 		var body = json.writeValueAsString(new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv16(), "사유",
 				draft.draftId(), draft.versionNo(), draft.payloadHash()));
 		Runnable reply = "분류 전".equals(newerStatus) ? () -> jdbc.sql("""
@@ -256,15 +275,15 @@ class HandoffTests {
 				.header("Idempotency-Key", KEY_1).contentType(MediaType.APPLICATION_JSON).content(body))
 			.andExpect(status().isConflict())
 			.andExpect(jsonPath("$.error.code").value("REVIEW_VERSION_STALE"));
-		assertThat(transferDrafts.prepareForTool(HandoffFixtures.LINE, null).excluded())
+		assertThat(transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE).excluded())
 			.extracting(TransferDrafts.ExcludedItem::rfqVendorId, TransferDrafts.ExcludedItem::reason)
 			.containsExactly(org.assertj.core.groups.Tuple.tuple(setup.rv14(), "NO_VALID_QUOTE"));
 
 		// 승인한 바로 뒤에 회신이 와도 보내지 않는다
 		jdbc.sql("DELETE FROM venfit.quote WHERE rfq_vendor_id = ? AND status = ?").params(setup.rv14(), newerStatus).update();
 		jdbc.sql("DELETE FROM venfit.mail_message WHERE rfq_vendor_id = ? AND direction = 'IN' AND reply_type IS NULL").param(setup.rv14()).update();
-		var again = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
-		handoffs.setBeforeDispatchHook(reply);
+		var again = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+		afterApproval(reply);
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfers", HandoffFixtures.LINE)
 				.header("Idempotency-Key", KEY_2).contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv16(), "사유",
@@ -277,7 +296,7 @@ class HandoffTests {
 	@Test
 	void newQuoteAfterT22Returns409AndTamperedContentAfterApprovalSendsZeroA07() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		// 1) T-22 뒤에 V14 새 견적판 도착 -> U-096 409 REVIEW_VERSION_STALE
 		UUID q14New = HandoffFixtures.insertValidQuote(jdbc, setup.rv14(), "<m-v14-v2@t>", "V14-Q2",
@@ -300,7 +319,7 @@ class HandoffTests {
 		jdbc.sql("UPDATE venfit.rfq_vendor SET latest_quote_id = ? WHERE rfq_vendor_id = ?").params(setup.q14(), setup.rv14()).update();
 		jdbc.sql("UPDATE venfit.quote SET updated_at = created_at - interval '10 minutes' WHERE quote_id = ?").param(setup.q14()).update();
 
-		handoffs.setBeforeDispatchHook(() -> jdbc.sql("""
+		afterApproval(() -> jdbc.sql("""
 				UPDATE venfit.draft_version
 				SET content = jsonb_set(content, '{prNo}', '"TAMPERED"')
 				WHERE draft_id = ?""")
@@ -323,8 +342,8 @@ class HandoffTests {
 	@ValueSource(strings = { "UPDATE venfit.purchase_request SET status = 'DELETED', deleted_at = now()", HOLD_LINE, HOLD_REQUEST })
 	void requestDeletedOrHeldRightAfterApprovalIsNotSent(String change) throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
-		handoffs.setBeforeDispatchHook(() -> jdbc.sql(change).update());
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+		afterApproval(() -> jdbc.sql(change).update());
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfers", HandoffFixtures.LINE)
 				.header("Idempotency-Key", KEY_1).contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv14(), "사유",
@@ -337,7 +356,7 @@ class HandoffTests {
 	@Test
 	void heldLineIsNotSelectedUntilResumedAndCommonWaitIsNotAHold() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 		var req = new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv14(), "사유", draft.draftId(), draft.versionNo(), draft.payloadHash());
 		jdbc.sql(HOLD_REQUEST).update();
 		// 품목행 재개는 구매요청 전체 보류를 풀지 않는다.
@@ -355,13 +374,13 @@ class HandoffTests {
 	void requestWithoutABuyerIsStillReadByTools() throws Exception {
 		HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
 		jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = NULL").update();
-		assertThat(transferDrafts.prepareForTool(HandoffFixtures.LINE, null).targets()).hasSize(3);
+		assertThat(transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE).targets()).hasSize(3);
 	}
 
 	@Test
 	void keyUsedForAnotherLineIsAConflict() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 		jdbc.sql("""
 				INSERT INTO venfit.purchase_request_line SELECT (jsonb_populate_record(l, '{"purchase_request_line_id":"00000000-0000-0000-0000-0000000000ff","line_no":99,"erp_line_ref":"00099"}')).*
 				FROM venfit.purchase_request_line l WHERE purchase_request_line_id = ?""").param(HandoffFixtures.LINE).update();
@@ -381,7 +400,7 @@ class HandoffTests {
 		REGISTERED.put("V01", false);
 		REGISTERED.put("V16", false);
 
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 		assertThat(draft.targets()).isEmpty();
 		assertThat(draft.excluded()).hasSize(3);
 
@@ -400,14 +419,14 @@ class HandoffTests {
 		assertThat(count("execution")).isZero();
 		assertThat(count("handoff_receipt")).isZero();
 		// 끝난 묶음·선정 완료 뒤에 새 묶음을 만들지 않는다
-		org.assertj.core.api.Assertions.assertThatThrownBy(() -> transferDrafts.prepareForTool(HandoffFixtures.LINE, null))
+		org.assertj.core.api.Assertions.assertThatThrownBy(() -> transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE))
 			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.ALREADY_SELECTED));
 	}
 
 	@Test
 	void connectionDropLeavesAllReceiptsUnknownWithoutResending() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 		dropOnSend = true;
 
 		var req = new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv14(), "최저가",
@@ -454,7 +473,7 @@ class HandoffTests {
 	@Test
 	void u131ReapprovesSelectedDraftWithoutTouchingSelectionAndHandlesReplayConflictAndConcurrency() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		// 선정 전이면 409 NOT_SELECTED
 		var req = new Handoffs.ReapproveRequest(draft.versionNo(), draft.payloadHash());
@@ -525,7 +544,7 @@ class HandoffTests {
 	@Test
 	void u131BlocksStatusErrorsStaleOrTamperedContentUnresolvedOrDuplicateQuoteAndChecksAuth() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 		jdbc.sql("""
 				UPDATE venfit.quote_comparison
 				SET status = 'CONFIRMED', selected_rfq_vendor_id = ?, selected_quote_id = ?,
@@ -656,7 +675,7 @@ class HandoffTests {
 		TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
 
 		// 승인 직후 저장 내용 변조 -> A-07 0건, CORRECTION_WAIT
-		handoffs.setBeforeDispatchHook(() -> jdbc.sql("""
+		afterApproval(() -> jdbc.sql("""
 				UPDATE venfit.draft_version
 				SET content = jsonb_set(content, '{prNo}', '"TAMPERED"')
 				WHERE draft_id = ?""")
@@ -676,7 +695,7 @@ class HandoffTests {
 		REGISTERED.put("V14", false);
 		REGISTERED.put("V01", false);
 		REGISTERED.put("V16", false);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 		jdbc.sql("""
 				UPDATE venfit.quote_comparison
 				SET status = 'CONFIRMED', selected_rfq_vendor_id = ?, selected_quote_id = ?,
@@ -710,11 +729,11 @@ class HandoffTests {
 	@Test
 	void u099RevokesRejectedOrUnstartedApprovalRecordsRequestWhenInProgressAndHandlesErrorsAndConcurrency() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		// 사유 누락 -> 422 REASON_REQUIRED
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/revoke", draft.draftId())
-				.header("Idempotency-Key", "rev-empty")
+				.header("Idempotency-Key", "00000000000000000000000000000101")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"reason\":\"   \"}"))
 			.andExpect(status().isUnprocessableContent())
@@ -722,7 +741,7 @@ class HandoffTests {
 
 		// 승인 전(APPROVAL_WAIT) -> 404
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/revoke", draft.draftId())
-				.header("Idempotency-Key", "rev-none")
+				.header("Idempotency-Key", "00000000000000000000000000000102")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"reason\":\"사유\"}"))
 			.andExpect(status().isNotFound());
@@ -736,7 +755,7 @@ class HandoffTests {
 
 		String inProgressReason = "긴급 단가 재검토 요청";
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/revoke", draft.draftId())
-				.header("Idempotency-Key", "rev-inprog")
+				.header("Idempotency-Key", "00000000000000000000000000000103")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"reason\":\"" + inProgressReason + "\"}"))
 			.andExpect(status().isConflict())
@@ -754,7 +773,7 @@ class HandoffTests {
 		// 실행이 SUCCEEDED이면 409 ALREADY_COMPLETED
 		jdbc.sql("UPDATE venfit.execution SET status = 'SUCCEEDED' WHERE execution_id = ?").param(sent.executionId()).update();
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/revoke", draft.draftId())
-				.header("Idempotency-Key", "rev-succ")
+				.header("Idempotency-Key", "00000000000000000000000000000104")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"reason\":\"취소\"}"))
 			.andExpect(status().isConflict())
@@ -767,8 +786,8 @@ class HandoffTests {
 
 		var revReq = new Handoffs.RevokeRequest("재검토 후 재전송 예정");
 		List<CompletableFuture<UUID>> concurrent = List.of(
-				CompletableFuture.supplyAsync(() -> handoffs.revokeForBuyer(draft.draftId(), "rev-c1", revReq).approvalId()),
-				CompletableFuture.supplyAsync(() -> handoffs.revokeForBuyer(draft.draftId(), "rev-c2", revReq).approvalId()));
+				CompletableFuture.supplyAsync(() -> handoffs.revokeForBuyer(draft.draftId(), "00000000000000000000000000000108", revReq).approvalId()),
+				CompletableFuture.supplyAsync(() -> handoffs.revokeForBuyer(draft.draftId(), "00000000000000000000000000000109", revReq).approvalId()));
 		List<UUID> ids = concurrent.stream().map(CompletableFuture::join).toList();
 		assertThat(ids.get(0)).isEqualTo(ids.get(1));
 		assertThat(count("approval WHERE decision = 'WITHDRAWN'")).isEqualTo(1);
@@ -787,7 +806,7 @@ class HandoffTests {
 
 		// 다시 불러도 처음 결과 반환
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/revoke", draft.draftId())
-				.header("Idempotency-Key", "rev-again")
+				.header("Idempotency-Key", "00000000000000000000000000000105")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"reason\":\"다른 사유\"}"))
 			.andExpect(status().isOk())
@@ -797,7 +816,7 @@ class HandoffTests {
 		// DONE 묶음은 409 ALREADY_COMPLETED
 		jdbc.sql("UPDATE venfit.draft SET status = 'DONE' WHERE draft_id = ?").param(draft.draftId()).update();
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/revoke", draft.draftId())
-				.header("Idempotency-Key", "rev-done")
+				.header("Idempotency-Key", "00000000000000000000000000000106")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"reason\":\"취소\"}"))
 			.andExpect(status().isConflict())
@@ -806,14 +825,14 @@ class HandoffTests {
 		// 권한 확인: 다른 BUYER 404, REQUESTER/ADMIN 403
 		TempCommon.user = new CurrentUser("P99999", Set.of(Role.BUYER));
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/revoke", draft.draftId())
-				.header("Idempotency-Key", "rev-auth")
+				.header("Idempotency-Key", "00000000000000000000000000000107")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"reason\":\"취소\"}"))
 			.andExpect(status().isNotFound());
 
 		TempCommon.user = new CurrentUser("M20101", Set.of(Role.REQUESTER));
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/revoke", draft.draftId())
-				.header("Idempotency-Key", "rev-auth")
+				.header("Idempotency-Key", "00000000000000000000000000000107")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"reason\":\"취소\"}"))
 			.andExpect(status().isForbidden());
@@ -822,7 +841,7 @@ class HandoffTests {
 	@Test
 	void u131BlocksMissingOrMismatchedPreviousAcrossDraftsBeforeSaveAndBeforeDispatch() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 		jdbc.sql("""
 				UPDATE venfit.quote_comparison
 				SET status = 'CONFIRMED', selected_rfq_vendor_id = ?, selected_quote_id = ?,
@@ -869,7 +888,7 @@ class HandoffTests {
 		// 2) A-07 직전 검사: 승인 시점에는 previous가 일치했으나 직후 더 최신 RECEIVED 접수가 생기면 A-07 0건 + CORRECTION_WAIT(REVIEW_VERSION_STALE)
 		var v3WithPrev = transferDrafts.patchForBuyer(draft.draftId(), v2NoPrev.payloadHash(),
 				new TransferDrafts.PatchDraftRequest(List.of()));
-		handoffs.setBeforeDispatchHook(() -> jdbc.sql("""
+		afterApproval(() -> jdbc.sql("""
 				UPDATE venfit.handoff_receipt SET erp_revision = 2 WHERE handoff_receipt_id = ?""")
 			.param(prevRecId).update());
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/approve", draft.draftId())

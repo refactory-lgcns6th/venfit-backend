@@ -50,7 +50,6 @@ class Reinquiries {
 	DraftRequested request(UUID lineId, String key, Reinquiry request) {
 		String buyer = lines.buyer();
 		lines.owned(lineId);
-		RfqLines.requireKey(key);
 		if (request.missingFields() == null || request.missingFields().isEmpty()
 				|| request.missingFields().stream().anyMatch(f -> f == null || !Quotes.PATCHABLE_FIELDS.contains(f))) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "다시 물어볼 견적 항목을 선택해 주세요.", List.of("missingFields"));

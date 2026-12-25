@@ -92,9 +92,7 @@ public class MailDrafts {
 	DraftCreated create(UUID headerLineId, DraftCreate request) {
 		UUID vendorId = request.rfqVendorId();
 		UUID lineId = target(vendorId).purchaseRequestLineId();
-		if (headerLineId != null && !headerLineId.equals(lineId)) {
-			throw RfqLines.notFound();
-		}
+		RfqLines.requireSameLine(headerLineId, lineId);
 		Line line = lines.lock(lineId);
 		Target target = target(vendorId);
 		boolean rfq = "RFQ_MAIL".equals(request.kind());

@@ -72,9 +72,6 @@ class RfqRequests {
 
 	RfqCreated create(UUID lineId, String key, RfqCreate request) {
 		String buyer = lines.owned(lineId).buyerEmpNo();
-		if (key.isBlank()) {
-			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key가 비어 있습니다.");
-		}
 		var before = existing(lineId, key, request);
 		if (before.isPresent()) {
 			return before.get();

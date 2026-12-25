@@ -94,7 +94,6 @@ class LegalReviews {
 		String buyer = lines.buyer();
 		UUID lineId = mail(draftId).purchaseRequestLineId();
 		lines.owned(lineId);
-		RfqLines.requireKey(key);
 		Map<String, Object> payload = Map.of("draftId", draftId, "versionNo", request.versionNo(), "payloadHash", request.payloadHash());
 		lines.serialize(TASK + "/" + key);
 		var line = lines.lock(lineId);
@@ -122,9 +121,7 @@ class LegalReviews {
 	@Transactional
 	ReviewSaved save(UUID headerLineId, UUID draftId, ReviewSave request) {
 		UUID lineId = mail(draftId).purchaseRequestLineId();
-		if (headerLineId != null && !headerLineId.equals(lineId)) {
-			throw RfqLines.notFound();
-		}
+		RfqLines.requireSameLine(headerLineId, lineId);
 		var line = lines.lock(lineId);
 		Mail mail = mail(draftId);
 		requireVersion(mail, request.versionNo(), request.payloadHash());

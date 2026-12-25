@@ -73,13 +73,13 @@ class QuoteExtractionTests {
 		UUID mail = QuoteFixtures.insertReply(jdbc, setup.v14(), "<pdf@test>", "sales@v14.example", "RE", ITEM + "합계: 196,000원" + DELIVERY,
 				"QUOTE", OffsetDateTime.now(ZoneOffset.UTC), false, PDF);
 		UUID quote = quotes.open(mail);
-		assertThatThrownBy(() -> quotes.extract(quote, new Quotes.ExtractRequest(null, mail), null)).isInstanceOf(ApiException.class);
+		assertThatThrownBy(() -> quotes.extract(quote, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE)).isInstanceOf(ApiException.class);
 		assertThat(quoteStatus(quote)).isEqualTo("REVIEWING");
 
-		assertThatThrownBy(() -> quotes.extract(quote, new Quotes.ExtractRequest("s3://venfit/quotes/q1.md", mail), null)).isInstanceOf(ApiException.class);
+		assertThatThrownBy(() -> quotes.extract(quote, new Quotes.ExtractRequest("s3://venfit/quotes/q1.md", mail), QuoteFixtures.LINE)).isInstanceOf(ApiException.class);
 		assertThat(quoteStatus(quote)).isEqualTo("REVIEWING");
 
-		quotes.extract(quote, new Quotes.ExtractRequest(ITEM + "합계: 196,000원" + DELIVERY, mail), null);
+		quotes.extract(quote, new Quotes.ExtractRequest(ITEM + "합계: 196,000원" + DELIVERY, mail), QuoteFixtures.LINE);
 		assertThat(quoteStatus(quote)).isEqualTo("VALID");
 	}
 
@@ -90,7 +90,7 @@ class QuoteExtractionTests {
 		UUID mail = QuoteFixtures.insertReply(jdbc, setup.v14(), "<pdf@test>", "sales@v14.example", "RE", ITEM + "합계: 196,000원" + DELIVERY,
 				"QUOTE", OffsetDateTime.now(ZoneOffset.UTC), false, PDF);
 		UUID quote = quotes.open(mail);
-		quotes.extract(quote, new Quotes.ExtractRequest(ITEM + inPdf + DELIVERY, mail), null);
+		quotes.extract(quote, new Quotes.ExtractRequest(ITEM + inPdf + DELIVERY, mail), QuoteFixtures.LINE);
 		assertThat(quoteStatus(quote)).isEqualTo("INCOMPLETE");
 	}
 
@@ -124,7 +124,7 @@ class QuoteExtractionTests {
 		UUID mail = QuoteFixtures.insertReply(jdbc, vendor, "<" + UUID.randomUUID() + "@test>", "sales@v14.example", "RE", body, "QUOTE",
 				OffsetDateTime.now(ZoneOffset.UTC), false, null);
 		UUID quote = quotes.open(mail);
-		quotes.extract(quote, new Quotes.ExtractRequest(null, mail), null);
+		quotes.extract(quote, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
 		return quoteStatus(quote);
 	}
 
@@ -213,7 +213,7 @@ class QuoteExtractionTests {
 			calls.incrementAndGet();
 			throw new AssertionError("should not be called");
 		};
-		mvc.perform(post("/tools/v1/quotes/{id}/extract", quoteId)
+		mvc.perform(post("/tools/v1/quotes/{id}/extract", quoteId).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"mailMessageId\":\"" + mailId + "\"}"))
 			.andExpect(status().isOk())
@@ -231,7 +231,7 @@ class QuoteExtractionTests {
 		UUID mailNoAmt = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), "reply_V16_no_amount.json", "QUOTE",
 				OffsetDateTime.now(ZoneOffset.UTC), false);
 		UUID qNoAmt = quotes.open(mailNoAmt);
-		mvc.perform(post("/tools/v1/quotes/{id}/extract", qNoAmt)
+		mvc.perform(post("/tools/v1/quotes/{id}/extract", qNoAmt).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"mailMessageId\":\"" + mailNoAmt + "\"}"))
 			.andExpect(status().isOk())
@@ -243,7 +243,7 @@ class QuoteExtractionTests {
 		UUID mailNoDel = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v01(), "reply_V01_no_delivery.json", "QUOTE",
 				OffsetDateTime.now(ZoneOffset.UTC), false);
 		UUID qNoDel = quotes.open(mailNoDel);
-		mvc.perform(post("/tools/v1/quotes/{id}/extract", qNoDel)
+		mvc.perform(post("/tools/v1/quotes/{id}/extract", qNoDel).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"mailMessageId\":\"" + mailNoDel + "\"}"))
 			.andExpect(status().isOk())
@@ -262,7 +262,7 @@ class QuoteExtractionTests {
 		UUID mailUnitOnly = QuoteFixtures.insertReply(jdbc, setup.v14(), "<unit-only@test>", "sales@v14.example", "RE",
 				unitOnlyBody, "QUOTE", OffsetDateTime.now(ZoneOffset.UTC), false, null);
 		UUID qUnitOnly = quotes.open(mailUnitOnly);
-		mvc.perform(post("/tools/v1/quotes/{id}/extract", qUnitOnly)
+		mvc.perform(post("/tools/v1/quotes/{id}/extract", qUnitOnly).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"mailMessageId\":\"" + mailUnitOnly + "\"}"))
 			.andExpect(status().isOk())
@@ -288,7 +288,7 @@ class QuoteExtractionTests {
 					base.moq(), base.priceTerms(), base.paymentTerms(), base.validUntil()));
 		};
 
-		mvc.perform(post("/tools/v1/quotes/{id}/extract", quoteId)
+		mvc.perform(post("/tools/v1/quotes/{id}/extract", quoteId).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"mailMessageId\":\"" + mailId + "\"}"))
 			.andExpect(status().isOk())
@@ -312,7 +312,7 @@ class QuoteExtractionTests {
 				합계: 190,000원 (부가세 별도)
 				납기: 발주 후 10일 이내 입고 (달력일 기준)
 				""";
-		mvc.perform(post("/tools/v1/quotes/{id}/extract", quoteId)
+		mvc.perform(post("/tools/v1/quotes/{id}/extract", quoteId).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new Quotes.ExtractRequest(pdfMd, mailId))))
 			.andExpect(status().isOk())
@@ -336,7 +336,7 @@ class QuoteExtractionTests {
 		UUID mail = QuoteFixtures.insertReply(jdbc, setup.v14(), "<d@test>", "sales@v14.example", "RE", ITEM + "합계: 196,000원\n납기: " + inMail + "\n",
 				"QUOTE", OffsetDateTime.now(ZoneOffset.UTC), false, null);
 		UUID quote = quotes.open(mail);
-		var result = quotes.extract(quote, new Quotes.ExtractRequest(ITEM + "합계: 196,000원\n납기: " + inPdf + "\n", mail), null);
+		var result = quotes.extract(quote, new Quotes.ExtractRequest(ITEM + "합계: 196,000원\n납기: " + inPdf + "\n", mail), QuoteFixtures.LINE);
 		assertThat(quoteStatus(quote)).isEqualTo(expected);
 		assertThat(result.mismatches().stream().anyMatch(m -> m.name().equals("deliveryDate"))).isEqualTo(expected.equals("INCOMPLETE"));
 	}
@@ -362,10 +362,10 @@ class QuoteExtractionTests {
 		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
 		OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
 		UUID newest = quotes.open(QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), "reply_V16.json", "QUOTE", now, false));
-		quotes.extract(newest, null, null);
+		quotes.extract(newest, null, QuoteFixtures.LINE);
 		for (var older : List.of(List.of("reply_V16.json", "SUPERSEDED"), List.of("reply_V16_no_amount.json", "INCOMPLETE"))) {
 			UUID quote = quotes.open(QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), older.getFirst(), "QUOTE", now.minusHours(2), false));
-			quotes.extract(quote, null, null);
+			quotes.extract(quote, null, QuoteFixtures.LINE);
 			assertThat(quoteStatus(quote)).isEqualTo(older.getLast());
 			assertThat(vendorStatus(setup.v16())).isEqualTo("QUOTED");
 			assertThat(quoteStatus(newest)).isEqualTo("VALID");
@@ -379,7 +379,7 @@ class QuoteExtractionTests {
 		for (var reply : List.of(List.of("reply_V16_no_amount.json", "0", "QUOTE_REVIEW"), List.of("reply_V16.json", "2", "QUOTE_REVIEW"),
 				List.of("reply_V16.json", "1", "QUOTE_REVIEW"), List.of("reply_V16.json", "-1", "QUOTED"))) {
 			quotes.extract(quotes.open(QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), reply.getFirst(), "QUOTE",
-					now.minusHours(Integer.parseInt(reply.get(1))), false)), null, null);
+					now.minusHours(Integer.parseInt(reply.get(1))), false)), null, QuoteFixtures.LINE);
 			assertThat(vendorStatus(setup.v16())).as(reply.toString()).isEqualTo(reply.getLast());
 		}
 	}
@@ -390,7 +390,7 @@ class QuoteExtractionTests {
 		UUID mail1 = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE",
 				OffsetDateTime.now(ZoneOffset.UTC).minusDays(2), false);
 		UUID q1 = quotes.open(mail1);
-		quotes.extract(q1, new Quotes.ExtractRequest(null, mail1), null);
+		quotes.extract(q1, new Quotes.ExtractRequest(null, mail1), QuoteFixtures.LINE);
 
 		UUID lateMail = QuoteFixtures.insertReply(jdbc, setup.v14(), "<late-v14@test>", "sales@v14.example", "RE: late",
 				"""
@@ -402,7 +402,7 @@ class QuoteExtractionTests {
 				납기: 발주 후 8일 이내 입고 (달력일 기준)
 				""", "REVISED_QUOTE", OffsetDateTime.now(ZoneOffset.UTC), true, null);
 		UUID qLate = quotes.open(lateMail);
-		quotes.extract(qLate, new Quotes.ExtractRequest(null, lateMail), null);
+		quotes.extract(qLate, new Quotes.ExtractRequest(null, lateMail), QuoteFixtures.LINE);
 
 		var lateRow = jdbc.sql("SELECT status, is_latest, late_decision FROM venfit.quote WHERE quote_id = ?")
 			.param(qLate).query().singleRow();
@@ -425,7 +425,7 @@ class QuoteExtractionTests {
 		TestQuoteSupport.overrideExtractor = (body, md) -> {
 			throw new IllegalStateException("LLM timeout");
 		};
-		mvc.perform(post("/tools/v1/quotes/{id}/extract", quoteId)
+		mvc.perform(post("/tools/v1/quotes/{id}/extract", quoteId).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"mailMessageId\":\"" + mailId + "\"}"))
 			.andExpect(status().isServiceUnavailable());
@@ -433,7 +433,7 @@ class QuoteExtractionTests {
 
 		// EXTRACT_FAILED 상태에서는 다시 부르면 재추출한다.
 		TestQuoteSupport.overrideExtractor = null;
-		mvc.perform(post("/tools/v1/quotes/{id}/extract", quoteId)
+		mvc.perform(post("/tools/v1/quotes/{id}/extract", quoteId).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"mailMessageId\":\"" + mailId + "\"}"))
 			.andExpect(status().isOk())
@@ -449,7 +449,7 @@ class QuoteExtractionTests {
 		// 1) 정상 견적 추출 후 U-070 상세 조회
 		UUID mail1 = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE", t1, false);
 		UUID q1 = quotes.open(mail1);
-		quotes.extract(q1, new Quotes.ExtractRequest(null, mail1), QuoteFixtures.LINE.toString());
+		quotes.extract(q1, new Quotes.ExtractRequest(null, mail1), QuoteFixtures.LINE);
 
 		mvc.perform(get("/api/v1/quotes/{id}", q1))
 			.andExpect(status().isOk())
@@ -472,7 +472,7 @@ class QuoteExtractionTests {
 				납기: 발주 후 9일 이내 입고 (달력일 기준)
 				""", "REVISED_QUOTE", t1, false, null);
 		UUID qSame = quotes.open(mailSameTime);
-		quotes.extract(qSame, new Quotes.ExtractRequest(null, mailSameTime), null);
+		quotes.extract(qSame, new Quotes.ExtractRequest(null, mailSameTime), QuoteFixtures.LINE);
 		assertThat(quoteStatus(qSame)).isEqualTo("VERSION_CONFIRM_WAIT");
 		assertThat(jdbc.sql("SELECT latest_quote_id FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?")
 			.param(setup.v14()).query(UUID.class).single()).isEqualTo(q1);
@@ -487,7 +487,7 @@ class QuoteExtractionTests {
 				납기: 발주 후 10일 이내 입고 (달력일 기준)
 				""", "REVISED_QUOTE", t1.plusMinutes(10), false, null);
 		UUID qWrongQty = quotes.open(mailWrongQty);
-		quotes.extract(qWrongQty, new Quotes.ExtractRequest(null, mailWrongQty), null);
+		quotes.extract(qWrongQty, new Quotes.ExtractRequest(null, mailWrongQty), QuoteFixtures.LINE);
 		assertThat(quoteStatus(qWrongQty)).isEqualTo("INCOMPLETE");
 		assertThat(vendorStatus(setup.v14())).isEqualTo("QUOTE_REVIEW");
 		assertThat(jdbc.sql("SELECT latest_quote_id FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?")
@@ -503,20 +503,23 @@ class QuoteExtractionTests {
 				납기: 발주 후 12일 이내 입고
 				""", "QUOTE", t1, false, null);
 		UUID qUnk = quotes.open(mailUnknownBasis);
-		quotes.extract(qUnk, new Quotes.ExtractRequest(null, mailUnknownBasis), null);
+		quotes.extract(qUnk, new Quotes.ExtractRequest(null, mailUnknownBasis), QuoteFixtures.LINE);
 		mvc.perform(get("/api/v1/quotes/{id}", qUnk))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.status").value("INCOMPLETE"))
 			.andExpect(jsonPath("$.data.leadTimeBasis").value("UNKNOWN"))
 			.andExpect(jsonPath("$.data.missingFields[0]").value("leadTimeBasis"));
 
-		// 5) 도구 헤더 X-Pr-Line-Id 불일치 -> 403
+		// 5) 도구 헤더 X-Pr-Line-Id 불일치 -> 404, 없으면 422
 		mvc.perform(post("/tools/v1/quotes/{id}/extract", q1)
 				.header("X-Pr-Line-Id", UUID.randomUUID().toString())
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{}"))
-			.andExpect(status().isForbidden())
-			.andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
+		mvc.perform(post("/tools/v1/quotes/{id}/extract", q1).contentType(MediaType.APPLICATION_JSON).content("{}"))
+			.andExpect(status().isUnprocessableContent())
+			.andExpect(jsonPath("$.error.details[0]").value("X-Pr-Line-Id"));
 
 		// 6) 권한 확인: 다른 구매 담당자 -> 404, 요청자 역할 -> 403
 		TempCommon.user = new CurrentUser("P99999", Set.of(Role.BUYER));
@@ -565,9 +568,9 @@ class QuoteExtractionTests {
 		assertThat(opened.stream().filter(r -> setup.v01().equals(r.get("rfq_vendor_id"))).findFirst().orElseThrow().get("late_decision")).isNull();
 		assertThat(opened.stream().filter(r -> setup.v16().equals(r.get("rfq_vendor_id"))).findFirst().orElseThrow().get("late_decision")).isNull();
 
-		quotes.extract(q14, new Quotes.ExtractRequest(null, sharedMail), null);
-		quotes.extract(q01, new Quotes.ExtractRequest(null, sharedMail), null);
-		quotes.extract(q16, new Quotes.ExtractRequest(null, sharedMail), null);
+		quotes.extract(q14, new Quotes.ExtractRequest(null, sharedMail), QuoteFixtures.LINE);
+		quotes.extract(q01, new Quotes.ExtractRequest(null, sharedMail), QuoteFixtures.LINE);
+		quotes.extract(q16, new Quotes.ExtractRequest(null, sharedMail), QuoteFixtures.LINE);
 
 		// 기한 지난 v14만 PENDING/비최신, v01·v16은 최신 유효 견적
 		assertThat(jdbc.sql("SELECT is_latest FROM venfit.quote WHERE quote_id = ?").param(q14).query(Boolean.class).single()).isFalse();

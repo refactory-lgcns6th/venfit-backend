@@ -44,6 +44,9 @@ public abstract class RfqApiTest {
 		registry.add("venfit.files.dir", () -> "build/test-files");
 	}
 
+	/** 도구 API를 부르는 실행의 품목행. */
+	protected String toolLine = LINE;
+
 	@Autowired
 	protected MockMvc mvc;
 	@Autowired
@@ -92,12 +95,16 @@ public abstract class RfqApiTest {
 	}
 
 	protected Reply read(String path) {
-		return call(get(path));
+		return call(line(path, get(path)));
 	}
 
 	protected Reply write(String path, String key, Object body) {
-		var request = post(path).contentType("application/json").content(json.writeValueAsString(body));
+		var request = line(path, post(path)).contentType("application/json").content(json.writeValueAsString(body));
 		return call(key == null ? request : request.header("Idempotency-Key", key));
+	}
+
+	private MockHttpServletRequestBuilder line(String path, MockHttpServletRequestBuilder request) {
+		return path.startsWith("/tools/") ? request.header("X-Pr-Line-Id", toolLine) : request;
 	}
 
 	protected static String key() {

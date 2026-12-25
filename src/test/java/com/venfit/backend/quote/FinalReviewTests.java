@@ -74,7 +74,7 @@ class FinalReviewTests {
 				new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null));
 
 		String resp = mvc.perform(post("/api/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
-				.header("Idempotency-Key", "fr-key-1")
+				.header("Idempotency-Key", "00000000000000000000000000000127")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"basisQuoteComparisonId\":\"" + comp.quoteComparisonId() + "\"}"))
 			.andExpect(status().isOk())
@@ -113,7 +113,7 @@ class FinalReviewTests {
 				합계: 150,000원
 				납기: 발주 후 30일 이내 입고 (달력일 기준)
 				""", "QUOTE", OffsetDateTime.now(ZoneOffset.UTC).minusDays(2), false, null);
-		quotes.extract(quotes.open(mailLateDelivery), new Quotes.ExtractRequest(null, mailLateDelivery), null);
+		quotes.extract(quotes.open(mailLateDelivery), new Quotes.ExtractRequest(null, mailLateDelivery), QuoteFixtures.LINE);
 
 		// V01: 더 비싸지만(208,000원) 희망 입고일 충족 (14일 -> 2027-01-15 <= 2027-01-20)
 		extractFromResource(setup.v01(), "reply_V01.json", OffsetDateTime.now(ZoneOffset.UTC).minusDays(2));
@@ -125,7 +125,7 @@ class FinalReviewTests {
 				new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null));
 
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
-				.header("Idempotency-Key", "fr-late-del")
+				.header("Idempotency-Key", "00000000000000000000000000000128")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"basisQuoteComparisonId\":\"" + comp.quoteComparisonId() + "\"}"))
 			.andExpect(status().isOk())
@@ -152,7 +152,7 @@ class FinalReviewTests {
 				합계: 190,000원
 				납기: 발주 후 15일 이내 입고 (달력일 기준)
 				""", "QUOTE", OffsetDateTime.now(ZoneOffset.UTC).minusDays(2), false, null);
-		quotes.extract(quotes.open(m14), new Quotes.ExtractRequest(null, m14), null);
+		quotes.extract(quotes.open(m14), new Quotes.ExtractRequest(null, m14), QuoteFixtures.LINE);
 
 		UUID m16 = QuoteFixtures.insertReply(jdbc, setup.v16(), "<pref-16@test>", "sales@v16.example", "RE",
 				"""
@@ -162,14 +162,14 @@ class FinalReviewTests {
 				합계: 202,000원
 				납기: 발주 후 5일 이내 입고 (달력일 기준)
 				""", "QUOTE", OffsetDateTime.now(ZoneOffset.UTC).minusDays(2), false, null);
-		quotes.extract(quotes.open(m16), new Quotes.ExtractRequest(null, m16), null);
+		quotes.extract(quotes.open(m16), new Quotes.ExtractRequest(null, m16), QuoteFixtures.LINE);
 
 		var comp = comparisons.compareForBuyer(QuoteFixtures.LINE,
 				new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null));
 
 		// 1) 유효 9건 + 최저가·최단납기 동일업체 2건(제외됨) -> 10건 미만이므로 BASE
 		insertConfirmedHistory(9, 0, 2);
-		var res9 = finalReviews.createForBuyer(QuoteFixtures.LINE, "pref-9",
+		var res9 = finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000134",
 				new FinalReviews.FinalReviewRequest(comp.quoteComparisonId(), null));
 		assertThat(res9.rankingBasis()).isEqualTo("BASE");
 		assertThat(res9.rows().get(0).vendorId()).isEqualTo(1014L);
@@ -177,14 +177,14 @@ class FinalReviewTests {
 		// 2) 6:4 (납기 6건, 가격 4건) -> BASE
 		clearHistory();
 		insertConfirmedHistory(4, 6, 1);
-		var res64 = finalReviews.createForBuyer(QuoteFixtures.LINE, "pref-64",
+		var res64 = finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000135",
 				new FinalReviews.FinalReviewRequest(comp.quoteComparisonId(), null));
 		assertThat(res64.rankingBasis()).isEqualTo("BASE");
 
 		// 3) 7:3 (납기 7건, 가격 3건) -> LEAD_TIME_FIRST (빠른 V16이 1위!)
 		clearHistory();
 		insertConfirmedHistory(3, 7, 1);
-		var resLead73 = finalReviews.createForBuyer(QuoteFixtures.LINE, "pref-lead-73",
+		var resLead73 = finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000136",
 				new FinalReviews.FinalReviewRequest(comp.quoteComparisonId(), null));
 		assertThat(resLead73.rankingBasis()).isEqualTo("LEAD_TIME_FIRST");
 		assertThat(resLead73.rows().get(0).vendorId()).isEqualTo(1016L);
@@ -193,7 +193,7 @@ class FinalReviewTests {
 		// 4) 7:3 (가격 7건, 납기 3건) -> PRICE_FIRST (싼 V14가 1위!)
 		clearHistory();
 		insertConfirmedHistory(7, 3, 0);
-		var resPrice73 = finalReviews.createForBuyer(QuoteFixtures.LINE, "pref-price-73",
+		var resPrice73 = finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000137",
 				new FinalReviews.FinalReviewRequest(comp.quoteComparisonId(), null));
 		assertThat(resPrice73.rankingBasis()).isEqualTo("PRICE_FIRST");
 		assertThat(resPrice73.rows().get(0).vendorId()).isEqualTo(1014L);
@@ -208,7 +208,7 @@ class FinalReviewTests {
 
 		// 회신 기한 전 + 미회신 업체(V01, V16) 존재 -> earlyDecision.reason 없으면 422 REASON_REQUIRED
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
-				.header("Idempotency-Key", "early-missing")
+				.header("Idempotency-Key", "00000000000000000000000000000129")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"basisQuoteComparisonId\":\"" + comp1.quoteComparisonId() + "\"}"))
 			.andExpect(status().isUnprocessableEntity())
@@ -217,7 +217,7 @@ class FinalReviewTests {
 		// 협상 중인 업체가 있으면 409 NEGOTIATION_NOT_CLOSED
 		jdbc.sql("UPDATE venfit.rfq_vendor SET status = 'NEGOTIATING' WHERE rfq_vendor_id = ?").param(setup.v14()).update();
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
-				.header("Idempotency-Key", "nego-open")
+				.header("Idempotency-Key", "00000000000000000000000000000130")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"basisQuoteComparisonId\":\"" + comp1.quoteComparisonId() + "\",\"earlyDecision\":{\"reason\":\"긴급 발주\"}}"))
 			.andExpect(status().isConflict())
@@ -237,7 +237,7 @@ class FinalReviewTests {
 		// 새 견적판이 온 뒤 예전 비교표로 U-090 -> 409 REVIEW_VERSION_STALE
 		extractFromResource(setup.v16(), "reply_V16.json", OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(5));
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
-				.header("Idempotency-Key", "stale-after-new-quote")
+				.header("Idempotency-Key", "00000000000000000000000000000131")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"basisQuoteComparisonId\":\"" + comp1.quoteComparisonId() + "\",\"earlyDecision\":{\"reason\":\"긴급 진행\"}}"))
 			.andExpect(status().isConflict())
@@ -248,7 +248,7 @@ class FinalReviewTests {
 	void authChecksReturn403ForRequesterAnd404ForOtherBuyer() throws Exception {
 		TempCommon.user = new CurrentUser("M20101", Set.of(Role.REQUESTER));
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
-				.header("Idempotency-Key", "auth-req")
+				.header("Idempotency-Key", "00000000000000000000000000000132")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"basisQuoteComparisonId\":\"" + UUID.randomUUID() + "\"}"))
 			.andExpect(status().isForbidden())
@@ -256,7 +256,7 @@ class FinalReviewTests {
 
 		TempCommon.user = new CurrentUser("P99999", Set.of(Role.BUYER));
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
-				.header("Idempotency-Key", "auth-other")
+				.header("Idempotency-Key", "00000000000000000000000000000133")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"basisQuoteComparisonId\":\"" + UUID.randomUUID() + "\"}"))
 			.andExpect(status().isNotFound())
@@ -296,7 +296,7 @@ class FinalReviewTests {
 		// 비교표에 없는 금액(180,000원) -> 422 VALIDATION_FAILED
 		var badNumReq = new FinalReviews.PrepareRequest(comp.quoteComparisonId(), List.of(
 				new FinalReviews.ExplanationInput(setup.v14(), "최종 금액 180,000원입니다.", List.of("ev-1"))));
-		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
+		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(badNumReq)))
 			.andExpect(status().isUnprocessableEntity())
@@ -305,7 +305,7 @@ class FinalReviewTests {
 		// 비교표에 없는 날짜(2027-01-09) -> 422 VALIDATION_FAILED
 		var badDateReq = new FinalReviews.PrepareRequest(comp.quoteComparisonId(), List.of(
 				new FinalReviews.ExplanationInput(setup.v14(), "예상 입고일은 2027-01-09입니다.", List.of("ev-1"))));
-		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
+		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(badDateReq)))
 			.andExpect(status().isUnprocessableEntity())
@@ -319,7 +319,7 @@ class FinalReviewTests {
 		var basis = comparisons.compareForBuyer(QuoteFixtures.LINE, new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null)).quoteComparisonId();
 		assertThat(prepare(basis, setup.v14(), "최종 금액 196,000원입니다.")).isEqualTo("REASON_REQUIRED");
 
-		finalReviews.createForBuyer(QuoteFixtures.LINE, "early-1",
+		finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000138",
 				new FinalReviews.FinalReviewRequest(basis, new FinalReviews.EarlyDecisionInput("납기가 급함")));
 		assertThat(prepare(basis, setup.v14(), "φ6 x 120mm 2EA를 196,000KRW에 냅니다. 최종 금액은 196,000.")).isEqualTo("OK");
 		for (String right : List.of("납기 10일 만족", "수량 2 EA 원형 핀", "2개를 1위로 추천", "단가 98,000원 x 2EA", "196,000 만족", "최종 금액 1위", "최종 금액 2 EA 기준 196,000원", "₩196,000", "납기 10일로 만족")) {
@@ -336,11 +336,11 @@ class FinalReviewTests {
 		extractFromResource(setup.v14(), "reply_V14.json", OffsetDateTime.now(ZoneOffset.UTC).minusDays(2));
 		var basis = comparisons.compareForBuyer(QuoteFixtures.LINE, new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null)).quoteComparisonId();
 		var request = new FinalReviews.FinalReviewRequest(basis, null);
-		var first = finalReviews.createForBuyer(QuoteFixtures.LINE, "k1", request);
+		var first = finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000139", request);
 		assertThat(prepare(basis, setup.v14(), "최종 금액 196,000원입니다.")).isEqualTo("OK");
 		jdbc.sql("UPDATE venfit.quote_comparison SET status = 'CONFIRMED', selected_rfq_vendor_id = ?, selected_quote_id = (SELECT latest_quote_id FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?), selected_at = now(), selected_by = 'P20101', selection_reason = '사유' WHERE quote_comparison_id = ?")
 			.params(setup.v14(), setup.v14(), first.quoteComparisonId()).update();
-		assertThat(finalReviews.createForBuyer(QuoteFixtures.LINE, "k2", request).quoteComparisonId()).isEqualTo(first.quoteComparisonId());
+		assertThat(finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000140", request).quoteComparisonId()).isEqualTo(first.quoteComparisonId());
 		assertThat(prepare(basis, setup.v14(), "바꾼 설명")).isEqualTo("OK");
 		assertThat(finalReviews.detailForBuyer(first.quoteComparisonId()).rows().getFirst().reason()).isEqualTo("최종 금액 196,000원입니다.");
 	}
@@ -359,11 +359,11 @@ class FinalReviewTests {
 
 		extractFromResource(setup.v14(), "reply_V14.json", OffsetDateTime.now(ZoneOffset.UTC).minusDays(2));
 		var c1 = comparisons.compareForBuyer(QuoteFixtures.LINE, new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null));
-		var r2 = finalReviews.createForBuyer(QuoteFixtures.LINE, "u091-1", new FinalReviews.FinalReviewRequest(c1.quoteComparisonId(), null));
+		var r2 = finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000141", new FinalReviews.FinalReviewRequest(c1.quoteComparisonId(), null));
 		var c3 = comparisons.compareForBuyer(QuoteFixtures.LINE, new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 2), null));
-		var r4 = finalReviews.createForBuyer(QuoteFixtures.LINE, "u091-2", new FinalReviews.FinalReviewRequest(c3.quoteComparisonId(), null));
+		var r4 = finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000142", new FinalReviews.FinalReviewRequest(c3.quoteComparisonId(), null));
 		var c5 = comparisons.compareForBuyer(QuoteFixtures.LINE, new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 3), null));
-		var r6 = finalReviews.createForBuyer(QuoteFixtures.LINE, "u091-3", new FinalReviews.FinalReviewRequest(c5.quoteComparisonId(), null));
+		var r6 = finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000143", new FinalReviews.FinalReviewRequest(c5.quoteComparisonId(), null));
 
 		// 최신순 + 페이징 (COMPARISON 판 v1·v3·v5는 제외)
 		String page1 = mvc.perform(get("/api/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
@@ -437,7 +437,7 @@ class FinalReviewTests {
 	private String prepare(UUID basis, UUID vendor, String text) {
 		try {
 			finalReviews.prepareForTool(QuoteFixtures.LINE,
-					new FinalReviews.PrepareRequest(basis, List.of(new FinalReviews.ExplanationInput(vendor, text, List.of()))), null);
+					new FinalReviews.PrepareRequest(basis, List.of(new FinalReviews.ExplanationInput(vendor, text, List.of()))), QuoteFixtures.LINE);
 			return "OK";
 		}
 		catch (com.venfit.backend.common.ApiException e) {
@@ -545,7 +545,7 @@ class FinalReviewTests {
 	private UUID extractFromResource(UUID rfqVendorId, String resource, OffsetDateTime receivedAt) throws Exception {
 		UUID mailId = QuoteFixtures.insertReplyFromResource(jdbc, json, rfqVendorId, resource, "QUOTE", receivedAt, false);
 		UUID quoteId = quotes.open(mailId);
-		quotes.extract(quoteId, new Quotes.ExtractRequest(null, mailId), null);
+		quotes.extract(quoteId, new Quotes.ExtractRequest(null, mailId), QuoteFixtures.LINE);
 		return quoteId;
 	}
 

@@ -39,20 +39,20 @@ class RfqToolController {
 
 	/** T-14 */
 	@PostMapping("/mail-drafts")
-	Data<DraftCreated> createDraft(@RequestHeader(name = LINE, required = false) UUID lineId, @Valid @RequestBody DraftCreate request) {
+	Data<DraftCreated> createDraft(@RequestHeader(LINE) UUID lineId, @Valid @RequestBody DraftCreate request) {
 		return new Data<>(drafts.create(lineId, request));
 	}
 
 	/** T-15 */
 	@GetMapping("/rfqs/{rfqId}/replies")
-	Data<List<ToolReply>> replies(@RequestHeader(name = LINE, required = false) UUID lineId, @PathVariable UUID rfqId, @RequestParam(required = false) UUID rfqVendorId,
+	Data<List<ToolReply>> replies(@RequestHeader(LINE) UUID lineId, @PathVariable UUID rfqId, @RequestParam(required = false) UUID rfqVendorId,
 			@RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE_TIME) OffsetDateTime since) {
 		return new Data<>(replies.forAgent(lineId, rfqId, rfqVendorId, since));
 	}
 
 	/** T-31 */
 	@PostMapping("/received-messages/{mailMessageId}/classify")
-	Data<Classified> classify(@RequestHeader(name = LINE, required = false) UUID lineId, @PathVariable UUID mailMessageId) {
+	Data<Classified> classify(@RequestHeader(LINE) UUID lineId, @PathVariable UUID mailMessageId) {
 		return new Data<>(replies.classify(lineId, mailMessageId));
 	}
 

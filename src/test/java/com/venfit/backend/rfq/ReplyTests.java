@@ -101,7 +101,7 @@ class ReplyTests extends RfqApiTest {
 		// 후보가 하나도 없는 회신은 ERP가 보여 주는 구매 담당자 모두에게 보인다.
 		String unknown = "/api/v1/received-messages/" + value("SELECT mail_message_id FROM venfit.mail_message WHERE message_id = 'IN:8'");
 		assertThat(read(unknown).status()).isEqualTo(200);
-		assertThat(classify(known).code()).isEqualTo("VALIDATION_FAILED");
+		assertThat(classify(known).status()).isEqualTo(404);
 		login("P99999", Role.BUYER);
 		assertThat(read("/api/v1/received-messages/" + known).status()).isEqualTo(404);
 		assertThat(read(unknown).status()).isEqualTo(200);

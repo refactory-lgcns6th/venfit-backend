@@ -52,7 +52,10 @@ class RfqRaceTests extends RfqApiTest {
 	@Test
 	void sameKeyOnTwoDraftsSendsOne() {
 		var drafts = List.of(LINE, OTHER_LINE).stream()
-			.map(line -> draft(write(path(line), key(), rfqBody(1014L)).data().path("rfqVendorIds").get(0).asString(), "견적 요청"))
+			.map(line -> {
+				toolLine = line;
+				return draft(write(path(line), key(), rfqBody(1014L)).data().path("rfqVendorIds").get(0).asString(), "견적 요청");
+			})
 			.toList();
 		String key = key();
 		var replies = together("approval", () -> approve(drafts.get(0), key), () -> approve(drafts.get(1), key));
@@ -85,7 +88,10 @@ class RfqRaceTests extends RfqApiTest {
 	@Test
 	void classifyLocksEveryLinkedLineBeforeTheMail() {
 		var sent = List.of(LINE, OTHER_LINE).stream()
-			.map(line -> draft(write(path(line), key(), rfqBody(1014L)).data().path("rfqVendorIds").get(0).asString(), "견적 요청"))
+			.map(line -> {
+				toolLine = line;
+				return draft(write(path(line), key(), rfqBody(1014L)).data().path("rfqVendorIds").get(0).asString(), "견적 요청");
+			})
 			.toList();
 		approve(sent.get(0), key());
 		ADAPTER.inbox.add(new Mail("7", "sales@v14.example", "1",

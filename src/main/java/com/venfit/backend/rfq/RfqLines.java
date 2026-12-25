@@ -1,6 +1,7 @@
 package com.venfit.backend.rfq;
 
 
+import java.util.Locale;
 import java.util.UUID;
 
 import com.venfit.backend.common.Access;
@@ -129,9 +130,19 @@ public class RfqLines {
 		jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))").param(access.tenantId() + "/" + name).query((rs, i) -> 1).single();
 	}
 
-	public static void requireKey(String idempotencyKey) {
-		if (!idempotencyKey.matches("[0-9a-fA-F]{32}")) {
-			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key는 16진수 32자입니다.");
+	/** 요청 키는 UUID다. 붙임표가 있든 없든 같은 키로 보고, ERP로 넘기는 모양(16진수 32자)으로 맞춘다. */
+	public static String key(String idempotencyKey) {
+		String key = idempotencyKey.strip().replace("-", "").toLowerCase(Locale.ROOT);
+		if (!key.matches("[0-9a-f]{32}")) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key는 UUID입니다.");
+		}
+		return key;
+	}
+
+	/** 도구는 실행 중인 품목행의 것만 다룬다. */
+	public static void requireSameLine(UUID headerLineId, UUID lineId) {
+		if (!lineId.equals(headerLineId)) {
+			throw notFound();
 		}
 	}
 

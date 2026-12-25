@@ -90,7 +90,7 @@ class QuoteReviewFixesTests {
 		// A) V14 유효 -> 비교표(v1) -> unitPrice BUYER_CONFIRMED -> 비교표(v2) -> U-090 성공
 		UUID m14 = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE", deadline.minusHours(5), false);
 		UUID q14 = quotes.open(m14);
-		quotes.extract(q14, new Quotes.ExtractRequest(null, m14), null);
+		quotes.extract(q14, new Quotes.ExtractRequest(null, m14), QuoteFixtures.LINE);
 
 		var req = new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null);
 		var comp1 = comparisons.compareForBuyer(QuoteFixtures.LINE, req);
@@ -107,20 +107,20 @@ class QuoteReviewFixesTests {
 		var comp2Again = comparisons.compareForBuyer(QuoteFixtures.LINE, req);
 		assertThat(comp2Again.quoteComparisonId()).isEqualTo(comp2.quoteComparisonId());
 
-		var fr1 = finalReviews.createForBuyer(QuoteFixtures.LINE, "iss1-u127",
+		var fr1 = finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000148",
 				new FinalReviews.FinalReviewRequest(comp2.quoteComparisonId(), null));
 		assertThat(fr1.status()).isEqualTo("READY");
 
 		// B) 앞 견적 A로 비교표 -> INCOMPLETE B -> U-128로 A 확정 -> T-17 비교표 새 회차 -> U-090 성공
 		UUID mB = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V16_no_amount.json", "REVISED_QUOTE", deadline.minusHours(3), false);
 		UUID qB = quotes.open(mB);
-		quotes.extract(qB, new Quotes.ExtractRequest(null, mB), null);
+		quotes.extract(qB, new Quotes.ExtractRequest(null, mB), QuoteFixtures.LINE);
 		quotes.confirmLatestQuote(setup.v14(), new Quotes.ConfirmLatestQuoteRequest(q14, "앞 견적 A가 최신"));
 
-		var comp3 = comparisons.compareForTool(QuoteFixtures.LINE, req, QuoteFixtures.LINE.toString());
+		var comp3 = comparisons.compareForTool(QuoteFixtures.LINE, req, QuoteFixtures.LINE);
 		assertThat(comp3.versionNo()).isGreaterThan(comp2.versionNo());
 
-		var fr2 = finalReviews.createForBuyer(QuoteFixtures.LINE, "iss1-u128",
+		var fr2 = finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000149",
 				new FinalReviews.FinalReviewRequest(comp3.quoteComparisonId(), null));
 		assertThat(fr2.status()).isEqualTo("READY");
 	}
@@ -131,7 +131,7 @@ class QuoteReviewFixesTests {
 		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, deadline);
 		UUID m14 = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE", deadline.minusHours(5), false);
 		UUID q14 = quotes.open(m14);
-		quotes.extract(q14, new Quotes.ExtractRequest(null, m14), null);
+		quotes.extract(q14, new Quotes.ExtractRequest(null, m14), QuoteFixtures.LINE);
 
 		// Tx1이 먼저 시작(트랜잭션 시작 시각 고정)하고 품목행 잠금을 기다리는 동안, Tx2가 비교표·검토판을 만든 뒤 Tx1이 U-127을 실행한다.
 		TransactionTemplate tx = new TransactionTemplate(txManager);
@@ -156,7 +156,7 @@ class QuoteReviewFixesTests {
 		Thread.sleep(30);
 
 		var comp = comparisons.compareForBuyer(QuoteFixtures.LINE, new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null));
-		var review = finalReviews.createForBuyer(QuoteFixtures.LINE, "iss2-fr",
+		var review = finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000150",
 				new FinalReviews.FinalReviewRequest(comp.quoteComparisonId(), null));
 		reviewCommitted.countDown();
 		u127Future.join();
@@ -169,7 +169,7 @@ class QuoteReviewFixesTests {
 
 		// 옛 비교표로 U-090 -> 409 REVIEW_VERSION_STALE, 옛 검토판으로 U-096 -> 409 REVIEW_VERSION_STALE
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
-				.header("Idempotency-Key", "iss2-stale-fr")
+				.header("Idempotency-Key", "00000000000000000000000000000146")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"basisQuoteComparisonId\":\"" + comp.quoteComparisonId() + "\"}"))
 			.andExpect(status().isConflict())
@@ -192,7 +192,7 @@ class QuoteReviewFixesTests {
 		jdbc.sql("UPDATE venfit.quote SET updated_at = (SELECT created_at FROM venfit.quote_comparison WHERE quote_comparison_id = ?) WHERE quote_id = ?")
 			.params(compFresh.quoteComparisonId(), q14).update();
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
-				.header("Idempotency-Key", "iss2-same-ts")
+				.header("Idempotency-Key", "00000000000000000000000000000147")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"basisQuoteComparisonId\":\"" + compFresh.quoteComparisonId() + "\"}"))
 			.andExpect(status().isConflict())
@@ -207,7 +207,7 @@ class QuoteReviewFixesTests {
 		UUID m14 = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE",
 				OffsetDateTime.now(ZoneOffset.UTC).minusHours(1), false);
 		UUID q14 = quotes.open(m14);
-		quotes.extract(q14, new Quotes.ExtractRequest(null, m14), null);
+		quotes.extract(q14, new Quotes.ExtractRequest(null, m14), QuoteFixtures.LINE);
 		assertThat(quoteStatus(q14)).isEqualTo("VALID");
 
 		// 1) rawItemText 불일치 -> item_match 일치 해제, INCOMPLETE
@@ -258,7 +258,7 @@ class QuoteReviewFixesTests {
 		UUID mDate = QuoteFixtures.insertReply(jdbc, setup.v14(), "<fixed-date@test>", "sales@v14.example", "RE",
 				ITEM + "합계: 196,000원\n납기: 2027-01-25 입고\n", "QUOTE", deadline.minusHours(4), false, null);
 		UUID q14 = quotes.open(mDate);
-		quotes.extract(q14, new Quotes.ExtractRequest(null, mDate), null);
+		quotes.extract(q14, new Quotes.ExtractRequest(null, mDate), QuoteFixtures.LINE);
 		assertThat(quoteStatus(q14)).isEqualTo("VALID");
 
 		quotes.patchFields(q14, new Quotes.PatchFieldsRequest(List.of(
@@ -276,8 +276,8 @@ class QuoteReviewFixesTests {
 		assertThat(compRowA.leadTimeKind()).isEqualTo("LEAD_DAYS");
 		assertThat(compRowA.expectedArrivalDate()).isEqualTo(LocalDate.of(2027, 1, 6));
 
-		finalReviews.createForBuyer(QuoteFixtures.LINE, "iss4-fr-a", new FinalReviews.FinalReviewRequest(compA.quoteComparisonId(), null));
-		var draftA = transferDrafts.prepareForTool(QuoteFixtures.LINE, QuoteFixtures.LINE.toString());
+		finalReviews.createForBuyer(QuoteFixtures.LINE, "00000000000000000000000000000151", new FinalReviews.FinalReviewRequest(compA.quoteComparisonId(), null));
+		var draftA = transferDrafts.prepareForTool(QuoteFixtures.LINE, QuoteFixtures.LINE);
 		assertThat(draftA.targets()).hasSize(1);
 		assertThat(draftA.targets().getFirst().deliveryDate()).isNull();
 		assertThat(draftA.targets().getFirst().leadTimeDays()).isEqualTo(5);
@@ -286,7 +286,7 @@ class QuoteReviewFixesTests {
 		UUID mCross = QuoteFixtures.insertReply(jdbc, setup.v01(), "<cross-del@test>", "sales@hangyeol.example", "RE",
 				ITEM + "합계: 200,000원\n납기: 2027-01-05 입고\n", "QUOTE", deadline.minusHours(4), false, null);
 		UUID q01 = quotes.open(mCross);
-		quotes.extract(q01, new Quotes.ExtractRequest(ITEM + "합계: 200,000원\n납기: 발주 후 15일 이내 입고 (달력일 기준)\n", mCross), null);
+		quotes.extract(q01, new Quotes.ExtractRequest(ITEM + "합계: 200,000원\n납기: 발주 후 15일 이내 입고 (달력일 기준)\n", mCross), QuoteFixtures.LINE);
 		assertThat(quoteStatus(q01)).isEqualTo("INCOMPLETE");
 
 		// 기준 없이 일수만 확인하면 아직 INCOMPLETE
@@ -330,7 +330,7 @@ class QuoteReviewFixesTests {
 		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
 		UUID mA = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE", base, false);
 		UUID qA = quotes.open(mA);
-		quotes.extract(qA, new Quotes.ExtractRequest(null, mA), null);
+		quotes.extract(qA, new Quotes.ExtractRequest(null, mA), QuoteFixtures.LINE);
 
 		for (int i = 0; i < 20; i++) {
 			int round = i;
@@ -364,7 +364,7 @@ class QuoteReviewFixesTests {
 				catch (Exception e) {
 					throw new RuntimeException(e);
 				}
-				quotes.extract(qB, new Quotes.ExtractRequest(null, mB), QuoteFixtures.LINE.toString());
+				quotes.extract(qB, new Quotes.ExtractRequest(null, mB), QuoteFixtures.LINE);
 			});
 			CompletableFuture.allOf(fEdit, fExtract).join();
 			assertThat(quoteStatus(qB)).isEqualTo("VALID");
@@ -379,7 +379,7 @@ class QuoteReviewFixesTests {
 		UUID mail = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v16(), "reply_V16_no_amount.json", "QUOTE",
 				OffsetDateTime.now(ZoneOffset.UTC).minusHours(1), false);
 		UUID q = quotes.open(mail);
-		quotes.extract(q, new Quotes.ExtractRequest(null, mail), null);
+		quotes.extract(q, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
 
 		// 잘못된 문자열 형식 및 Double 반올림 함정(1.0000000000000001) 모두 422 VALIDATION_FAILED
 		for (String rawJsonValue : List.of(
@@ -420,7 +420,7 @@ class QuoteReviewFixesTests {
 					new Field("196,00원", "합계: 196,00원", "mail:L4"), null, f.deliveryDate(), f.leadTimeDays(), f.leadTimeBasis(),
 					f.deliveryRaw(), null, null, null, null));
 		};
-		quotes.extract(qBad, new Quotes.ExtractRequest(null, mBad), null);
+		quotes.extract(qBad, new Quotes.ExtractRequest(null, mBad), QuoteFixtures.LINE);
 		assertThat(quoteStatus(qBad)).isEqualTo("INCOMPLETE");
 	}
 
@@ -430,7 +430,7 @@ class QuoteReviewFixesTests {
 		UUID mail = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE",
 				OffsetDateTime.now(ZoneOffset.UTC).minusHours(1), false);
 		UUID q = quotes.open(mail);
-		quotes.extract(q, new Quotes.ExtractRequest(null, mail), null);
+		quotes.extract(q, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
 
 		// U-127 범위 초과 -> 422 VALIDATION_FAILED
 		for (String patchJson : List.of(
@@ -460,7 +460,7 @@ class QuoteReviewFixesTests {
 			UUID m = QuoteFixtures.insertReply(jdbc, setup.v16(), "<bound-" + UUID.randomUUID() + "@test>", "sales@v16.example", "RE",
 					ITEM + snippet, "QUOTE", OffsetDateTime.now(ZoneOffset.UTC), false, null);
 			UUID qOut = quotes.open(m);
-			quotes.extract(qOut, new Quotes.ExtractRequest(null, m), null);
+			quotes.extract(qOut, new Quotes.ExtractRequest(null, m), QuoteFixtures.LINE);
 			assertThat(quoteStatus(qOut)).as(snippet).isEqualTo("INCOMPLETE");
 		}
 	}
@@ -471,10 +471,10 @@ class QuoteReviewFixesTests {
 		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
 		UUID m1 = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE", t1, false);
 		UUID q1 = quotes.open(m1);
-		quotes.extract(q1, new Quotes.ExtractRequest(null, m1), null);
+		quotes.extract(q1, new Quotes.ExtractRequest(null, m1), QuoteFixtures.LINE);
 		UUID m2 = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "REVISED_QUOTE", t1, false);
 		UUID q2 = quotes.open(m2);
-		quotes.extract(q2, new Quotes.ExtractRequest(null, m2), null);
+		quotes.extract(q2, new Quotes.ExtractRequest(null, m2), QuoteFixtures.LINE);
 
 		// U-127 evidence·value에 \u0000 -> 422 VALIDATION_FAILED
 		mvc.perform(patch("/api/v1/quotes/{id}/fields", q1)
@@ -499,7 +499,7 @@ class QuoteReviewFixesTests {
 		UUID mNul = QuoteFixtures.insertReply(jdbc, setup.v16(), "<nul@test>", "sales@v16.example", "RE",
 				ITEM + "합계: 196,000원\n결제조건: 현금\u0000결제" + DELIVERY, "QUOTE", t1, false, null);
 		UUID qNul = quotes.open(mNul);
-		mvc.perform(post("/tools/v1/quotes/{id}/extract", qNul)
+		mvc.perform(post("/tools/v1/quotes/{id}/extract", qNul).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"mailMessageId\":\"" + mNul + "\"}"))
 			.andExpect(status().isUnprocessableEntity())
@@ -515,7 +515,7 @@ class QuoteReviewFixesTests {
 		jdbc.sql("UPDATE venfit.rfq_vendor SET status = 'NEGOTIATING' WHERE rfq_vendor_id = ?").param(setup.v14()).update();
 		UUID m14a = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE", t1, false);
 		UUID q14a = quotes.open(m14a);
-		quotes.extract(q14a, new Quotes.ExtractRequest(null, m14a), null);
+		quotes.extract(q14a, new Quotes.ExtractRequest(null, m14a), QuoteFixtures.LINE);
 		assertThat(vendorStatus(setup.v14())).isEqualTo("NEGOTIATING");
 		assertThat(vendorLatestQuoteId(setup.v14())).isEqualTo(q14a);
 
@@ -531,7 +531,7 @@ class QuoteReviewFixesTests {
 
 		UUID m14b = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "REVISED_QUOTE", t1, false);
 		UUID q14b = quotes.open(m14b);
-		quotes.extract(q14b, new Quotes.ExtractRequest(null, m14b), null);
+		quotes.extract(q14b, new Quotes.ExtractRequest(null, m14b), QuoteFixtures.LINE);
 		assertThat(vendorStatus(setup.v14())).isEqualTo("NEGOTIATING");
 		quotes.confirmLatestQuote(setup.v14(), new Quotes.ConfirmLatestQuoteRequest(q14b, "확정"));
 		assertThat(vendorStatus(setup.v14())).isEqualTo("NEGOTIATING");
@@ -544,7 +544,7 @@ class QuoteReviewFixesTests {
 			jdbc.sql("UPDATE venfit.rfq_vendor SET status = ? WHERE rfq_vendor_id = ?").params(st, rvId).update();
 			UUID m = QuoteFixtures.insertReplyFromResource(jdbc, json, rvId, "reply_V01.json", "QUOTE", t1, false);
 			UUID q = quotes.open(m);
-			quotes.extract(q, new Quotes.ExtractRequest(null, m), null);
+			quotes.extract(q, new Quotes.ExtractRequest(null, m), QuoteFixtures.LINE);
 			assertThat(quoteStatus(q)).isEqualTo("VALID");
 			assertThat(vendorLatestQuoteId(rvId)).isEqualTo(q);
 			assertThat(vendorStatus(rvId)).isEqualTo(st);
@@ -612,7 +612,7 @@ class QuoteReviewFixesTests {
 		UUID mail = QuoteFixtures.insertReply(jdbc, setup.v14(), "<date-only@test>", "sales@v14.example", "RE",
 				ITEM + "합계: 196,000원\n납기: 2027-01-20 입고\n", "QUOTE", OffsetDateTime.now(ZoneOffset.UTC), false, null);
 		UUID quote = quotes.open(mail);
-		quotes.extract(quote, new Quotes.ExtractRequest(null, mail), null);
+		quotes.extract(quote, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
 		assertThat(confirm(quote, "leadTimeBasis", "CALENDAR_DAYS").status()).isEqualTo("VALID");
 		assertThat(jdbc.sql("SELECT delivery_date::text FROM venfit.quote WHERE quote_id = ?").param(quote).query(String.class).single()).isEqualTo("2027-01-20");
 
@@ -647,7 +647,7 @@ class QuoteReviewFixesTests {
 			return Extracted.mailOnly(new Fields(f.vendorQuoteNo(), f.rawItemText(), itemMatched, null, f.quotedQty(), f.uom(), f.finalAmount(), null,
 					f.deliveryDate(), days == null ? f.leadTimeDays() : days, f.leadTimeBasis(), f.deliveryRaw(), null, null, null, null));
 		};
-		quotes.extract(quote, new Quotes.ExtractRequest(null, mail), null);
+		quotes.extract(quote, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
 		return quote;
 	}
 

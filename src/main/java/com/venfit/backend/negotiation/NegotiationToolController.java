@@ -37,19 +37,19 @@ class NegotiationToolController {
 
 	/** T-29 */
 	@PostMapping("/rfq-vendors/{rfqVendorId}/negotiation-target-range")
-	Data<Range> range(@RequestHeader(name = LINE, required = false) UUID lineId, @PathVariable UUID rfqVendorId, @Valid @RequestBody RangeRequest request) {
+	Data<Range> range(@RequestHeader(LINE) UUID lineId, @PathVariable UUID rfqVendorId, @Valid @RequestBody RangeRequest request) {
 		return new Data<>(ranges.range(lineId, rfqVendorId, request.quoteComparisonId()));
 	}
 
 	/** T-18 */
 	@PostMapping("/rfq-vendors/{rfqVendorId}/negotiation-targets")
-	Data<Saved> propose(@RequestHeader(name = LINE, required = false) UUID lineId, @PathVariable UUID rfqVendorId, @Valid @RequestBody Proposal request) {
+	Data<Saved> propose(@RequestHeader(LINE) UUID lineId, @PathVariable UUID rfqVendorId, @Valid @RequestBody Proposal request) {
 		return new Data<>(targets.propose(lineId, rfqVendorId, request));
 	}
 
 	/** T-20 */
 	@PostMapping("/mail-drafts/{draftId}/legal-reviews")
-	Data<ReviewSaved> saveReview(@RequestHeader(name = LINE, required = false) UUID lineId, @PathVariable UUID draftId, @Valid @RequestBody ReviewSave request) {
+	Data<ReviewSaved> saveReview(@RequestHeader(LINE) UUID lineId, @PathVariable UUID draftId, @Valid @RequestBody ReviewSave request) {
 		return new Data<>(reviews.save(lineId, draftId, request));
 	}
 

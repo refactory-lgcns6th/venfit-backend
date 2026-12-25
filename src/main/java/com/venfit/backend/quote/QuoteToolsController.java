@@ -29,7 +29,7 @@ class QuoteToolsController {
 	@PostMapping("/quotes/{quoteId}/extract")
 	Data<Quotes.ExtractResponse> extract(
 			@PathVariable UUID quoteId,
-			@RequestHeader(name = "X-Pr-Line-Id", required = false) String headerLineId,
+			@RequestHeader("X-Pr-Line-Id") UUID headerLineId,
 			@RequestBody(required = false) Quotes.ExtractRequest body) {
 		return new Data<>(quotes.extract(quoteId, body, headerLineId));
 	}
@@ -37,7 +37,7 @@ class QuoteToolsController {
 	@PostMapping("/purchase-request-lines/{purchaseRequestLineId}/comparisons")
 	Data<QuoteComparisons.ComparisonResponse> compare(
 			@PathVariable UUID purchaseRequestLineId,
-			@RequestHeader(name = "X-Pr-Line-Id", required = false) String headerLineId,
+			@RequestHeader("X-Pr-Line-Id") UUID headerLineId,
 			@RequestBody(required = false) QuoteComparisons.CompareRequest body) {
 		return new Data<>(comparisons.compareForTool(purchaseRequestLineId, body, headerLineId));
 	}
@@ -45,14 +45,14 @@ class QuoteToolsController {
 	@GetMapping("/purchase-request-lines/{purchaseRequestLineId}/comparisons")
 	Data<QuoteComparisons.ComparisonResponse> latestComparison(
 			@PathVariable UUID purchaseRequestLineId,
-			@RequestHeader(name = "X-Pr-Line-Id", required = false) String headerLineId) {
+			@RequestHeader("X-Pr-Line-Id") UUID headerLineId) {
 		return new Data<>(comparisons.latestForTool(purchaseRequestLineId, headerLineId));
 	}
 
 	@PostMapping("/purchase-request-lines/{purchaseRequestLineId}/final-reviews")
 	Data<FinalReviews.PrepareResponse> prepareFinalReview(
 			@PathVariable UUID purchaseRequestLineId,
-			@RequestHeader(name = "X-Pr-Line-Id", required = false) String headerLineId,
+			@RequestHeader("X-Pr-Line-Id") UUID headerLineId,
 			@RequestBody FinalReviews.PrepareRequest body) {
 		return new Data<>(finalReviews.prepareForTool(purchaseRequestLineId, body, headerLineId));
 	}

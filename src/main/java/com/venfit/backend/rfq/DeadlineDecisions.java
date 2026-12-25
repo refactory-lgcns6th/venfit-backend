@@ -56,7 +56,6 @@ class DeadlineDecisions {
 		String buyer = lines.buyer();
 		UUID lineId = lines.ofRfq(rfqId);
 		lines.owned(lineId);
-		RfqLines.requireKey(key);
 		if (request.rfqVendorIds() == null || request.rfqVendorIds().isEmpty()) {
 			throw new ApiException(ErrorCode.NO_TARGET_SELECTED, "업체를 선택해 주세요.");
 		}

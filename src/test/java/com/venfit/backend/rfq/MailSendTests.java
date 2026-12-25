@@ -3,10 +3,12 @@ package com.venfit.backend.rfq;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 
 import com.venfit.backend.common.CurrentUser.Role;
+
 import org.junit.jupiter.api.Test;
 
 /** U-054, U-057, U-058 */
@@ -276,6 +278,16 @@ class MailSendTests extends RfqApiTest {
 		jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now()").update();
 		assertThat(approve(draft, key()).code()).isEqualTo("LINE_CLOSED");
 		assertThat(count("approval") + count("execution") + ADAPTER.sends().size()).isZero();
+	}
+
+	@Test
+	void keyIsTheSameWithOrWithoutHyphens() {
+		var draft = draft();
+		String key = UUID.randomUUID().toString();
+		var first = approve(draft, key);
+		assertThat(first.status()).isEqualTo(202);
+		assertThat(approve(draft, key.replace("-", "").toUpperCase()).data()).isEqualTo(first.data());
+		assertThat(ADAPTER.sends()).hasSize(1);
 	}
 
 	@Test

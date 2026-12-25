@@ -159,7 +159,7 @@ class TransferDraftTests {
 			.doesNotContain("rank").doesNotContain("selectionReason");
 
 		// 같은 내용으로 다시 부르면 같은 버전(v1) 반환
-		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE))
+		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE).header("X-Pr-Line-Id", HandoffFixtures.LINE))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.draftId").value(draftId))
 			.andExpect(jsonPath("$.data.versionNo").value(1))
@@ -168,7 +168,7 @@ class TransferDraftTests {
 		// V16에 erp_rfq_no가 채워지면 새 버전(v2) 생성
 		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = '7000000109' WHERE rfq_vendor_id = ?")
 			.param(setup.rv16()).update();
-		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE))
+		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE).header("X-Pr-Line-Id", HandoffFixtures.LINE))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.draftId").value(draftId))
 			.andExpect(jsonPath("$.data.versionNo").value(2))
@@ -176,7 +176,7 @@ class TransferDraftTests {
 
 		// 이미 전송을 시작한 상태(EXECUTING)면 409 TRANSFER_IN_PROGRESS
 		jdbc.sql("UPDATE venfit.draft SET status = 'EXECUTING' WHERE draft_id = ?").param(UUID.fromString(draftId)).update();
-		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE))
+		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE).header("X-Pr-Line-Id", HandoffFixtures.LINE))
 			.andExpect(status().isConflict())
 			.andExpect(jsonPath("$.error.code").value("TRANSFER_IN_PROGRESS"));
 	}
@@ -186,7 +186,7 @@ class TransferDraftTests {
 		HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
 		failSupplierLookup = true;
 
-		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE))
+		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE).header("X-Pr-Line-Id", HandoffFixtures.LINE))
 			.andExpect(status().isServiceUnavailable())
 			.andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
 	}
@@ -200,7 +200,7 @@ class TransferDraftTests {
 			.andExpect(status().isNotFound())
 			.andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
 
-		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE))
+		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE).header("X-Pr-Line-Id", HandoffFixtures.LINE))
 			.andExpect(status().isOk());
 
 		prReady = false;
@@ -235,7 +235,7 @@ class TransferDraftTests {
 	@Test
 	void u129PatchesExclusionsPreservesAcrossT22RestoresOnEmptyChecksErrorsAuthAndConcurrency() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		// If-Match 불일치 -> 409 VERSION_MISMATCH
 		var excludeV01 = new TransferDrafts.PatchDraftRequest(
@@ -292,7 +292,7 @@ class TransferDraftTests {
 		assertThat(hashV2).isNotEqualTo(v1.payloadHash());
 
 		// T-22를 다시 불러도 담당자가 뺀 V01을 되살리지 않는다.
-		var afterT22 = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var afterT22 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 		assertThat(afterT22.versionNo()).isEqualTo(2);
 		assertThat(afterT22.targets()).hasSize(2);
 		assertThat(afterT22.excluded()).extracting(TransferDrafts.ExcludedItem::rfqVendorId, TransferDrafts.ExcludedItem::reason)
@@ -359,12 +359,12 @@ class TransferDraftTests {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
 		// V01 미등록으로 1차 묶음 생성(V14, V16만 대상)
 		REGISTERED.put("V01", false);
-		var firstDraft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var firstDraft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		// 선정 전 -> 409 NOT_SELECTED
 		var addV01 = new TransferDrafts.CreateAdditionalDraftRequest(List.of(setup.rv01()));
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-k1")
+				.header("Idempotency-Key", "00000000000000000000000000000110")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(addV01)))
 			.andExpect(status().isConflict())
@@ -379,7 +379,7 @@ class TransferDraftTests {
 			.params(setup.rv14(), setup.q14(), setup.finalReviewId())
 			.update();
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-k1")
+				.header("Idempotency-Key", "00000000000000000000000000000110")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(addV01)))
 			.andExpect(status().isConflict())
@@ -402,14 +402,14 @@ class TransferDraftTests {
 
 		// 없는 업체 -> 404
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-404")
+				.header("Idempotency-Key", "00000000000000000000000000000111")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new TransferDrafts.CreateAdditionalDraftRequest(List.of(UUID.randomUUID())))))
 			.andExpect(status().isNotFound());
 
 		// 이미 접수된 업체(V14) -> 409 ALREADY_COMPLETED
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-dup")
+				.header("Idempotency-Key", "00000000000000000000000000000112")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new TransferDrafts.CreateAdditionalDraftRequest(List.of(setup.rv14())))))
 			.andExpect(status().isConflict())
@@ -417,7 +417,7 @@ class TransferDraftTests {
 
 		// A-05 미등록(V01) -> 409 VENDOR_NOT_REGISTERED, 생성 0건
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-unreg")
+				.header("Idempotency-Key", "00000000000000000000000000000113")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(addV01)))
 			.andExpect(status().isConflict())
@@ -426,7 +426,7 @@ class TransferDraftTests {
 		// A-05 조회 실패 -> 503 ERP_UNAVAILABLE
 		failSupplierLookup = true;
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-503")
+				.header("Idempotency-Key", "00000000000000000000000000000114")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(addV01)))
 			.andExpect(status().isServiceUnavailable())
@@ -437,7 +437,7 @@ class TransferDraftTests {
 		REGISTERED.put("V01", true);
 		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL WHERE rfq_vendor_id = ?").param(setup.rv01()).update();
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-rfq")
+				.header("Idempotency-Key", "00000000000000000000000000000115")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(addV01)))
 			.andExpect(status().isConflict())
@@ -448,7 +448,7 @@ class TransferDraftTests {
 		// 유효 견적 없음 -> 409 NO_VALID_QUOTE
 		jdbc.sql("UPDATE venfit.rfq_vendor SET latest_quote_id = NULL WHERE rfq_vendor_id = ?").param(setup.rv01()).update();
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-noquote")
+				.header("Idempotency-Key", "00000000000000000000000000000116")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(addV01)))
 			.andExpect(status().isConflict())
@@ -461,9 +461,9 @@ class TransferDraftTests {
 
 		// 동시 호출: 같은 키 2번 + 다른 키 1번 -> 새 묶음은 딱 1개만 생성된다.
 		List<CompletableFuture<String>> calls = List.of(
-				CompletableFuture.supplyAsync(() -> createAdditionalOrCode("add-ok-1", addV01)),
-				CompletableFuture.supplyAsync(() -> createAdditionalOrCode("add-ok-1", addV01)),
-				CompletableFuture.supplyAsync(() -> createAdditionalOrCode("add-ok-2", addV01)));
+				CompletableFuture.supplyAsync(() -> createAdditionalOrCode("00000000000000000000000000000201", addV01)),
+				CompletableFuture.supplyAsync(() -> createAdditionalOrCode("00000000000000000000000000000201", addV01)),
+				CompletableFuture.supplyAsync(() -> createAdditionalOrCode("00000000000000000000000000000202", addV01)));
 		List<String> outcomes = calls.stream().map(CompletableFuture::join).toList();
 		assertThat(outcomes.stream().filter("OK"::equals).count()).isGreaterThanOrEqualTo(1);
 		assertThat(outcomes).contains("TRANSFER_IN_PROGRESS");
@@ -511,14 +511,14 @@ class TransferDraftTests {
 		// 권한: 다른 BUYER 404, REQUESTER 403
 		TempCommon.user = new CurrentUser("P99999", Set.of(Role.BUYER));
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-auth")
+				.header("Idempotency-Key", "00000000000000000000000000000117")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(addV01)))
 			.andExpect(status().isNotFound());
 
 		TempCommon.user = new CurrentUser("M20101", Set.of(Role.REQUESTER));
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-auth")
+				.header("Idempotency-Key", "00000000000000000000000000000117")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(addV01)))
 			.andExpect(status().isForbidden());
@@ -537,7 +537,7 @@ class TransferDraftTests {
 	@Test
 	void t22AfterSelectionReturns409AlreadySelectedEvenWhenDraftIsApprovalWait() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		jdbc.sql("""
 				UPDATE venfit.quote_comparison
@@ -547,7 +547,7 @@ class TransferDraftTests {
 			.params(setup.rv14(), setup.q14(), setup.finalReviewId())
 			.update();
 
-		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE))
+		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE).header("X-Pr-Line-Id", HandoffFixtures.LINE))
 			.andExpect(status().isConflict())
 			.andExpect(jsonPath("$.error.code").value("ALREADY_SELECTED"));
 	}
@@ -555,12 +555,12 @@ class TransferDraftTests {
 	@Test
 	void overlappingT22AndU129FailsWithVersionMismatchAndNeverRevivesBuyerExclusion() {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		// 1) T-22가 v1을 읽고 A-05 조회 중일 때 U-129가 V01을 제외해 v2로 올리면 T-22는 409 VERSION_MISMATCH
 		onSupplierLookup = () -> transferDrafts.patchForBuyer(v1.draftId(), v1.payloadHash(),
 				new TransferDrafts.PatchDraftRequest(List.of(new TransferDrafts.BuyerExclusion(setup.rv01(), "제외"))));
-		org.assertj.core.api.Assertions.assertThatThrownBy(() -> transferDrafts.prepareForTool(HandoffFixtures.LINE, null))
+		org.assertj.core.api.Assertions.assertThatThrownBy(() -> transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE))
 			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(com.venfit.backend.common.ErrorCode.VERSION_MISMATCH));
 
 		// 담당자가 뺀 V01은 살아나지 않았다(v2 유지).
@@ -573,7 +573,7 @@ class TransferDraftTests {
 		String hashV2 = jdbc.sql("SELECT payload_hash FROM venfit.draft_version WHERE draft_id = ? AND version_no = 2")
 			.param(v1.draftId()).query(String.class).single();
 		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = '7000009999' WHERE rfq_vendor_id = ?").param(setup.rv16()).update();
-		onSupplierLookup = () -> transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		onSupplierLookup = () -> transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 		org.assertj.core.api.Assertions.assertThatThrownBy(() -> transferDrafts.patchForBuyer(v1.draftId(), hashV2,
 				new TransferDrafts.PatchDraftRequest(List.of())))
 			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(com.venfit.backend.common.ErrorCode.VERSION_MISMATCH));
@@ -584,7 +584,7 @@ class TransferDraftTests {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
 		REGISTERED.put("V01", false);
 		REGISTERED.put("V16", false);
-		var firstDraft = transferDrafts.prepareForTool(HandoffFixtures.LINE, null);
+		var firstDraft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
 
 		jdbc.sql("""
 				UPDATE venfit.quote_comparison
@@ -600,7 +600,7 @@ class TransferDraftTests {
 		REGISTERED.put("V16", true);
 
 		String firstRes = mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-order-key")
+				.header("Idempotency-Key", "00000000000000000000000000000118")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new TransferDrafts.CreateAdditionalDraftRequest(List.of(setup.rv01(), setup.rv16())))))
 			.andExpect(status().isOk())
@@ -610,7 +610,7 @@ class TransferDraftTests {
 
 		// 같은 키에 업체 순서만 바꿈 -> 처음 결과 반환
 		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE)
-				.header("Idempotency-Key", "add-order-key")
+				.header("Idempotency-Key", "00000000000000000000000000000118")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new TransferDrafts.CreateAdditionalDraftRequest(List.of(setup.rv16(), setup.rv01())))))
 			.andExpect(status().isOk())

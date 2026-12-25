@@ -49,7 +49,6 @@ class NegotiationClosures {
 		String buyer = lines.buyer();
 		UUID lineId = support.vendor(rfqVendorId).purchaseRequestLineId();
 		lines.owned(lineId);
-		RfqLines.requireKey(key);
 		if (request.endReason() == null || request.endReason().isBlank()) {
 			throw new ApiException(ErrorCode.REASON_REQUIRED, "협상을 끝내는 사유를 입력해 주세요.");
 		}

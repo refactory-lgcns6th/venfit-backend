@@ -5,6 +5,7 @@ import java.util.UUID;
 import com.venfit.backend.common.Data;
 import com.venfit.backend.common.Page;
 import com.venfit.backend.rfq.Documents;
+import com.venfit.backend.rfq.RfqLines;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -56,7 +57,7 @@ class QuoteController {
 			@PathVariable UUID quoteId,
 			@RequestHeader("Idempotency-Key") String idempotencyKey,
 			@RequestBody(required = false) Quotes.LateDecisionRequest body) {
-		return new Data<>(quotes.decideLate(quoteId, idempotencyKey, body));
+		return new Data<>(quotes.decideLate(quoteId, RfqLines.key(idempotencyKey), body));
 	}
 
 	@PutMapping("/rfq-vendors/{rfqVendorId}/latest-quote")
@@ -92,7 +93,7 @@ class QuoteController {
 			@PathVariable UUID purchaseRequestLineId,
 			@RequestHeader("Idempotency-Key") String idempotencyKey,
 			@RequestBody FinalReviews.FinalReviewRequest body) {
-		return new Data<>(finalReviews.createForBuyer(purchaseRequestLineId, idempotencyKey, body));
+		return new Data<>(finalReviews.createForBuyer(purchaseRequestLineId, RfqLines.key(idempotencyKey), body));
 	}
 
 	@GetMapping("/purchase-request-lines/{purchaseRequestLineId}/final-reviews")

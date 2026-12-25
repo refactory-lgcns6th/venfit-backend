@@ -20,6 +20,7 @@ import com.venfit.backend.negotiation.NegotiationTargets.TargetsView;
 import com.venfit.backend.negotiation.NegotiationTargets.TaskRequested;
 import com.venfit.backend.negotiation.Reinquiries.DraftRequested;
 import com.venfit.backend.negotiation.Reinquiries.Reinquiry;
+import com.venfit.backend.rfq.RfqLines;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -58,14 +59,14 @@ class NegotiationController {
 	@PostMapping("/purchase-request-lines/{purchaseRequestLineId}/reinquiries")
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	Data<DraftRequested> reinquire(@PathVariable UUID purchaseRequestLineId, @RequestHeader(KEY) String key, @Valid @RequestBody Reinquiry request) {
-		return new Data<>(reinquiries.request(purchaseRequestLineId, key, request));
+		return new Data<>(reinquiries.request(purchaseRequestLineId, RfqLines.key(key), request));
 	}
 
 	/** U-075 */
 	@PostMapping("/purchase-request-lines/{purchaseRequestLineId}/negotiation-targets")
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	Data<TaskRequested> requestTargets(@PathVariable UUID purchaseRequestLineId, @RequestHeader(KEY) String key, @Valid @RequestBody TargetsRequest request) {
-		return new Data<>(targets.request(purchaseRequestLineId, key, request));
+		return new Data<>(targets.request(purchaseRequestLineId, RfqLines.key(key), request));
 	}
 
 	/** U-136 */
@@ -83,21 +84,21 @@ class NegotiationController {
 	/** U-077 */
 	@PostMapping("/negotiation-targets/{draftVersionId}/approve")
 	Data<Approved> approveTarget(@PathVariable UUID draftVersionId, @RequestHeader(KEY) String key) {
-		return new Data<>(targets.approve(draftVersionId, key));
+		return new Data<>(targets.approve(draftVersionId, RfqLines.key(key)));
 	}
 
 	/** U-078 */
 	@PostMapping("/negotiation-targets/{draftVersionId}/drafts")
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	Data<DraftRequested> requestMail(@PathVariable UUID draftVersionId, @RequestHeader(KEY) String key) {
-		return new Data<>(mails.request(draftVersionId, key));
+		return new Data<>(mails.request(draftVersionId, RfqLines.key(key)));
 	}
 
 	/** U-079 */
 	@PostMapping("/mail-drafts/{draftId}/legal-review")
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	Data<ReviewRequested> requestReview(@PathVariable UUID draftId, @RequestHeader(KEY) String key, @Valid @RequestBody ReviewRequest request) {
-		return new Data<>(reviews.request(draftId, key, request));
+		return new Data<>(reviews.request(draftId, RfqLines.key(key), request));
 	}
 
 	/** U-080 */
@@ -109,7 +110,7 @@ class NegotiationController {
 	/** U-081 */
 	@PostMapping("/rfq-vendors/{rfqVendorId}/negotiation-closure")
 	Data<Closed> close(@PathVariable UUID rfqVendorId, @RequestHeader(KEY) String key, @Valid @RequestBody Closure request) {
-		return new Data<>(closures.close(rfqVendorId, key, request));
+		return new Data<>(closures.close(rfqVendorId, RfqLines.key(key), request));
 	}
 
 	/** U-126 */

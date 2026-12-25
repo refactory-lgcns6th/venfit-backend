@@ -251,9 +251,7 @@ public class Replies {
 	@Transactional(readOnly = true)
 	List<ToolReply> forAgent(UUID headerLineId, UUID rfqId, UUID rfqVendorId, OffsetDateTime since) {
 		UUID lineId = lines.ofRfq(rfqId);
-		if (headerLineId != null && !headerLineId.equals(lineId)) {
-			throw RfqLines.notFound();
-		}
+		RfqLines.requireSameLine(headerLineId, lineId);
 		return jdbc.sql("""
 				SELECT m.mail_message_id, m.reply_type, m.received_at FROM venfit.mail_message m
 				WHERE m.tenant_id = :tenant AND m.direction = 'IN' AND (CAST(:since AS timestamptz) IS NULL OR m.received_at > :since)
@@ -295,7 +293,7 @@ public class Replies {
 			.params(mailMessageId, access.tenantId())
 			.query(UUID.class)
 			.list();
-		if (headerLineId != null && !linkedLines.contains(headerLineId)) {
+		if (!linkedLines.contains(headerLineId)) {
 			throw RfqLines.notFound();
 		}
 		linkedLines.forEach(lines::lock);

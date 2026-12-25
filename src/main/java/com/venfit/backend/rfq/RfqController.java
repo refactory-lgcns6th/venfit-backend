@@ -77,7 +77,7 @@ class RfqController {
 	@PostMapping("/purchase-request-lines/{purchaseRequestLineId}/rfqs")
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	Data<RfqCreated> create(@PathVariable UUID purchaseRequestLineId, @RequestHeader(KEY) String key, @Valid @RequestBody RfqCreate request) {
-		return new Data<>(requests.create(purchaseRequestLineId, key, request));
+		return new Data<>(requests.create(purchaseRequestLineId, RfqLines.key(key), request));
 	}
 
 	/** U-051 */
@@ -96,14 +96,14 @@ class RfqController {
 	/** U-063 */
 	@PostMapping("/rfqs/{rfqId}/deadline-decisions")
 	Data<DeadlineDecided> decideDeadline(@PathVariable UUID rfqId, @RequestHeader(KEY) String key, @Valid @RequestBody DeadlineDecision request) {
-		return new Data<>(deadlines.decide(rfqId, key, request));
+		return new Data<>(deadlines.decide(rfqId, RfqLines.key(key), request));
 	}
 
 	/** U-125 */
 	@PostMapping("/rfqs/{rfqId}/notice-drafts")
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	Data<NoticeCreated> createNotices(@PathVariable UUID rfqId, @RequestHeader(KEY) String key, @Valid @RequestBody NoticeCreate request) {
-		return new Data<>(notices.create(rfqId, key, request));
+		return new Data<>(notices.create(rfqId, RfqLines.key(key), request));
 	}
 
 	/** U-053 */
@@ -116,7 +116,7 @@ class RfqController {
 	@PostMapping("/mail-drafts/{draftId}/approve")
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	Data<Approved> approve(@PathVariable UUID draftId, @RequestHeader(KEY) String key, @Valid @RequestBody Approve request) {
-		return new Data<>(sends.approve(draftId, key, request));
+		return new Data<>(sends.approve(draftId, RfqLines.key(key), request));
 	}
 
 	/** U-055 */
@@ -137,12 +137,10 @@ class RfqController {
 		return new Data<>(sends.view(executionId));
 	}
 
-	/** U-058. 확인은 몇 번을 불러도 결과가 같아 키는 있는지만 본다. */
+	/** U-058. 확인은 몇 번을 불러도 결과가 같아 키는 모양만 본다. */
 	@PostMapping("/mail-sends/{executionId}/reconcile")
 	Data<Reconciled> reconcile(@PathVariable UUID executionId, @RequestHeader(KEY) String key) {
-		if (key.isBlank()) {
-			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key가 비어 있습니다.");
-		}
+		RfqLines.key(key);
 		return new Data<>(sends.reconcile(executionId));
 	}
 

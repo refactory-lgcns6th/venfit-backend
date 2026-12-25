@@ -4,6 +4,7 @@ import java.util.UUID;
 
 import com.venfit.backend.common.Data;
 import com.venfit.backend.common.Page;
+import com.venfit.backend.rfq.RfqLines;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -44,7 +45,7 @@ class HandoffController {
 			@PathVariable UUID purchaseRequestLineId,
 			@RequestHeader("Idempotency-Key") String idempotencyKey,
 			@RequestBody TransferDrafts.CreateAdditionalDraftRequest body) {
-		return new Data<>(transferDrafts.createAdditionalForBuyer(purchaseRequestLineId, idempotencyKey, body));
+		return new Data<>(transferDrafts.createAdditionalForBuyer(purchaseRequestLineId, RfqLines.key(idempotencyKey), body));
 	}
 
 	@PostMapping("/purchase-request-lines/{purchaseRequestLineId}/erp-transfers")
@@ -52,7 +53,7 @@ class HandoffController {
 			@PathVariable UUID purchaseRequestLineId,
 			@RequestHeader("Idempotency-Key") String idempotencyKey,
 			@RequestBody Handoffs.SelectRequest body) {
-		Handoffs.SelectOutcome out = handoffs.selectAndApprove(purchaseRequestLineId, idempotencyKey, body);
+		Handoffs.SelectOutcome out = handoffs.selectAndApprove(purchaseRequestLineId, RfqLines.key(idempotencyKey), body);
 		if (out.closedOnly()) {
 			return ResponseEntity.ok(new Data<>(new Handoffs.ClosedSelectionResponse(out.draftId(), out.selectedAt(), out.status())));
 		}
@@ -80,14 +81,15 @@ class HandoffController {
 			@RequestHeader("Idempotency-Key") String idempotencyKey,
 			@RequestBody Handoffs.ReapproveRequest body) {
 		return ResponseEntity.status(HttpStatus.ACCEPTED)
-			.body(new Data<>(handoffs.reapprove(draftId, idempotencyKey, body)));
+			.body(new Data<>(handoffs.reapprove(draftId, RfqLines.key(idempotencyKey), body)));
 	}
 
 	@PostMapping("/erp-transfers/{draftId}/reconcile")
 	Data<Handoffs.ReconcileResponse> reconcile(
 			@PathVariable UUID draftId,
 			@RequestHeader("Idempotency-Key") String idempotencyKey) {
-		return new Data<>(handoffs.reconcileForUser(draftId, idempotencyKey));
+		RfqLines.key(idempotencyKey);
+		return new Data<>(handoffs.reconcileForUser(draftId));
 	}
 
 	@PostMapping("/erp-transfers/{draftId}/revoke")
@@ -95,7 +97,7 @@ class HandoffController {
 			@PathVariable UUID draftId,
 			@RequestHeader("Idempotency-Key") String idempotencyKey,
 			@RequestBody Handoffs.RevokeRequest body) {
-		return new Data<>(handoffs.revokeForBuyer(draftId, idempotencyKey, body));
+		return new Data<>(handoffs.revokeForBuyer(draftId, RfqLines.key(idempotencyKey), body));
 	}
 
 	@GetMapping("/erp-code-mappings")

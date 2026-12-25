@@ -58,8 +58,7 @@ class ItemController {
 		for (var row : vdf.read(PRODUCT, "A_ProductUnitsOfMeasure", auth, filter)) {
 			if (row.get("AlternativeUnit") instanceof String unit && !unit.isBlank()) {
 				try {
-					String qty = decimal(row, "QuantityNumerator").divide(decimal(row, "QuantityDenominator"))
-						.stripTrailingZeros().toPlainString();
+					String qty = VdfValues.qty(decimal(row, "QuantityNumerator").divide(decimal(row, "QuantityDenominator")));
 					packages.put(text(row, "Product"), new PackageRule(unit, qty));
 				}
 				catch (ArithmeticException e) {

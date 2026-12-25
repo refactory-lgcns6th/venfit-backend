@@ -24,6 +24,8 @@ VDF·도담 ERP의 품목, 구매요청, 거래처, 거래 실적, 견적 전송
 | `DODAM_SITE_CODE` | `IC` | 실제 도담 통합 시험 사업장 |
 | `DODAM_TEST_HELPER_URL` | `http://127.0.0.1:8289` | 도담 통합 시험용 토큰 발급 및 승인 도우미 |
 | `DODAM_MAILPIT_URL` | `http://127.0.0.1:8025` | 도담 통합 시험용 Mailpit HTTP 주소 |
+| `DODAM_SMTP_HOST`·`DODAM_SMTP_PORT` | `127.0.0.1`·`1025` | 도담 통합 시험용 SMTP 주소 |
+| `DODAM_MAIL_ADDRESS` | `procurement@dodam.example` | 도담 통합 시험용 메일 주소 |
 
 Java 21과 Gradle 래퍼를 사용합니다.
 

@@ -74,7 +74,7 @@ class DodamLiveTests {
 		JsonNode singleItem = get("/erp/v1/items?code=CL-50", reader);
 		assertEquals("SINGLE", singleItem.path("result").stringValue());
 		assertEquals("BX", singleItem.path("items").path(0).path("packageRule").path("unit").stringValue());
-		assertEquals("20", singleItem.path("items").path(0).path("packageRule").path("qty").stringValue());
+		assertEquals("20.000", singleItem.path("items").path(0).path("packageRule").path("qty").stringValue());
 		assertEquals("MULTIPLE", get("/erp/v1/items?spec=50A", reader).path("result").stringValue());
 		assertEquals("NONE", get("/erp/v1/items?code=NO-SUCH-ITEM", reader).path("result").stringValue());
 

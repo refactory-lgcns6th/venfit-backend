@@ -90,11 +90,8 @@ final class DodamValues {
 		throw ApiException.unavailable();
 	}
 
+	/** 규격의 수량은 소수 3자리 문자열이다("2.000"). */
 	static String qtyFromMilli(long milli) {
-		return BigDecimal.valueOf(milli, 3).stripTrailingZeros().toPlainString();
-	}
-
-	static String scaledFromMilli(long milli) {
 		return BigDecimal.valueOf(milli, 3).toPlainString();
 	}
 

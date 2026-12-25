@@ -283,7 +283,7 @@ class PurchaseRequestsTests {
 		detail("10001046").andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.prNo").value(NUMBER))
 			.andExpect(jsonPath("$.data.updatedAt").value(org.hamcrest.Matchers.nullValue()))
-			.andExpect(jsonPath("$.data.lines[0].qty").value("2"))
+			.andExpect(jsonPath("$.data.lines[0].qty").value("2.000"))
 			.andExpect(jsonPath("$.data.lines[0].desiredDate").value("2027-01-20"))
 			.andExpect(jsonPath("$.data.lines[0].status").value("Awaiting Approval"))
 			.andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"));

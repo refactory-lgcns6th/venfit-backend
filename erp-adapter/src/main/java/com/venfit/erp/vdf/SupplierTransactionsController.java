@@ -69,12 +69,14 @@ class SupplierTransactionsController {
 			}
 			// 카탈로그에 없는 품목은 VDF가 Material을 비워 준다.
 			String code = VdfValues.nullableText(row, "Material");
-			String qty = text(row, "OrderQuantity");
+			String qty = VdfValues.qty(decimal(row, "OrderQuantity"));
 			var priceBasis = decimal(row, "PriceBasisQuantity");
 			if (priceBasis.signum() <= 0) {
 				throw ApiException.unavailable();
 			}
-			String unitPrice = decimal(row, "NetPriceAmount").divide(priceBasis, 2, RoundingMode.HALF_UP).toPlainString();
+			// 응답에 통화가 없어 원화가 아닌 단가는 비운다.
+			String unitPrice = "KRW".equals(text(row, "Currency"))
+				? decimal(row, "NetPriceAmount").divide(priceBasis, 2, RoundingMode.HALF_UP).toPlainString() : null;
 			String delivery = VdfValues.nullableText(row, "AgreedDeliveryDate");
 			Long leadTime = delivery == null ? null : ChronoUnit.DAYS.between(ordered, date(delivery));
 			String name = code == null || code.isBlank() ? "미확인" : names.computeIfAbsent(code, material -> itemName(auth, material));

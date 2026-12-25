@@ -113,7 +113,7 @@ class DodamMasterTests {
 			.andExpect(jsonPath("$.data.items[0].standardName").value("헤룰 클램프"))
 			.andExpect(jsonPath("$.data.items[0].orderUnit").value("EA"))
 			.andExpect(jsonPath("$.data.items[0].packageRule.unit").value("BX"))
-			.andExpect(jsonPath("$.data.items[0].packageRule.qty").value("20"));
+			.andExpect(jsonPath("$.data.items[0].packageRule.qty").value("20.000"));
 		mvc.perform(get("/erp/v1/items").param("spec", "50A").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.result").value("MULTIPLE"))
@@ -156,7 +156,7 @@ class DodamMasterTests {
 			.andExpect(jsonPath("$.data.status").value("FOUND"))
 			.andExpect(jsonPath("$.data.records.length()").value(3))
 			.andExpect(jsonPath("$.data.records[0].itemName").value("헤룰 클램프"))
-			.andExpect(jsonPath("$.data.records[0].qty").value("10"))
+			.andExpect(jsonPath("$.data.records[0].qty").value("10.000"))
 			.andExpect(jsonPath("$.data.records[0].unitPrice").value("2140.00"))
 			.andExpect(jsonPath("$.data.records[0].leadTimeDays").value(2))
 			.andExpect(jsonPath("$.data.records[1].itemName").value("미확인"))

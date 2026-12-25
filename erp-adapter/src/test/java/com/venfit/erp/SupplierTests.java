@@ -69,10 +69,10 @@ class SupplierTests {
 					""".formatted(EMAIL);
 				case "A_PurchaseOrderHistory" -> """
 					[{"Supplier":"V01","Material":"%s","OrderDate":"2026-07-28T00:00:00Z",
-					"OrderQuantity":"24","NetPriceAmount":"2962963","PriceBasisQuantity":"3","AgreedDeliveryDate":"2026-08-08T00:00:00Z"}%s]
+					"OrderQuantity":"24","NetPriceAmount":"2962963","Currency":"KRW","PriceBasisQuantity":"3","AgreedDeliveryDate":"2026-08-08T00:00:00Z"}%s]
 					""".formatted(filter.endsWith(" eq 'UNKNOWN'") ? "UNKNOWN" : "MAT-100110", filter.contains("Material") ? "" : """
 					,{"Supplier":"V01","Material":null,"OrderDate":"2026-07-01T00:00:00Z",
-					"OrderQuantity":"1","NetPriceAmount":"1000","PriceBasisQuantity":"1","AgreedDeliveryDate":null}""");
+					"OrderQuantity":"1","NetPriceAmount":"1000","Currency":"USD","PriceBasisQuantity":"1","AgreedDeliveryDate":null}""");
 				case "A_Product" -> filter.equals("$filter=Product eq 'MAT-100110'")
 					? "[{\"Product\":\"MAT-100110\",\"BaseUnit\":\"EA\"}]" : "[]";
 				case "A_ProductDescription" -> "[{\"Product\":\"MAT-100110\",\"ProductDescription\":\"글라스 리프트 핀\"}]";
@@ -131,7 +131,9 @@ class SupplierTests {
 		supplier("/erp/v1/suppliers/0000001001/transactions").andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.records.length()").value(2))
 			.andExpect(jsonPath("$.data.records[1].itemCode").doesNotExist())
-			.andExpect(jsonPath("$.data.records[1].itemName").value("미확인"));
+			.andExpect(jsonPath("$.data.records[1].itemName").value("미확인"))
+			.andExpect(jsonPath("$.data.records[0].qty").value("24.000"))
+			.andExpect(jsonPath("$.data.records[1].unitPrice").doesNotExist()); // 원화가 아닌 거래
 	}
 
 	@Test

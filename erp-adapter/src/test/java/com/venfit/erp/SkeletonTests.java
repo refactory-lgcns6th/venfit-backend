@@ -82,7 +82,7 @@ class SkeletonTests {
 	void matchesAllConditionsAndKeepsPackaging() throws Exception {
 		mvc.perform(get("/erp/v1/items").param("spec", "CVD").header("X-ERP-Access-Token", "t1"))
 			.andExpect(status().isOk()).andExpect(jsonPath("$.data.result").value("MULTIPLE"))
-			.andExpect(jsonPath("$.data.items[1].packageRule.qty").value("10"));
+			.andExpect(jsonPath("$.data.items[1].packageRule.qty").value("10.000"));
 		mvc.perform(get("/erp/v1/items").param("name", "글라스리프트").param("spec", "CVD").param("model", "φ6")
 				.header("X-ERP-Access-Token", "t1"))
 			.andExpect(status().isOk()).andExpect(jsonPath("$.data.result").value("SINGLE"));

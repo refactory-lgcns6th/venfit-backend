@@ -102,7 +102,7 @@ class DodamMailTests {
 		registry.add("venfit.erp.type", () -> "DODAM");
 		registry.add("venfit.erp.site-code", () -> "IC");
 		registry.add("venfit.mail.address", () -> OUR_ADDRESS);
-		registry.add("spring.http.serviceclient.dodam.base-url", () -> "http://127.0.0.1:1");
+		registry.add("spring.http.serviceclient.dodam.base-url", () -> "http://127.0.0.1:" + mailpit.getAddress().getPort());
 		registry.add("spring.http.serviceclient.mailpit.base-url", () -> "http://127.0.0.1:" + mailpit.getAddress().getPort());
 		registry.add("spring.mail.host", () -> "127.0.0.1");
 		registry.add("spring.mail.port", () -> smtpServer.getLocalPort());
@@ -246,11 +246,16 @@ class DodamMailTests {
 
 	private static void handleMailpit(HttpExchange ex) throws IOException {
 		try (ex) {
+			String path = ex.getRequestURI().getPath();
+			if (path.equals("/erp/purchase/sites/IC/approval-requests")) {
+				boolean valid = ("Bearer " + TOKEN).equals(ex.getRequestHeaders().getFirst("Authorization"));
+				reply(ex, valid ? 200 : 401, "application/json", (valid ? "[]" : "{}").getBytes(StandardCharsets.UTF_8));
+				return;
+			}
 			if (mailpitDown) {
 				reply(ex, 503, "application/json", "{}".getBytes(StandardCharsets.UTF_8));
 				return;
 			}
-			String path = ex.getRequestURI().getPath();
 			String query = ex.getRequestURI().getRawQuery();
 			if (path.endsWith("/headers") && (headersStatus != 200 || !"{}".equals(headersBody))) {
 				reply(ex, headersStatus, "application/json", headersBody.getBytes(StandardCharsets.UTF_8));
@@ -291,6 +296,10 @@ class DodamMailTests {
 							return;
 						}
 						var entries = new ArrayList<String>();
+						var digest = java.util.regex.Pattern.compile("X-Venfit-Content-Digest: (\\w+)").matcher(new String(found.raw(), StandardCharsets.UTF_8));
+						if (digest.find()) {
+							entries.add("\"X-Venfit-Content-Digest\":[\"" + digest.group(1) + "\"]");
+						}
 						if (found.rawFromHeader() != null) {
 							entries.add("\"From\":[\"" + esc(found.rawFromHeader()) + "\"]");
 						}
@@ -369,11 +378,14 @@ class DodamMailTests {
 		var parts = (MimeMultipart) sentMime.getContent();
 		assertEquals("ABC", new String(parts.getBodyPart(1).getInputStream().readAllBytes(), StandardCharsets.UTF_8));
 
-		// 같은 키·같은 수신자·제목은 다시 보내지 않는다
-		send(POST_BODY).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SENT"));
+		// 같은 키·같은 내용은 다시 보내지 않는다
+		send(withFile).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SENT"));
 		assertEquals(1, smtpRawReceived.size());
 
-		// 같은 키·다른 제목 또는 수신자는 409 IDEMPOTENCY_CONFLICT
+		// 같은 키로 본문·첨부·제목·수신자 중 하나라도 다르면 409 IDEMPOTENCY_CONFLICT
+		for (String other : List.of(POST_BODY, withFile.replace(BODY, "다른 본문"), withFile.replace("QUJD", "QUJE"))) {
+			send(other).andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("IDEMPOTENCY_CONFLICT"));
+		}
 		send(POST_BODY.replace("도담 견적요청", "다른 제목")).andExpect(status().isConflict())
 			.andExpect(jsonPath("$.error.code").value("IDEMPOTENCY_CONFLICT"));
 		send(POST_BODY.replace(VENDOR, "other@vendor.example")).andExpect(status().isConflict())
@@ -393,6 +405,17 @@ class DodamMailTests {
 		for (String secret : List.of(TOKEN, VENDOR, BODY)) {
 			assertFalse(logs.getAll().contains(secret));
 		}
+	}
+
+	@Test
+	void refusesATokenTheErpDoesNotAccept() throws Exception {
+		mvc.perform(post("/mail/v1/messages").header("X-ERP-Access-Token", "garbage").header("Idempotency-Key", KEY)
+				.contentType("application/json").content(POST_BODY))
+			.andExpect(status().isUnauthorized()).andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
+		for (String path : List.of("/mail/v1/messages/" + KEY, "/mail/v1/mailboxes/dodam/messages", "/mail/v1/messages/mp-1/raw")) {
+			mvc.perform(get(path).header("X-ERP-Access-Token", "garbage")).andExpect(status().isUnauthorized());
+		}
+		assertEquals(0, smtpRawReceived.size());
 	}
 
 	@Test

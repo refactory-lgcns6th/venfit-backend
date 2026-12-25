@@ -54,7 +54,7 @@ class QuotationTests {
 
 	enum Mode {
 		ACCEPT, DROP_MIDDLE, REJECT, CONFLICT, AUTH_FIRST, AUTH_MIDDLE, FETCH_FAIL, SERVER_ERROR, BROKEN_RESPONSE, CSRF,
-		CSRF_TWICE, HISTORY_FAIL
+		CSRF_TWICE, HISTORY_FAIL, REFERENCE_CONFLICT
 	}
 
 	@Autowired MockMvc mvc;
@@ -143,6 +143,7 @@ class QuotationTests {
 				}
 				case REJECT -> reply(exchange, 422, "{\"error\":{\"code\":\"RFQ_NOT_PUBLISHED\"}}");
 				case CONFLICT -> reply(exchange, 409, "{\"error\":{\"code\":\"STALE_REVISION\"}}");
+				case REFERENCE_CONFLICT -> reply(exchange, 409, "{\"error\":{\"code\":\"EXTERNAL_REFERENCE_CONFLICT\"}}");
 				case SERVER_ERROR -> reply(exchange, 503, "{}");
 				case BROKEN_RESPONSE -> reply(exchange, 201, "{");
 				case CSRF, CSRF_TWICE -> {
@@ -213,9 +214,11 @@ class QuotationTests {
 			.andExpect(jsonPath("$.data.results[0].rejectReason").value("RFQ_NOT_PUBLISHED"));
 		mode = Mode.CONFLICT;
 		send(line("V14")).andExpect(jsonPath("$.data.results[0].rejectReason").value("STALE_REVISION"));
+		mode = Mode.REFERENCE_CONFLICT;
+		send(line("V14")).andExpect(jsonPath("$.data.results[0].status").value("UNKNOWN"));
 		mode = Mode.FETCH_FAIL;
 		send(line("V14")).andExpect(jsonPath("$.data.results[0].status").value("FAILED"));
-		assertEquals(2, payloads.size());
+		assertEquals(3, payloads.size());
 		for (Mode failure : List.of(Mode.SERVER_ERROR, Mode.BROKEN_RESPONSE)) {
 			reset();
 			mode = failure;

@@ -52,6 +52,16 @@ final class VdfValues {
 		}
 	}
 
+	/** 규격의 수량은 소수 3자리 문자열이다("2.000"). */
+	static String qty(BigDecimal value) {
+		try {
+			return value.setScale(3).toPlainString();
+		}
+		catch (ArithmeticException e) {
+			throw ApiException.unavailable();
+		}
+	}
+
 	static LocalDate date(String value) {
 		try {
 			if (value.startsWith("/Date(") && value.endsWith(")/")) {

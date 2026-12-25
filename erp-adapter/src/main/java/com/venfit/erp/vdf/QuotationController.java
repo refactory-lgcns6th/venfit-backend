@@ -85,6 +85,10 @@ class QuotationController {
 			if (status == 409 || status == 422) {
 				try {
 					String reason = writes.error(e).path("code").stringValue("");
+					// 같은 전송 키로 이미 접수된 견적이 있다. 거절이 아니므로 접수 조회(A-09)로 확인한다.
+					if ("EXTERNAL_REFERENCE_CONFLICT".equals(reason)) {
+						return quote.result("UNKNOWN");
+					}
 					if (!reason.isBlank()) {
 						return new Submission(quote.key(), quote.supplier(), "REJECTED", null, null, null, reason);
 					}

@@ -1,16 +1,19 @@
 package com.venfit.erp.dodam;
 
-import static com.venfit.erp.dodam.DodamValues.bearer;
 
 import java.io.EOFException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -57,17 +60,21 @@ class DodamMailController {
 	private static final Set<String> KINDS = Set.of("RFQ", "REMINDER", "REINQUIRY", "NEGOTIATION", "NOTICE");
 	private static final Pattern OUR_MESSAGE_ID = Pattern.compile("<([0-9a-fA-F]{32})@mail\\.dodam\\.example>",
 		Pattern.CASE_INSENSITIVE);
+	/** 본문과 첨부의 해시. 같은 요청 키로 다른 내용이 왔는지 본다. */
+	private static final String CONTENT_DIGEST = "X-Venfit-Content-Digest";
 	private static final String UTF8 = StandardCharsets.UTF_8.name();
 
 	private final JavaMailSender mailSender;
 	private final MailpitApi mailpit;
+	private final DodamApi dodam;
 	private final DodamConfig config;
 	// shortcut: 프로세스 안의 잠금만 쓴다, 어댑터를 2대 이상 띄우면 분산 잠금(Valkey)으로 바꾼다
 	private final Object[] keyLocks = new Object[64];
 
-	DodamMailController(JavaMailSender mailSender, MailpitApi mailpit, DodamConfig config) {
+	DodamMailController(JavaMailSender mailSender, MailpitApi mailpit, DodamApi dodam, DodamConfig config) {
 		this.mailSender = mailSender;
 		this.mailpit = mailpit;
+		this.dodam = dodam;
 		this.config = config;
 		for (int i = 0; i < keyLocks.length; i++) {
 			keyLocks[i] = new Object();
@@ -77,13 +84,13 @@ class DodamMailController {
 	@PostMapping("/mail/v1/messages")
 	Data<MailResult> send(@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
 			@RequestHeader(value = "Idempotency-Key", required = false) String key, @RequestBody MailSend request) {
-		bearer(token);
+		requireValid(token);
 		Prepared mail = validateSend(request, key);
 		String bareId = key + "@" + MAIL_DOMAIN;
 		synchronized (lockFor(key)) {
 			JsonNode existing = findByMessageId(bareId);
 			if (existing != null) {
-				if (!matchesExisting(existing, mail.recipient(), mail.subject())) {
+				if (!matchesExisting(existing, mail)) {
 					throw new ApiException(409, "IDEMPOTENCY_CONFLICT", "같은 요청 키로 다른 내용이 등록되어 있습니다.");
 				}
 				return new Data<>(new MailResult(key, "SENT", null, null));
@@ -111,7 +118,7 @@ class DodamMailController {
 	@GetMapping("/mail/v1/messages/{messageId}")
 	Data<MailResult> status(@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
 			@PathVariable String messageId) {
-		bearer(token);
+		requireValid(token);
 		if (!messageId.matches("[0-9a-fA-F]{32}")) {
 			throw ApiException.validation();
 		}
@@ -126,7 +133,7 @@ class DodamMailController {
 	@GetMapping("/mail/v1/mailboxes/{mailboxId}/messages")
 	Data<Inbox> inbox(@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
 			@RequestParam(required = false) String since) {
-		bearer(token);
+		requireValid(token);
 		if (since != null && !since.matches("[A-Za-z0-9_-]{1,64}")) {
 			throw ApiException.validation();
 		}
@@ -168,7 +175,7 @@ class DodamMailController {
 	@GetMapping(value = "/mail/v1/messages/{messageId}/raw", produces = "message/rfc822")
 	ResponseEntity<byte[]> raw(@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
 			@PathVariable String messageId) {
-		bearer(token);
+		requireValid(token);
 		if (!messageId.matches("[A-Za-z0-9_-]{1,64}")) {
 			throw ApiException.validation();
 		}
@@ -188,6 +195,19 @@ class DodamMailController {
 		}
 		catch (HttpClientErrorException.NotFound e) {
 			throw notFound();
+		}
+		catch (RestClientException e) {
+			throw unavailable();
+		}
+	}
+
+	/** Mailpit은 토큰을 보지 않으므로 도담 gateway에 가벼운 조회를 보내 토큰이 유효한지 확인한다. 401·403은 그대로 올라간다. */
+	private void requireValid(String token) {
+		try {
+			dodam.listApprovalRequests(config.siteCode(), DodamValues.bearer(token), "venfit-token-check");
+		}
+		catch (HttpClientErrorException.Unauthorized | HttpClientErrorException.Forbidden e) {
+			throw e;
 		}
 		catch (RestClientException e) {
 			throw unavailable();
@@ -334,7 +354,7 @@ class DodamMailController {
 		return false;
 	}
 
-	private static boolean matchesExisting(JsonNode existing, String recipient, String normalizedSubject) {
+	private boolean matchesExisting(JsonNode existing, Prepared mail) {
 		JsonNode to = existing.path("To");
 		if (!to.isArray() || to.size() != 1) {
 			return false;
@@ -342,7 +362,36 @@ class DodamMailController {
 		String existingTo = to.get(0).path("Address").stringValue("");
 		String existingSubject = existing.path("Subject").isString()
 			? normalizeSubject(existing.path("Subject").stringValue()) : "";
-		return recipient.equalsIgnoreCase(existingTo) && normalizedSubject.equals(existingSubject);
+		if (!mail.recipient().equalsIgnoreCase(existingTo) || !mail.subject().equals(existingSubject)) {
+			return false;
+		}
+		JsonNode headers = readHeadersOrNull(existing.path("ID").stringValue(""));
+		if (headers == null) {
+			throw unavailable();
+		}
+		return headerValues(headers, CONTENT_DIGEST).contains(digest(mail));
+	}
+
+	private static String digest(Prepared mail) {
+		try {
+			var sha = MessageDigest.getInstance("SHA-256");
+			update(sha, mail.body().getBytes(StandardCharsets.UTF_8));
+			for (PreparedAttachment file : mail.attachments()) {
+				update(sha, file.name().getBytes(StandardCharsets.UTF_8));
+				update(sha, file.mimeType().getBytes(StandardCharsets.UTF_8));
+				update(sha, file.content());
+			}
+			return HexFormat.of().formatHex(sha.digest());
+		}
+		catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	/** 길이를 앞에 붙여 본문과 첨부의 경계가 달라도 같은 해시가 되지 않게 한다. */
+	private static void update(MessageDigest sha, byte[] part) {
+		sha.update(ByteBuffer.allocate(4).putInt(part.length).array());
+		sha.update(part);
 	}
 
 	private MimeMessage buildMime(Prepared mail, String messageIdHeader) throws MessagingException {
@@ -355,6 +404,7 @@ class DodamMailController {
 		};
 		message.setFrom(new InternetAddress(config.mailAddress(), true));
 		message.setRecipient(Message.RecipientType.TO, new InternetAddress(mail.recipient(), true));
+		message.setHeader(CONTENT_DIGEST, digest(mail));
 		if (mail.subject().contains("=?")) {
 			// RFC 2047 모양의 문자열이 메일 서버에서 디코딩돼 제목이 바뀌지 않게 직접 Base64로 감싼다.
 			message.setHeader("Subject", encodeRfc2047(mail.subject()));

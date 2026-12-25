@@ -3,7 +3,7 @@ package com.venfit.erp.dodam;
 import static com.venfit.erp.dodam.DodamValues.bearer;
 import static com.venfit.erp.dodam.DodamValues.nullableText;
 import static com.venfit.erp.dodam.DodamValues.scaledFromKrwMinor;
-import static com.venfit.erp.dodam.DodamValues.scaledFromMilli;
+import static com.venfit.erp.dodam.DodamValues.qtyFromMilli;
 import static com.venfit.erp.dodam.DodamValues.text;
 import static com.venfit.erp.dodam.DodamValues.wholeNumber;
 
@@ -110,7 +110,7 @@ class DodamSubmissionController {
 		content.put("lineNo", Long.toString(requestLine));
 		content.put("currency", currency);
 		content.put("uom", uom);
-		content.put("qty", scaledFromMilli(qtyMilli));
+		content.put("qty", qtyFromMilli(qtyMilli));
 		content.put("finalAmount", scaledFromKrwMinor(totalMinor));
 		String deliveryOn = nullableText(item, "delivery_on");
 		if (deliveryOn != null && !deliveryOn.isBlank()) {

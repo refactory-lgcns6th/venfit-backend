@@ -57,7 +57,7 @@ class VdfLiveTests {
 			"{\"result\":\"NONE\",\"items\":[]}");
 		matches("A-01 포장 단위", get("/items?code=MAT-400111", reader), """
 			{"result":"SINGLE","items":[{"itemCode":"MAT-400111","standardName":"냉각수 스트레이너 스크린",
-			"spec":"40A, SUS316, 80mesh","orderUnit":"EA","packageRule":{"unit":"BOX","qty":"5"}}]}
+			"spec":"40A, SUS316, 80mesh","orderUnit":"EA","packageRule":{"unit":"BOX","qty":"5.000"}}]}
 			""");
 		assertEquals("MULTIPLE", get("/items?spec=%CF%86", reader).path("result").stringValue());
 
@@ -76,7 +76,7 @@ class VdfLiveTests {
 		String transactions = "/transactions?itemCode=MAT-100110";
 		matches("A-06 거래 실적", get("/suppliers/0000001016" + transactions, reader), """
 			{"status":"FOUND","records":[{"date":"2026-07-28","itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
-			"qty":"24","unitPrice":"102200.00","leadTimeDays":11,"appliedAt":"2026-07-28"}]}
+			"qty":"24.000","unitPrice":"102200.00","leadTimeDays":11,"appliedAt":"2026-07-28"}]}
 			""");
 		matches("A-06 실적 없음", get("/suppliers/0000001001" + transactions, reader),
 			"{\"status\":\"NONE\",\"records\":[]}");
@@ -105,7 +105,7 @@ class VdfLiveTests {
 		matches("A-04 구매 담당자 등록 없음", get(PURCHASE_REQUESTS + "?requestKey=" + buyerKey, buyer), "{\"found\":false}");
 		String detail = """
 			{"prNo":"%s","lines":[{"lineNo":"00001","itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
-			"qty":"2","unit":"EA","desiredDate":"%s","status":"%%s"}],"updatedAt":null,"erpCondition":%%s}
+			"qty":"2.000","unit":"EA","desiredDate":"%s","status":"%%s"}],"updatedAt":null,"erpCondition":%%s}
 			""".formatted(number, due);
 		matches("A-03 승인 전", get(PURCHASE_REQUESTS + "/" + number, requester),
 			detail.formatted("Awaiting Approval", "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}"));

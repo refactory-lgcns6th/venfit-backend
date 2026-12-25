@@ -130,7 +130,7 @@ class PurchaseRequestsController {
 			var matches = items.search(auth, ref.itemCode(), null, null, null).items();
 			name = matches.size() == 1 ? matches.getFirst().standardName() : null;
 		}
-		return new DetailLine(ref.lineNo(), ref.itemCode(), name, text(row, "RequestedQuantity"), text(row, "BaseUnit"),
+		return new DetailLine(ref.lineNo(), ref.itemCode(), name, VdfValues.qty(VdfValues.decimal(row, "RequestedQuantity")), text(row, "BaseUnit"),
 			VdfValues.date(text(row, "DeliveryDate")), text(row, "ProcurementStatus"));
 	}
 

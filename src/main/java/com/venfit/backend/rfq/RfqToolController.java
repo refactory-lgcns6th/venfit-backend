@@ -1,0 +1,59 @@
+package com.venfit.backend.rfq;
+
+
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.UUID;
+
+import com.venfit.backend.common.Data;
+import com.venfit.backend.rfq.MailDrafts.DraftCreate;
+import com.venfit.backend.rfq.MailDrafts.DraftCreated;
+import com.venfit.backend.rfq.Replies.Classified;
+import com.venfit.backend.rfq.Replies.ToolReply;
+import jakarta.validation.Valid;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.format.annotation.DateTimeFormat.ISO;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/** 에이전트 도구 API. 호출자와 실행 상태는 앞단이 확인하고, 여기서는 대상 품목행만 대조한다. */
+@RestController
+@RequestMapping("/tools/v1")
+class RfqToolController {
+
+	private static final String LINE = "X-Pr-Line-Id";
+
+	private final MailDrafts drafts;
+	private final Replies replies;
+
+	RfqToolController(MailDrafts drafts, Replies replies) {
+		this.drafts = drafts;
+		this.replies = replies;
+	}
+
+	/** T-14 */
+	@PostMapping("/mail-drafts")
+	Data<DraftCreated> createDraft(@RequestHeader(name = LINE, required = false) UUID lineId, @Valid @RequestBody DraftCreate request) {
+		return new Data<>(drafts.create(lineId, request));
+	}
+
+	/** T-15 */
+	@GetMapping("/rfqs/{rfqId}/replies")
+	Data<List<ToolReply>> replies(@RequestHeader(name = LINE, required = false) UUID lineId, @PathVariable UUID rfqId, @RequestParam(required = false) UUID rfqVendorId,
+			@RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE_TIME) OffsetDateTime since) {
+		return new Data<>(replies.forAgent(lineId, rfqId, rfqVendorId, since));
+	}
+
+	/** T-31 */
+	@PostMapping("/received-messages/{mailMessageId}/classify")
+	Data<Classified> classify(@RequestHeader(name = LINE, required = false) UUID lineId, @PathVariable UUID mailMessageId) {
+		return new Data<>(replies.classify(lineId, mailMessageId));
+	}
+
+}

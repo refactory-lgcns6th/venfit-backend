@@ -1,0 +1,1516 @@
+package com.venfit.backend.handoff;
+
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.CurrentUser;
+import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.Executions;
+import com.venfit.backend.erpclient.ErpClient;
+import com.venfit.backend.handoff.HandoffSupport.LineInfo;
+import com.venfit.backend.quote.QuoteComparisons;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/** 업체 선정·ERP 전송 승인(U-096) 및 결과 조회(U-097). */
+@Service
+public class Handoffs {
+
+	private static final Logger log = LoggerFactory.getLogger(Handoffs.class);
+
+	private static final Pattern HEX_32 = Pattern.compile("^[0-9a-fA-F]{32}$");
+
+	private final JdbcClient jdbc;
+	private final Access access;
+	private final ErpClient erp;
+	private final Executions executions;
+	private final HandoffSupport support;
+	private final QuoteComparisons comparisons;
+	private final ObjectProvider<TransferReconciler> reconcilerProvider;
+	private final TransactionTemplate tx;
+
+	/** 시험 전용 훅: 승인 커밋 직후·A-07 호출 직전 시점에 저장 내용 변조 시나리오를 검증한다. */
+	private volatile Runnable beforeDispatchHook;
+
+	void setBeforeDispatchHook(Runnable hook) {
+		this.beforeDispatchHook = hook;
+	}
+
+	Handoffs(JdbcClient jdbc, Access access, ErpClient erp, Executions executions,
+			HandoffSupport support, QuoteComparisons comparisons, ObjectProvider<TransferReconciler> reconcilerProvider,
+			PlatformTransactionManager txManager) {
+		this.jdbc = jdbc;
+		this.access = access;
+		this.erp = erp;
+		this.executions = executions;
+		this.support = support;
+		this.comparisons = comparisons;
+		this.reconcilerProvider = reconcilerProvider;
+		this.tx = new TransactionTemplate(txManager);
+	}
+
+	/** U-096: 업체 선정과 ERP 전송을 한 번에 승인하고 실행한다. */
+	public SelectOutcome selectAndApprove(UUID lineId, String idempotencyKey, SelectRequest req) {
+		CurrentUser buyer = support.requireBuyer();
+		String key = requireHexKey(idempotencyKey);
+		if (req == null || req.quoteComparisonId() == null || req.rfqVendorId() == null
+				|| req.draftId() == null || req.versionNo() == null
+				|| req.approvedPayloadHash() == null || req.approvedPayloadHash().isBlank()) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "필수 요청 항목이 누락되었습니다.");
+		}
+		if (req.selectionReason() == null || req.selectionReason().isBlank()) {
+			throw new ApiException(ErrorCode.REASON_REQUIRED, "업체 선정 사유가 필요합니다.");
+		}
+
+		String reqHash = requestFingerprint(req);
+		UUID tenantId = support.tenantId();
+
+		// 1~2단계: 멱등 확인 및 사전 검증(승인 직전 확인은 readOnly를 쓰지 않는다). 아직 아무것도 저장하지 않는다.
+		PreCheckResult pre = tx.execute(s -> preCheck(lineId, tenantId, buyer.empNo(), key, reqHash, req, false));
+		if (pre.replay() != null) {
+			return pre.replay();
+		}
+
+		// 3단계: ERP 쓰기 토큰 확인 및 A-03 erpCondition.ready 확인(트랜잭션 밖). 여기까지 저장 없음.
+		String erpWriteToken = access.erpToken(true);
+		if (!pre.targets().isEmpty()) {
+			ensureErpReadyForSend(erpWriteToken, pre.line());
+		}
+
+		// 4~5단계: 한 트랜잭션에서 품목행과 묶음을 잠그고 재검증 뒤 선정·승인·실행·접수행·업무기록을 저장한다.
+		CommitResult committed = tx.execute(s -> commitSelectionAndApproval(lineId, tenantId, buyer.empNo(), key, reqHash, req));
+		if (committed.replay() != null) {
+			return committed.replay();
+		}
+		if (committed.closedOnly()) {
+			return new SelectOutcome(true, null, committed.draftId(), committed.selectedAt(), null, "CLOSED");
+		}
+
+		// 6~8단계: 커밋 뒤 대조 -> A-07 -> 결과 저장 -> 접수 확인(공통 실행 파이프라인).
+		String finalStatus = dispatchAndReconcile(committed, tenantId, erpWriteToken, key);
+		return new SelectOutcome(false, committed.approvalId(), committed.draftId(),
+				committed.selectedAt(), committed.executionId(), finalStatus);
+	}
+
+	/** U-131: 이미 업체를 선정한 품목행의 전송 묶음을 다시 승인해 보낸다(선정 결과·VENDOR_SELECTED 미변경). */
+	public ReapproveResponse reapprove(UUID draftId, String idempotencyKey, ReapproveRequest req) {
+		CurrentUser buyer = support.requireBuyer();
+		String key = requireHexKey(idempotencyKey);
+		if (req == null || req.versionNo() == null
+				|| req.approvedPayloadHash() == null || req.approvedPayloadHash().isBlank()) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "필수 요청 항목이 누락되었습니다.");
+		}
+
+		String reqHash = reapproveFingerprint(draftId, req);
+		UUID tenantId = support.tenantId();
+
+		// 1~2단계: 멱등 확인 및 사전 검증(저장 없음).
+		ReapproveCheckResult pre = tx.execute(s -> preCheckReapprove(draftId, tenantId, buyer.empNo(), key, reqHash, req, false));
+		if (pre.replay() != null) {
+			SelectOutcome r = pre.replay();
+			return new ReapproveResponse(r.approvalId(), r.draftId(), r.executionId(), r.status());
+		}
+
+		// 3단계: ERP 쓰기 토큰 확인 및 A-03 erpCondition.ready 확인(트랜잭션 밖).
+		String erpWriteToken = access.erpToken(true);
+		ensureErpReadyForSend(erpWriteToken, pre.line());
+
+		// 4~5단계: 잠금·재검증 후 승인·실행·접수행 저장(선정 결과는 바꾸지 않는다).
+		CommitResult committed = tx.execute(s -> commitReapproval(draftId, tenantId, buyer.empNo(), key, reqHash, req));
+		if (committed.replay() != null) {
+			SelectOutcome r = committed.replay();
+			return new ReapproveResponse(r.approvalId(), r.draftId(), r.executionId(), r.status());
+		}
+
+		// 6~8단계: 커밋 뒤 대조 -> A-07 -> 결과 저장 -> 접수 확인(U-096과 공통).
+		String finalStatus = dispatchAndReconcile(committed, tenantId, erpWriteToken, key);
+		return new ReapproveResponse(committed.approvalId(), committed.draftId(), committed.executionId(), finalStatus);
+	}
+
+	private String requireHexKey(String idempotencyKey) {
+		if (idempotencyKey == null || !HEX_32.matcher(idempotencyKey.trim()).matches()) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key는 16진수 32자여야 합니다.");
+		}
+		return idempotencyKey.trim();
+	}
+
+	private void ensureErpReadyForSend(String erpWriteToken, LineInfo line) {
+		ErpClient.PrDetail prDetail = fetchPrForApproval(erpWriteToken, line.erpPrNo());
+		if (prDetail.erpCondition() == null || !prDetail.erpCondition().ready()) {
+			String reason = prDetail.erpCondition() == null ? null : prDetail.erpCondition().reason();
+			throw new ApiException(ErrorCode.ERP_NOT_READY, "ERP 승인 조건이 충족되지 않았습니다.",
+					reason == null ? List.of() : List.of(reason));
+		}
+	}
+
+	/** 6~8단계 공통: 커밋 뒤 내용·견적·중복 재대조 -> A-07 -> 결과 저장 -> 접수 확인 -> 최종 상태 반환. */
+	private String dispatchAndReconcile(CommitResult committed, UUID tenantId, String erpWriteToken, String key) {
+		Runnable hook = beforeDispatchHook;
+		if (hook != null) {
+			hook.run();
+		}
+		DispatchCheck check = tx.execute(s -> verifyBeforeDispatch(committed, tenantId));
+		if (!check.ok()) {
+			tx.executeWithoutResult(s -> markPreDispatchRejected(committed, tenantId, check.reason()));
+			return "CORRECTION_WAIT";
+		}
+
+		// A-07 호출(트랜잭션 밖). 스스로 재전송하지 않는다.
+		SendOutcome sendOutcome = callA07(erpWriteToken, key, committed.approvalId(), check.prNo(), check.quoteLines());
+
+		// 결과 저장.
+		tx.executeWithoutResult(s -> applyA07Results(committed, tenantId, sendOutcome));
+
+		// A-07 뒤 접수 확인을 한 번 부른다. 실패해도 승인 응답은 실패하지 않는다.
+		TransferReconciler reconciler = reconcilerProvider.getIfAvailable();
+		if (reconciler != null) {
+			try {
+				reconciler.reconcile(committed.draftId());
+			}
+			catch (RuntimeException e) {
+				log.warn("ERP 접수 확인을 못 했다. draftId={} 원인={}", committed.draftId(), e.getClass().getSimpleName());
+			}
+		}
+
+		return tx.execute(s -> jdbc.sql("SELECT status FROM venfit.draft WHERE draft_id = ?")
+			.param(committed.draftId()).query(String.class).single());
+	}
+
+	/** U-097: DB에 저장된 ERP 전송 결과만 조회한다. 어댑터를 부르지 않고 readOnly를 쓰지 않는다. */
+	public TransferResultResponse resultForBuyer(UUID draftId) {
+		CurrentUser buyer = support.requireBuyer();
+		UUID tenantId = support.tenantId();
+		return tx.execute(s -> loadTransferResult(draftId, tenantId, buyer.empNo()));
+	}
+
+	/** U-098: 미확인 접수만 조회 전용 토큰으로 대사하고 현재 상태와 업체별 최신 접수를 반환한다. */
+	public ReconcileResponse reconcileForUser(UUID draftId, String idempotencyKey) {
+		CurrentUser user = support.requireAnyRole(CurrentUser.Role.BUYER, CurrentUser.Role.ADMIN, CurrentUser.Role.OPERATOR);
+		if (idempotencyKey == null || idempotencyKey.isBlank()) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key가 필요합니다.");
+		}
+		UUID tenantId = support.tenantId();
+		String buyerFilter = HandoffSupport.isOperatorOrAdmin(user) ? null : user.empNo();
+
+		// 권한·존재 확인(readOnly 미사용)
+		tx.executeWithoutResult(s -> verifyDraftAccess(draftId, tenantId, buyerFilter));
+
+		TransferReconciler reconciler = reconcilerProvider.getIfAvailable();
+		if (reconciler != null) {
+			reconciler.reconcile(draftId);
+		}
+
+		return tx.execute(s -> {
+			String status = jdbc.sql("SELECT status FROM venfit.draft WHERE draft_id = ? AND tenant_id = ?")
+				.params(draftId, tenantId)
+				.query(String.class)
+				.single();
+			return new ReconcileResponse(status, loadLatestReceipts(draftId));
+		});
+	}
+
+	/** U-099: ERP 전송 승인을 철회한다. 이미 시작했거나 결과를 모르는 접수가 있으면 요청만 기록하고 409를 돌려준다. */
+	public RevokeResponse revokeForBuyer(UUID draftId, String idempotencyKey, RevokeRequest req) {
+		CurrentUser buyer = support.requireBuyer();
+		if (idempotencyKey == null || idempotencyKey.isBlank()) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key가 필요합니다.");
+		}
+		if (req == null || req.reason() == null || req.reason().isBlank()) {
+			throw new ApiException(ErrorCode.REASON_REQUIRED, "승인 철회 사유가 필요합니다.");
+		}
+		String key = idempotencyKey.trim();
+		String reason = req.reason().trim();
+		UUID tenantId = support.tenantId();
+
+		// 진행 중 철회 요청 기록(approval.note, work_record)은 409를 던지기 전에 커밋되어야 한다.
+		RevokeOutcome outcome = tx.execute(s -> executeRevoke(draftId, tenantId, buyer.empNo(), key, reason));
+		if (outcome.inProgress()) {
+			throw new ApiException(ErrorCode.TRANSFER_IN_PROGRESS, "진행 중이거나 결과를 모르는 전송이 있어 철회 요청만 남겼습니다.");
+		}
+		return outcome.response();
+	}
+
+	private RevokeOutcome executeRevoke(UUID draftId, UUID tenantId, String buyerEmpNo, String key, String reason) {
+		support.lockLineOf(draftId, buyerEmpNo);
+		RevokeDraftRow draft = jdbc.sql("""
+				SELECT d.draft_id, d.status, l.purchase_request_line_id, l.purchase_request_id
+				FROM venfit.draft d
+				JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = d.purchase_request_line_id
+				JOIN venfit.purchase_request pr ON pr.purchase_request_id = l.purchase_request_id
+				WHERE d.draft_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER' AND pr.buyer_emp_no = ?
+				FOR UPDATE OF d""")
+			.params(draftId, tenantId, buyerEmpNo)
+			.query((rs, i) -> new RevokeDraftRow(
+					rs.getObject("draft_id", UUID.class),
+					rs.getString("status"),
+					rs.getObject("purchase_request_line_id", UUID.class),
+					rs.getObject("purchase_request_id", UUID.class)))
+			.optional()
+			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "전송 묶음을 찾을 수 없습니다."));
+
+		if ("DONE".equals(draft.status()) || "CLOSED".equals(draft.status())) {
+			throw new ApiException(ErrorCode.ALREADY_COMPLETED, "이미 완료된 전송 묶음입니다.");
+		}
+
+		ApprovalRow latestApproved = jdbc.sql("""
+				SELECT a.approval_id, a.draft_version_id, a.approved_payload_hash, a.request_key
+				FROM venfit.approval a
+				JOIN venfit.draft_version dv ON dv.draft_version_id = a.draft_version_id
+				WHERE dv.draft_id = ? AND a.tenant_id = ? AND a.decision = 'APPROVED'
+				ORDER BY dv.version_no DESC, a.decided_at DESC, a.created_at DESC, a.approval_id DESC
+				LIMIT 1""")
+			.params(draftId, tenantId)
+			.query((rs, i) -> new ApprovalRow(
+					rs.getObject("approval_id", UUID.class),
+					rs.getObject("draft_version_id", UUID.class),
+					rs.getString("approved_payload_hash"),
+					rs.getString("request_key")))
+			.optional()
+			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "철회할 승인이 없습니다."));
+
+		// 이미 철회된 승인에 다시 부르면 처음 결과를 반환한다.
+		UUID existingWithdrawn = jdbc.sql("""
+				SELECT approval_id FROM venfit.approval
+				WHERE tenant_id = ? AND prev_approval_id = ? AND decision = 'WITHDRAWN'
+				ORDER BY decided_at ASC, approval_id ASC
+				LIMIT 1""")
+			.params(tenantId, latestApproved.approvalId())
+			.query(UUID.class)
+			.optional()
+			.orElse(null);
+		if (existingWithdrawn != null) {
+			return new RevokeOutcome(false, new RevokeResponse(existingWithdrawn, "WITHDRAWN"));
+		}
+
+		String execStatus = jdbc.sql("""
+				SELECT status FROM venfit.execution
+				WHERE tenant_id = ? AND approval_id = ?
+				ORDER BY started_at DESC, execution_id DESC
+				LIMIT 1""")
+			.params(tenantId, latestApproved.approvalId())
+			.query(String.class)
+			.optional()
+			.orElse(null);
+		if ("SUCCEEDED".equals(execStatus)) {
+			throw new ApiException(ErrorCode.ALREADY_COMPLETED, "이미 성공한 실행의 승인은 철회할 수 없습니다.");
+		}
+
+		Integer unresolved = jdbc.sql("""
+				SELECT count(*)
+				FROM venfit.handoff_receipt r
+				JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
+				WHERE dv.draft_id = ?
+				  AND (r.status IN ('PENDING', 'UNKNOWN') OR (r.status = 'RECEIVED' AND r.matched IS NULL))""")
+			.param(draftId)
+			.query(Integer.class)
+			.single();
+
+		boolean inProgress = "STARTED".equals(execStatus) || "UNKNOWN".equals(execStatus)
+				|| "EXECUTING".equals(draft.status()) || "PARTIAL".equals(draft.status())
+				|| (unresolved != null && unresolved > 0);
+		if (inProgress) {
+			jdbc.sql("UPDATE venfit.approval SET note = ?, updated_at = now() WHERE approval_id = ?")
+				.params(reason, latestApproved.approvalId())
+				.update();
+			support.recordWork(draft.purchaseRequestId(), draft.lineId(), "STATUS_CHANGED", "USER", buyerEmpNo,
+					"APPROVAL", latestApproved.approvalId(), draft.status(), draft.status(),
+					Map.of("revoke_requested", true));
+			return new RevokeOutcome(true, null);
+		}
+
+		// 실행이 FAILED·REJECTED·NOT_PROCESSED이거나 없으면 새 WITHDRAWN 행을 넣고 원래 승인을 VOID로 바꾼다. 묶음 상태는 그대로 둔다.
+		String storedKey = key;
+		Integer keyExists = jdbc.sql("""
+				SELECT count(*) FROM venfit.approval
+				WHERE tenant_id = ? AND draft_version_id = ? AND request_key = ?""")
+			.params(tenantId, latestApproved.draftVersionId(), storedKey)
+			.query(Integer.class)
+			.single();
+		if (keyExists != null && keyExists > 0) {
+			storedKey = "revoke:" + key;
+		}
+
+		OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+		UUID withdrawnId = jdbc.sql("""
+				INSERT INTO venfit.approval (
+				    tenant_id, draft_version_id, decision, effect_status,
+				    approved_payload_hash, approver_emp_no, decided_at,
+				    prev_approval_id, request_key, note
+				) VALUES (?, ?, 'WITHDRAWN', 'VOID', ?, ?, ?, ?, ?, ?)
+				RETURNING approval_id""")
+			.params(tenantId, latestApproved.draftVersionId(), latestApproved.approvedPayloadHash(),
+					buyerEmpNo, now, latestApproved.approvalId(), storedKey, reason)
+			.query(UUID.class)
+			.single();
+
+		jdbc.sql("UPDATE venfit.approval SET effect_status = 'VOID', updated_at = now() WHERE approval_id = ?")
+			.param(latestApproved.approvalId())
+			.update();
+
+		support.recordWork(draft.purchaseRequestId(), draft.lineId(), "STATUS_CHANGED", "USER", buyerEmpNo,
+				"APPROVAL", withdrawnId, "APPROVED", "WITHDRAWN",
+				Map.of("prev_approval_id", latestApproved.approvalId().toString()));
+
+		return new RevokeOutcome(false, new RevokeResponse(withdrawnId, "WITHDRAWN"));
+	}
+
+	private void verifyDraftAccess(UUID draftId, UUID tenantId, String buyerFilter) {
+		Integer found = jdbc.sql("""
+				SELECT 1
+				FROM venfit.draft d
+				JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = d.purchase_request_line_id
+				JOIN venfit.purchase_request pr ON pr.purchase_request_id = l.purchase_request_id
+				WHERE d.draft_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'
+				  AND (?::text IS NULL OR pr.buyer_emp_no = ?)""")
+			.params(draftId, tenantId, buyerFilter, buyerFilter)
+			.query(Integer.class)
+			.optional()
+			.orElse(null);
+		if (found == null) {
+			throw new ApiException(ErrorCode.NOT_FOUND, "전송 묶음을 찾을 수 없습니다.");
+		}
+	}
+
+	private TransferResultResponse loadTransferResult(UUID draftId, UUID tenantId, String buyerEmpNo) {
+		TransferHeader header = jdbc.sql("""
+				SELECT d.draft_id, d.status, d.completed_at, d.context::text AS context,
+				       dv.draft_version_id,
+				       (SELECT a.approver_emp_no FROM venfit.approval a
+				        WHERE a.draft_version_id = dv.draft_version_id AND a.decision = 'APPROVED'
+				        ORDER BY a.decided_at DESC LIMIT 1) AS approved_by,
+				       (SELECT a.decided_at FROM venfit.approval a
+				        WHERE a.draft_version_id = dv.draft_version_id AND a.decision = 'APPROVED'
+				        ORDER BY a.decided_at DESC LIMIT 1) AS approved_at,
+				       (SELECT MIN(e.started_at) FROM venfit.execution e
+				        JOIN venfit.draft_version dv2 ON dv2.draft_version_id = e.target_id
+				        WHERE e.target_type = 'DRAFT_VERSION' AND dv2.draft_id = d.draft_id
+				          AND e.action = 'ERP_QUOTE_TRANSFER') AS first_executed_at
+				FROM venfit.draft d
+				JOIN venfit.draft_version dv ON dv.draft_id = d.draft_id AND dv.version_no = d.current_version_no
+				JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = d.purchase_request_line_id
+				JOIN venfit.purchase_request pr ON pr.purchase_request_id = l.purchase_request_id
+				WHERE d.draft_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER' AND pr.buyer_emp_no = ?""")
+			.params(draftId, tenantId, buyerEmpNo)
+			.query((rs, i) -> new TransferHeader(
+					rs.getObject("draft_id", UUID.class),
+					rs.getString("status"),
+					rs.getObject("completed_at", OffsetDateTime.class),
+					rs.getString("context"),
+					rs.getObject("draft_version_id", UUID.class),
+					rs.getString("approved_by"),
+					rs.getObject("approved_at", OffsetDateTime.class),
+					rs.getObject("first_executed_at", OffsetDateTime.class)))
+			.optional()
+			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "전송 묶음을 찾을 수 없습니다."));
+
+		List<ReceiptItem> receipts = loadLatestReceipts(draftId);
+
+		List<ExcludedSummary> excluded = TransferDrafts.parseExcluded(support.parseMap(header.contextJson())).stream()
+			.map(e -> new ExcludedSummary(e.rfqVendorId(), e.vendorName(), e.reason()))
+			.toList();
+
+		return new TransferResultResponse(
+				header.draftId(),
+				header.status(),
+				header.approvedBy(),
+				header.approvedAt(),
+				header.firstExecutedAt(),
+				header.completedAt(),
+				receipts,
+				excluded);
+	}
+
+	/** 묶음의 모든 버전을 통틀어 업체별 가장 최근 접수 행을 돌려준다. */
+	private List<ReceiptItem> loadLatestReceipts(UUID draftId) {
+		return jdbc.sql("""
+				SELECT handoff_receipt_id, rfq_vendor_id, vendor_name, quote_id, status,
+				       receipt_no, erp_revision, reject_reason, matched, last_checked_at
+				FROM (
+				    SELECT DISTINCT ON (r.rfq_vendor_id)
+				           r.handoff_receipt_id, r.rfq_vendor_id,
+				           COALESCE(v.vendor_name, rv.vendor_id::text) AS vendor_name,
+				           r.quote_id, r.status, r.receipt_no, r.erp_revision,
+				           r.reject_reason, r.matched, r.last_checked_at,
+				           rv.selected_at
+				    FROM venfit.handoff_receipt r
+				    JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
+				    JOIN venfit.rfq_vendor rv ON rv.rfq_vendor_id = r.rfq_vendor_id
+				    LEFT JOIN common_mirror.vendor v ON v.vendor_id = rv.vendor_id
+				    WHERE dv.draft_id = ?
+				    ORDER BY r.rfq_vendor_id, dv.version_no DESC, r.created_at DESC, r.handoff_receipt_id DESC
+				) latest
+				ORDER BY selected_at ASC, rfq_vendor_id ASC""")
+			.param(draftId)
+			.query((rs, i) -> new ReceiptItem(
+					rs.getObject("handoff_receipt_id", UUID.class),
+					rs.getObject("rfq_vendor_id", UUID.class),
+					rs.getString("vendor_name"),
+					rs.getObject("quote_id", UUID.class),
+					rs.getString("status"),
+					rs.getString("receipt_no"),
+					rs.getObject("erp_revision", Integer.class),
+					rs.getString("reject_reason"),
+					rs.getObject("matched", Boolean.class),
+					rs.getObject("last_checked_at", OffsetDateTime.class)))
+			.list();
+	}
+
+	private ErpClient.PrDetail fetchPrForApproval(String token, String erpPrNo) {
+		try {
+			var res = erp.pr(token, erpPrNo);
+			if (res == null || res.data() == null) {
+				throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 구매요청 상태를 확인할 수 없습니다.");
+			}
+			return res.data();
+		}
+		catch (ApiException e) {
+			if (e.code().status == 503 || e.code() == ErrorCode.ERP_FORBIDDEN || e.code() == ErrorCode.AUTH_REQUIRED) {
+				throw e;
+			}
+			throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 구매요청 상태 조회에 실패했습니다.");
+		}
+		catch (RuntimeException e) {
+			throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 구매요청 상태 조회에 실패했습니다.");
+		}
+	}
+
+	private PreCheckResult preCheck(UUID lineId, UUID tenantId, String buyerEmpNo, String key, String reqHash,
+			SelectRequest req, boolean locked) {
+		if (locked) {
+			support.serialize("erp-transfer/" + key);
+		}
+		LineInfo line = locked ? support.lockLine(lineId, buyerEmpNo) : support.findLine(lineId, buyerEmpNo);
+
+		// 1) 같은 멱등 키 검사
+		SelectOutcome replay = findReplayByKey(tenantId, key, reqHash);
+		if (replay != null) {
+			return new PreCheckResult(replay, line, null, null, null, List.of());
+		}
+
+		// 2) 품목행 닫힘·보류 확인
+		ErrorCode blocked = blockedBy(line);
+		if (blocked != null) {
+			throw new ApiException(blocked, blocked == ErrorCode.BUYER_HOLD ? "보류 중인 구매요청입니다." : "닫히거나 삭제된 품목행입니다.");
+		}
+
+		// 이미 선정 완료 여부 확인
+		int confirmedCount = jdbc.sql("""
+				SELECT count(*) FROM venfit.quote_comparison
+				WHERE purchase_request_line_id = ? AND tenant_id = ? AND status = 'CONFIRMED'""")
+			.params(lineId, tenantId)
+			.query(Integer.class)
+			.single();
+		if (confirmedCount > 0) {
+			throw new ApiException(ErrorCode.ALREADY_SELECTED, "이미 업체 선정이 완료된 품목행입니다.");
+		}
+
+		// 검토판 검증
+		ReviewRow review = jdbc.sql("""
+				SELECT qc.quote_comparison_id, qc.version_no, qc.status, qc.created_at,
+				       qc.ranking_basis::text AS ranking_basis, qc.fallback_ack_at,
+				       (SELECT lu.is_fallback_model FROM venfit.llm_usage lu WHERE lu.llm_usage_id = qc.llm_usage_id) AS llm_fallback
+				FROM venfit.quote_comparison qc
+				WHERE qc.quote_comparison_id = ? AND qc.purchase_request_line_id = ?
+				  AND qc.tenant_id = ? AND qc.kind = 'FINAL_REVIEW'""")
+			.params(req.quoteComparisonId(), lineId, tenantId)
+			.query((rs, i) -> new ReviewRow(
+					rs.getObject("quote_comparison_id", UUID.class),
+					rs.getInt("version_no"),
+					rs.getString("status"),
+					rs.getObject("created_at", OffsetDateTime.class),
+					rs.getString("ranking_basis"),
+					rs.getObject("fallback_ack_at", OffsetDateTime.class),
+					Boolean.TRUE.equals(rs.getObject("llm_fallback", Boolean.class))))
+			.optional()
+			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "최종 검토판을 찾을 수 없습니다."));
+
+		if ("CONFIRMED".equals(review.status())) {
+			throw new ApiException(ErrorCode.ALREADY_SELECTED, "이미 확정된 검토판입니다.");
+		}
+		UUID latestReviewId = jdbc.sql("""
+				SELECT quote_comparison_id FROM venfit.quote_comparison
+				WHERE purchase_request_line_id = ? AND tenant_id = ? AND kind = 'FINAL_REVIEW'
+				ORDER BY version_no DESC LIMIT 1""")
+			.params(lineId, tenantId)
+			.query(UUID.class)
+			.optional()
+			.orElse(null);
+		if (!"READY".equals(review.status()) || !review.quoteComparisonId().equals(latestReviewId)) {
+			throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "최신 최종 검토판이 아닙니다.");
+		}
+
+		Map<String, Object> rb = support.parseMap(review.rankingBasisJson());
+		boolean isFallback = review.llmFallback() || Boolean.TRUE.equals(rb.get("isFallbackModel"));
+		if (isFallback && review.fallbackAckAt() == null) {
+			throw new ApiException(ErrorCode.FALLBACK_ACK_REQUIRED, "대체 모델 결과 재확인이 필요합니다.");
+		}
+
+		// 선정 업체 자격 검증(INCLUDED + meets_required)
+		SelectedVendorRow picked = jdbc.sql("""
+				SELECT qcr.rfq_vendor_id, rv.vendor_id, qcr.quote_id, qcr.inclusion, qcr.meets_required
+				FROM venfit.quote_comparison_row qcr
+				JOIN venfit.rfq_vendor rv ON rv.rfq_vendor_id = qcr.rfq_vendor_id
+				WHERE qcr.quote_comparison_id = ? AND qcr.rfq_vendor_id = ?""")
+			.params(review.quoteComparisonId(), req.rfqVendorId())
+			.query((rs, i) -> new SelectedVendorRow(
+					rs.getObject("rfq_vendor_id", UUID.class),
+					rs.getLong("vendor_id"),
+					rs.getObject("quote_id", UUID.class),
+					rs.getString("inclusion"),
+					Boolean.TRUE.equals(rs.getObject("meets_required", Boolean.class))))
+			.optional()
+			.orElseThrow(() -> new ApiException(ErrorCode.VENDOR_NOT_ELIGIBLE, "검토판에 없는 업체입니다."));
+		if (!"INCLUDED".equals(picked.inclusion()) || !picked.meetsRequired() || picked.quoteId() == null) {
+			throw new ApiException(ErrorCode.VENDOR_NOT_ELIGIBLE, "선정 가능한 유효 견적 업체가 아닙니다.");
+		}
+
+		// 검토판 이후 견적판 변경 여부 확인
+		verifyReviewQuotesFresh(lineId, tenantId, review);
+
+		// 전송 묶음(draft) 및 판·해시 검증
+		String draftSql = """
+				SELECT d.draft_id, d.status, d.current_version_no, d.quote_comparison_id, d.context::text AS context,
+				       dv.draft_version_id, dv.payload_hash, dv.content::text AS content
+				FROM venfit.draft d
+				JOIN venfit.draft_version dv ON dv.draft_id = d.draft_id AND dv.version_no = d.current_version_no
+				WHERE d.draft_id = ? AND d.purchase_request_line_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'"""
+				+ (locked ? " FOR UPDATE OF d" : "");
+		DraftRow draft = jdbc.sql(draftSql)
+			.params(req.draftId(), lineId, tenantId)
+			.query((rs, i) -> new DraftRow(
+					rs.getObject("draft_id", UUID.class),
+					rs.getString("status"),
+					rs.getInt("current_version_no"),
+					rs.getObject("quote_comparison_id", UUID.class),
+					rs.getString("context"),
+					rs.getObject("draft_version_id", UUID.class),
+					rs.getString("payload_hash"),
+					rs.getString("content")))
+			.optional()
+			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "전송 묶음을 찾을 수 없습니다."));
+
+		if ("HOLD".equals(draft.status())) {
+			throw new ApiException(ErrorCode.BUYER_HOLD, "보류 중인 전송 묶음입니다.");
+		}
+		if ("CLOSED".equals(draft.status()) || "DONE".equals(draft.status())) {
+			throw new ApiException(ErrorCode.ALREADY_SELECTED, "이미 완료된 전송 묶음입니다.");
+		}
+		if (!"APPROVAL_WAIT".equals(draft.status()) && !"WRITING".equals(draft.status())) {
+			throw new ApiException(ErrorCode.TRANSFER_IN_PROGRESS, "이미 전송이 진행 중인 묶음입니다.");
+		}
+		if (draft.currentVersionNo() != req.versionNo() || !Objects.equals(draft.payloadHash(), req.approvedPayloadHash())) {
+			throw new ApiException(ErrorCode.VERSION_MISMATCH, "전송 묶음 버전 또는 해시가 일치하지 않습니다.");
+		}
+		if (!Objects.equals(draft.quoteComparisonId(), req.quoteComparisonId())) {
+			throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "전송 묶음의 기준 검토판이 일치하지 않습니다.");
+		}
+
+		// 전송 대상 견적이 여전히 최신 유효 판인지 확인(T-22 이후 새 견적판 도착 시 409)
+		List<Map<String, Object>> targets = parseQuoteMaps(draft.contentJson());
+		for (Map<String, Object> q : targets) {
+			if (!isStillLatestValid(q, tenantId)) {
+				throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "전송 대상 견적이 최신 유효 판이 아닙니다.");
+			}
+		}
+
+		return new PreCheckResult(null, line, review, picked, draft, targets);
+	}
+
+	private void verifyReviewQuotesFresh(UUID lineId, UUID tenantId, ReviewRow review) {
+		Map<UUID, UUID> reviewQuotes = new LinkedHashMap<>();
+		List<UUID> quoteIds = new ArrayList<>();
+		jdbc.sql("SELECT rfq_vendor_id, quote_id FROM venfit.quote_comparison_row WHERE quote_comparison_id = ?")
+			.param(review.quoteComparisonId())
+			.query((rs, i) -> {
+				UUID rvId = rs.getObject("rfq_vendor_id", UUID.class);
+				UUID qId = rs.getObject("quote_id", UUID.class);
+				reviewQuotes.put(rvId, qId);
+				if (qId != null) {
+					quoteIds.add(qId);
+				}
+				return 0;
+			})
+			.list();
+
+		if (!reviewQuotes.equals(comparisons.activeQuoteByVendor(lineId))) {
+			throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "검토판 생성 이후 견적이 변경되었습니다.");
+		}
+		if (!quoteIds.isEmpty()) {
+			// 비교표와 같은 규칙: 같은 시각이면 바뀐 것으로 본다.
+			int changed = jdbc.sql("SELECT count(*) FROM venfit.quote WHERE quote_id = ANY(?) AND updated_at >= ?")
+				.params(quoteIds.toArray(UUID[]::new), review.createdAt())
+				.query(Integer.class)
+				.single();
+			if (changed > 0) {
+				throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "검토판 생성 이후 견적 내용이 갱신되었습니다.");
+			}
+		}
+	}
+
+	private static ErrorCode blockedBy(LineInfo line) {
+		if (line.lineClosed() || line.prDeleted() || "DELETED".equals(line.prStatus()) || "CANCELLED".equals(line.prStatus())) {
+			return ErrorCode.LINE_CLOSED;
+		}
+		return line.held() ? ErrorCode.BUYER_HOLD : null;
+	}
+
+	private ReapproveCheckResult preCheckReapprove(UUID draftId, UUID tenantId, String buyerEmpNo,
+			String key, String reqHash, ReapproveRequest req, boolean locked) {
+		if (locked) {
+			support.serialize("erp-transfer/" + key);
+		}
+		UUID lineId = jdbc.sql("""
+				SELECT d.purchase_request_line_id
+				FROM venfit.draft d
+				JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = d.purchase_request_line_id
+				JOIN venfit.purchase_request pr ON pr.purchase_request_id = l.purchase_request_id
+				WHERE d.draft_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER' AND pr.buyer_emp_no = ?""")
+			.params(draftId, tenantId, buyerEmpNo)
+			.query(UUID.class)
+			.optional()
+			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "전송 묶음을 찾을 수 없습니다."));
+
+		LineInfo line = locked ? support.lockLine(lineId, buyerEmpNo) : support.findLine(lineId, buyerEmpNo);
+
+		// 1) 같은 멱등 키 검사
+		SelectOutcome replay = findReplayByKey(tenantId, key, reqHash);
+		if (replay != null) {
+			return new ReapproveCheckResult(replay, line, null, List.of());
+		}
+
+		// 2) 품목행 닫힘·보류 확인
+		ErrorCode blocked = blockedBy(line);
+		if (blocked != null) {
+			throw new ApiException(blocked, blocked == ErrorCode.BUYER_HOLD ? "보류 중인 구매요청입니다." : "닫히거나 삭제된 품목행입니다.");
+		}
+
+		// 3) 확정된 검토판 확인
+		int confirmedCount = jdbc.sql("""
+				SELECT count(*) FROM venfit.quote_comparison
+				WHERE purchase_request_line_id = ? AND tenant_id = ? AND status = 'CONFIRMED'""")
+			.params(lineId, tenantId)
+			.query(Integer.class)
+			.single();
+		if (confirmedCount == 0) {
+			throw new ApiException(ErrorCode.NOT_SELECTED, "업체 선정이 완료되지 않았습니다.");
+		}
+
+		// 4) 전송 묶음 상태·판·해시 확인
+		String draftSql = """
+				SELECT d.draft_id, d.status, d.current_version_no, d.quote_comparison_id, d.context::text AS context,
+				       dv.draft_version_id, dv.payload_hash, dv.content::text AS content
+				FROM venfit.draft d
+				JOIN venfit.draft_version dv ON dv.draft_id = d.draft_id AND dv.version_no = d.current_version_no
+				WHERE d.draft_id = ? AND d.purchase_request_line_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'"""
+				+ (locked ? " FOR UPDATE OF d" : "");
+		DraftRow draft = jdbc.sql(draftSql)
+			.params(draftId, lineId, tenantId)
+			.query((rs, i) -> new DraftRow(
+					rs.getObject("draft_id", UUID.class),
+					rs.getString("status"),
+					rs.getInt("current_version_no"),
+					rs.getObject("quote_comparison_id", UUID.class),
+					rs.getString("context"),
+					rs.getObject("draft_version_id", UUID.class),
+					rs.getString("payload_hash"),
+					rs.getString("content")))
+			.optional()
+			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "전송 묶음을 찾을 수 없습니다."));
+
+		if ("HOLD".equals(draft.status())) {
+			throw new ApiException(ErrorCode.BUYER_HOLD, "보류 중인 전송 묶음입니다.");
+		}
+		if ("DONE".equals(draft.status()) || "CLOSED".equals(draft.status())) {
+			throw new ApiException(ErrorCode.ALREADY_COMPLETED, "이미 완료된 전송 묶음입니다.");
+		}
+		if (!"APPROVAL_WAIT".equals(draft.status())) {
+			throw new ApiException(ErrorCode.TRANSFER_IN_PROGRESS, "이미 전송이 진행 중인 묶음입니다.");
+		}
+		if (draft.currentVersionNo() != req.versionNo() || !Objects.equals(draft.payloadHash(), req.approvedPayloadHash())) {
+			throw new ApiException(ErrorCode.VERSION_MISMATCH, "전송 묶음 버전 또는 해시가 일치하지 않습니다.");
+		}
+
+		// 5) 전송 대상 존재·최신 유효 견적·미확인/중복 접수 여부 확인
+		List<Map<String, Object>> targets = parseQuoteMaps(draft.contentJson());
+		if (targets.isEmpty()) {
+			throw new ApiException(ErrorCode.NO_TARGET_SELECTED, "전송할 견적 대상이 없습니다.");
+		}
+		for (Map<String, Object> q : targets) {
+			UUID rvId = UUID.fromString(q.get("rfqVendorId").toString());
+			UUID qId = UUID.fromString(q.get("quoteId").toString());
+			if (!isStillLatestValid(q, tenantId)) {
+				throw new ApiException(ErrorCode.VERSION_MISMATCH, "전송 대상 견적이 최신 유효 판이 아닙니다.");
+			}
+			if (hasUnresolvedReceipt(lineId, tenantId, rvId, null)) {
+				throw new ApiException(ErrorCode.TRANSFER_IN_PROGRESS, "결과를 확인하지 못한 이전 접수가 있습니다.");
+			}
+			if (hasAlreadyReceivedSameQuote(lineId, tenantId, rvId, qId, null)) {
+				throw new ApiException(ErrorCode.ALREADY_COMPLETED, "이미 같은 견적이 ERP에 접수되었습니다.");
+			}
+			LatestReceived latestRec = latestReceivedReceipt(lineId, tenantId, rvId, null);
+			if (!matchesPrevious(latestRec, parsePrevious(q.get("previous")))) {
+				throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "이전 ERP 접수 정보(previous)가 최신 접수와 일치하지 않습니다.");
+			}
+		}
+
+		return new ReapproveCheckResult(null, line, draft, targets);
+	}
+
+	private CommitResult commitReapproval(UUID draftId, UUID tenantId, String buyerEmpNo,
+			String key, String reqHash, ReapproveRequest req) {
+		ReapproveCheckResult checked = preCheckReapprove(draftId, tenantId, buyerEmpNo, key, reqHash, req, true);
+		if (checked.replay() != null) {
+			return CommitResult.replayOf(checked.replay());
+		}
+		OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+		return saveApprovalExecutionAndReceipts(tenantId, buyerEmpNo, key, reqHash,
+				checked.draft(), checked.targets(), checked.line(), now, null);
+	}
+
+	private boolean hasUnresolvedReceipt(UUID lineId, UUID tenantId, UUID rfqVendorId, UUID excludeReceiptId) {
+		Integer cnt = jdbc.sql("""
+				SELECT count(*)
+				FROM venfit.handoff_receipt r
+				JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
+				JOIN venfit.draft d ON d.draft_id = dv.draft_id
+				WHERE d.purchase_request_line_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'
+				  AND r.rfq_vendor_id = ?
+				  AND (?::uuid IS NULL OR r.handoff_receipt_id <> ?)
+				  AND (r.status IN ('PENDING', 'UNKNOWN') OR (r.status = 'RECEIVED' AND r.matched IS NULL))""")
+			.params(lineId, tenantId, rfqVendorId, excludeReceiptId, excludeReceiptId)
+			.query(Integer.class)
+			.single();
+		return cnt != null && cnt > 0;
+	}
+
+	private boolean hasAlreadyReceivedSameQuote(UUID lineId, UUID tenantId, UUID rfqVendorId, UUID quoteId, UUID excludeReceiptId) {
+		Integer cnt = jdbc.sql("""
+				SELECT count(*)
+				FROM venfit.handoff_receipt r
+				JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
+				JOIN venfit.draft d ON d.draft_id = dv.draft_id
+				WHERE d.purchase_request_line_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'
+				  AND r.rfq_vendor_id = ? AND r.quote_id = ?
+				  AND (?::uuid IS NULL OR r.handoff_receipt_id <> ?)
+				  AND r.status = 'RECEIVED' AND r.matched = true""")
+			.params(lineId, tenantId, rfqVendorId, quoteId, excludeReceiptId, excludeReceiptId)
+			.query(Integer.class)
+			.single();
+		return cnt != null && cnt > 0;
+	}
+
+	/** 이 품목행의 모든 전송 묶음에서 해당 업체의 가장 최근 RECEIVED 접수를 찾는다. */
+	private LatestReceived latestReceivedReceipt(UUID lineId, UUID tenantId, UUID rfqVendorId, UUID excludeReceiptId) {
+		return jdbc.sql("""
+				SELECT r.handoff_receipt_id, r.receipt_no, r.erp_revision
+				FROM venfit.handoff_receipt r
+				JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
+				JOIN venfit.draft d ON d.draft_id = dv.draft_id
+				WHERE d.purchase_request_line_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'
+				  AND r.rfq_vendor_id = ?
+				  AND (?::uuid IS NULL OR r.handoff_receipt_id <> ?)
+				  AND r.status = 'RECEIVED'
+				ORDER BY d.created_at DESC, dv.version_no DESC, r.created_at DESC, r.handoff_receipt_id DESC
+				LIMIT 1""")
+			.params(lineId, tenantId, rfqVendorId, excludeReceiptId, excludeReceiptId)
+			.query((rs, i) -> new LatestReceived(
+					rs.getObject("handoff_receipt_id", UUID.class),
+					rs.getString("receipt_no"),
+					rs.getObject("erp_revision", Integer.class)))
+			.optional()
+			.orElse(null);
+	}
+
+	private static boolean matchesPrevious(LatestReceived rec, ErpClient.Previous prev) {
+		if (rec == null) {
+			return true;
+		}
+		return prev != null
+				&& Objects.equals(rec.receiptId().toString(), prev.transferKey())
+				&& Objects.equals(rec.receiptNo(), prev.receiptNo())
+				&& Objects.equals(rec.erpRevision(), prev.revision());
+	}
+
+	/** 보낼 견적이 아직 최신 유효 견적이고 값도 그대로인지. 선정한 뒤에도 정정할 견적의 값은 바뀔 수 있다. */
+	private boolean isStillLatestValid(Map<String, Object> quote, UUID tenantId) {
+		return jdbc.sql("""
+				SELECT q.final_amount, q.unit_price, q.delivery_date, q.lead_time_days, q.vendor_quote_no, q.valid_until
+				FROM venfit.rfq_vendor rv
+				JOIN venfit.quote q ON q.quote_id = rv.latest_quote_id
+				WHERE rv.rfq_vendor_id = ? AND rv.tenant_id = ?
+				  AND rv.latest_quote_id = ?
+				  AND q.status = 'VALID' AND q.is_latest = true AND """ + QuoteComparisons.LATEST_SETTLED)
+			.params(UUID.fromString(quote.get("rfqVendorId").toString()), tenantId, UUID.fromString(quote.get("quoteId").toString()))
+			.query(TransferDrafts.QuoteValues.class)
+			.optional()
+			.filter(now -> now.sameAs(quote))
+			.isPresent();
+	}
+
+	private CommitResult commitSelectionAndApproval(UUID lineId, UUID tenantId, String buyerEmpNo,
+			String key, String reqHash, SelectRequest req) {
+		PreCheckResult checked = preCheck(lineId, tenantId, buyerEmpNo, key, reqHash, req, true);
+		if (checked.replay() != null) {
+			return CommitResult.replayOf(checked.replay());
+		}
+
+		OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+		ReviewRow review = checked.review();
+		SelectedVendorRow picked = checked.picked();
+		DraftRow draft = checked.draft();
+		LineInfo line = checked.line();
+
+		// 1) 검토판 확정(CONFIRMED) + 선정 업체 저장
+		jdbc.sql("""
+				UPDATE venfit.quote_comparison
+				SET status = 'CONFIRMED',
+				    selected_rfq_vendor_id = ?,
+				    selected_quote_id = ?,
+				    selection_reason = ?,
+				    selected_by = ?,
+				    selected_at = ?,
+				    updated_at = now()
+				WHERE quote_comparison_id = ?""")
+			.params(picked.rfqVendorId(), picked.quoteId(), req.selectionReason().trim(),
+					buyerEmpNo, now, review.quoteComparisonId())
+			.update();
+
+		// 업무 기록: VENDOR_SELECTED (금액·선정 사유 미포함)
+		Map<String, Object> selectedDetail = new LinkedHashMap<>();
+		selectedDetail.put("rfq_vendor_id", picked.rfqVendorId().toString());
+		selectedDetail.put("vendor_id", picked.vendorId());
+		selectedDetail.put("quote_id", picked.quoteId().toString());
+		selectedDetail.put("version_no", review.versionNo());
+		support.recordWork(line.purchaseRequestId(), line.lineId(), "VENDOR_SELECTED", "USER", buyerEmpNo,
+				"QUOTE_COMPARISON", review.quoteComparisonId(), "READY", "CONFIRMED", selectedDetail);
+
+		// 5단계: 전송 대상이 하나도 없으면 선정만 저장하고 묶음을 CLOSED로 끝낸다(실행 이력·어댑터 호출 없음).
+		if (checked.targets().isEmpty()) {
+			Map<String, Object> updatedContext = support.parseMap(draft.contextJson());
+			Map<String, Object> entry = new LinkedHashMap<>();
+			entry.put("requestKey", key);
+			entry.put("requestHash", reqHash);
+			entry.put("selectedAt", now.toString());
+			entry.put("closedOnly", true);
+			recordApprovalMeta(updatedContext, key, entry);
+			jdbc.sql("UPDATE venfit.draft SET status = 'CLOSED', context = ?::jsonb, updated_at = now() WHERE draft_id = ?")
+				.params(support.toJson(updatedContext), draft.draftId())
+				.update();
+			return new CommitResult(null, true, null, draft.draftId(), draft.draftVersionId(),
+					req.approvedPayloadHash(), now, null, List.of(), line);
+		}
+
+		return saveApprovalExecutionAndReceipts(tenantId, buyerEmpNo, key, reqHash,
+				draft, checked.targets(), line, now, now);
+	}
+
+	/** U-096·U-131 공통: 승인, 업무기록(APPROVED), 실행, 업체별 접수행(PENDING), 묶음 상태(EXECUTING)를 한 트랜잭션에 저장한다. */
+	private CommitResult saveApprovalExecutionAndReceipts(UUID tenantId, String buyerEmpNo, String key, String reqHash,
+			DraftRow draft, List<Map<String, Object>> targets, LineInfo line, OffsetDateTime now, OffsetDateTime selectedAt) {
+		UUID approvalId = jdbc.sql("""
+				INSERT INTO venfit.approval (
+				    tenant_id, draft_version_id, decision, effect_status,
+				    approved_payload_hash, approver_emp_no, decided_at, request_key
+				) VALUES (?, ?, 'APPROVED', 'CONSUMED', ?, ?, ?, ?)
+				RETURNING approval_id""")
+			.params(tenantId, draft.draftVersionId(), draft.payloadHash(), buyerEmpNo, now, key)
+			.query(UUID.class)
+			.single();
+
+		Map<String, Object> approvedDetail = new LinkedHashMap<>();
+		approvedDetail.put("draft_version_id", draft.draftVersionId().toString());
+		approvedDetail.put("decided_at", now.toString());
+		approvedDetail.put("approver_emp_no", buyerEmpNo);
+		support.recordWork(line.purchaseRequestId(), line.lineId(), "APPROVED", "USER", buyerEmpNo,
+				"APPROVAL", approvalId, null, "APPROVED", approvedDetail);
+
+		Executions.ExecutionResult exec = executions.start(new Executions.ExecutionCommand(
+				Executions.ExecutionAction.ERP_QUOTE_TRANSFER,
+				Executions.ExecutionTargetType.DRAFT_VERSION,
+				draft.draftVersionId(),
+				key,
+				draft.payloadHash(),
+				approvalId,
+				buyerEmpNo));
+
+		List<ReceiptSlot> slots = new ArrayList<>();
+		for (Map<String, Object> target : targets) {
+			UUID rvId = UUID.fromString(target.get("rfqVendorId").toString());
+			UUID qId = UUID.fromString(target.get("quoteId").toString());
+			UUID receiptId = jdbc.sql("""
+					INSERT INTO venfit.handoff_receipt (
+					    tenant_id, draft_version_id, rfq_vendor_id, quote_id, execution_id, status
+					) VALUES (?, ?, ?, ?, ?, 'PENDING')
+					RETURNING handoff_receipt_id""")
+				.params(tenantId, draft.draftVersionId(), rvId, qId, exec.executionId())
+				.query(UUID.class)
+				.single();
+			slots.add(new ReceiptSlot(receiptId, rvId, qId));
+		}
+
+		Map<String, Object> updatedContext = support.parseMap(draft.contextJson());
+		Map<String, Object> entry = new LinkedHashMap<>();
+		entry.put("requestKey", key);
+		entry.put("requestHash", reqHash);
+		if (selectedAt != null) {
+			entry.put("selectedAt", selectedAt.toString());
+		}
+		entry.put("closedOnly", false);
+		entry.put("approvalId", approvalId.toString());
+		entry.put("executionId", exec.executionId().toString());
+		recordApprovalMeta(updatedContext, key, entry);
+
+		jdbc.sql("UPDATE venfit.draft SET status = 'EXECUTING', context = ?::jsonb, updated_at = now() WHERE draft_id = ?")
+			.params(support.toJson(updatedContext), draft.draftId())
+			.update();
+
+		return new CommitResult(null, false, approvalId, draft.draftId(), draft.draftVersionId(),
+				draft.payloadHash(), selectedAt, exec.executionId(), slots, line);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static void recordApprovalMeta(Map<String, Object> context, String key, Map<String, Object> entry) {
+		context.put("lastApproval", entry);
+		Map<String, Object> approvals = new LinkedHashMap<>();
+		if (context.get("approvals") instanceof Map<?, ?> existing) {
+			for (Map.Entry<?, ?> e : existing.entrySet()) {
+				if (e.getKey() != null) {
+					approvals.put(e.getKey().toString(), e.getValue());
+				}
+			}
+		}
+		approvals.put(key, entry);
+		context.put("approvals", approvals);
+	}
+
+	/** 6단계: 커밋 후 저장된 content 해시 재계산 및 최신 유효 견적 재확인(readOnly 미사용). */
+	private DispatchCheck verifyBeforeDispatch(CommitResult committed, UUID tenantId) {
+		String dbContent = jdbc.sql("SELECT content::text FROM venfit.draft_version WHERE draft_version_id = ?")
+			.param(committed.draftVersionId())
+			.query(String.class)
+			.single();
+		String recomputedHash = support.canonicalHashFromJson(dbContent);
+		if (!recomputedHash.equals(committed.approvedPayloadHash())) {
+			return DispatchCheck.fail("PAYLOAD_HASH_MISMATCH");
+		}
+
+		ErrorCode blocked = blockedBy(support.findLine(committed.line().lineId(), null));
+		if (blocked != null) {
+			return DispatchCheck.fail(blocked.name());
+		}
+
+		Map<String, Object> content = support.parseMap(dbContent);
+		String prNo = HandoffSupport.str(content.get("prNo"));
+		Map<UUID, Map<String, Object>> byVendor = new LinkedHashMap<>();
+		for (Map<String, Object> q : parseQuoteMaps(dbContent)) {
+			byVendor.put(UUID.fromString(q.get("rfqVendorId").toString()), q);
+		}
+
+		List<ErpClient.QuoteLine> quoteLines = new ArrayList<>();
+		for (ReceiptSlot slot : committed.slots()) {
+			Map<String, Object> q = byVendor.get(slot.rfqVendorId());
+			if (q == null || !isStillLatestValid(q, tenantId)) {
+				return DispatchCheck.fail("QUOTE_VERSION_CHANGED");
+			}
+			if (hasUnresolvedReceipt(committed.line().lineId(), tenantId, slot.rfqVendorId(), slot.receiptId())) {
+				return DispatchCheck.fail("UNRESOLVED_RECEIPT_EXISTS");
+			}
+			if (hasAlreadyReceivedSameQuote(committed.line().lineId(), tenantId, slot.rfqVendorId(), slot.quoteId(), slot.receiptId())) {
+				return DispatchCheck.fail("ALREADY_RECEIVED_SAME_QUOTE");
+			}
+			ErpClient.Previous previous = parsePrevious(q.get("previous"));
+			LatestReceived latestRec = latestReceivedReceipt(committed.line().lineId(), tenantId, slot.rfqVendorId(), slot.receiptId());
+			if (!matchesPrevious(latestRec, previous)) {
+				return DispatchCheck.fail("REVIEW_VERSION_STALE");
+			}
+			quoteLines.add(new ErpClient.QuoteLine(
+					slot.receiptId().toString(),
+					HandoffSupport.str(q.get("lineNo")),
+					HandoffSupport.str(q.get("supplierCode")),
+					HandoffSupport.str(q.get("rfqNo")),
+					HandoffSupport.parseDate(q.get("quotedOn")),
+					HandoffSupport.str(q.get("qty")),
+					HandoffSupport.str(q.get("uom")),
+					HandoffSupport.str(q.get("finalAmount")),
+					HandoffSupport.parseDate(q.get("deliveryDate")),
+					HandoffSupport.parseInt(q.get("leadTimeDays")),
+					HandoffSupport.str(q.get("unitPrice")),
+					HandoffSupport.str(q.get("vendorQuoteNo")),
+					HandoffSupport.parseDate(q.get("validUntil")),
+					previous));
+		}
+		return new DispatchCheck(true, null, prNo, quoteLines);
+	}
+
+	private static ErpClient.Previous parsePrevious(Object raw) {
+		if (!(raw instanceof Map<?, ?> m)) {
+			return null;
+		}
+		String transferKey = HandoffSupport.str(m.get("transferKey"));
+		String receiptNo = HandoffSupport.str(m.get("receiptNo"));
+		Integer revision = HandoffSupport.parseInt(m.get("revision"));
+		if (transferKey == null && receiptNo == null && revision == null) {
+			return null;
+		}
+		return new ErpClient.Previous(transferKey, receiptNo, revision);
+	}
+
+	private void markPreDispatchRejected(CommitResult committed, UUID tenantId, String reason) {
+		jdbc.sql("""
+				UPDATE venfit.handoff_receipt
+				SET status = 'REJECTED', reject_reason = ?, last_checked_at = now(), updated_at = now()
+				WHERE execution_id = ? AND status = 'PENDING'""")
+			.params(reason, committed.executionId())
+			.update();
+		executions.finish(committed.executionId(), Executions.ExecutionStatus.REJECTED, null, Map.of("reason", reason));
+		jdbc.sql("UPDATE venfit.draft SET status = 'CORRECTION_WAIT', updated_at = now() WHERE draft_id = ?")
+			.param(committed.draftId())
+			.update();
+	}
+
+	private SendOutcome callA07(String erpWriteToken, String key, UUID approvalId, String prNo, List<ErpClient.QuoteLine> quoteLines) {
+		try {
+			var res = erp.sendQuotes(erpWriteToken, key, new ErpClient.QuoteSend(approvalId.toString(), prNo, quoteLines));
+			List<ErpClient.Submission> results = (res == null || res.data() == null || res.data().results() == null)
+					? List.of() : res.data().results();
+			return new SendOutcome(results, null, false);
+		}
+		catch (ApiException e) {
+			int st = e.code().status;
+			if (st == 401 || st == 403 || st == 422) {
+				return new SendOutcome(List.of(), e.code().name(), true);
+			}
+			return new SendOutcome(List.of(), e.code().name(), false);
+		}
+		catch (RuntimeException e) {
+			return new SendOutcome(List.of(), "ERP_UNAVAILABLE", false);
+		}
+	}
+
+	private void applyA07Results(CommitResult committed, UUID tenantId, SendOutcome outcome) {
+		support.lockLineOf(committed.draftId(), null);
+		if (outcome.clientRejected()) {
+			jdbc.sql("""
+					UPDATE venfit.handoff_receipt
+					SET status = 'FAILED', reject_reason = ?, last_checked_at = now(), updated_at = now()
+					WHERE execution_id = ? AND status = 'PENDING'""")
+				.params(outcome.errorCode(), committed.executionId())
+				.update();
+		}
+		else if (outcome.errorCode() != null) {
+			jdbc.sql("""
+					UPDATE venfit.handoff_receipt
+					SET status = 'UNKNOWN', last_checked_at = now(), updated_at = now()
+					WHERE execution_id = ? AND status = 'PENDING'""")
+				.param(committed.executionId())
+				.update();
+		}
+		else {
+			Map<String, ErpClient.Submission> byKey = new LinkedHashMap<>();
+			for (ErpClient.Submission sub : outcome.results()) {
+				byKey.put(HandoffSupport.normalizeKey(sub.transferKey()), sub);
+			}
+			for (ReceiptSlot slot : committed.slots()) {
+				ErpClient.Submission sub = byKey.get(HandoffSupport.normalizeKey(slot.receiptId().toString()));
+				if (sub == null) {
+					jdbc.sql("""
+							UPDATE venfit.handoff_receipt
+							SET status = 'UNKNOWN', last_checked_at = now(), updated_at = now()
+							WHERE handoff_receipt_id = ? AND status = 'PENDING'""")
+						.param(slot.receiptId())
+						.update();
+					continue;
+				}
+				String st = sub.status() == null ? "UNKNOWN" : sub.status();
+				switch (st) {
+					case "RECEIVED" -> jdbc.sql("""
+							UPDATE venfit.handoff_receipt
+							SET status = 'RECEIVED', receipt_no = ?, erp_revision = ?, last_checked_at = now(), updated_at = now()
+							WHERE handoff_receipt_id = ?""")
+						.params(sub.receiptNo(), sub.revision(), slot.receiptId())
+						.update();
+					case "REJECTED" -> jdbc.sql("""
+							UPDATE venfit.handoff_receipt
+							SET status = 'REJECTED', reject_reason = ?, last_checked_at = now(), updated_at = now()
+							WHERE handoff_receipt_id = ?""")
+						.params(sub.rejectReason(), slot.receiptId())
+						.update();
+					case "FAILED" -> jdbc.sql("""
+							UPDATE venfit.handoff_receipt
+							SET status = 'FAILED', reject_reason = ?, last_checked_at = now(), updated_at = now()
+							WHERE handoff_receipt_id = ?""")
+						.params(sub.rejectReason(), slot.receiptId())
+						.update();
+					default -> jdbc.sql("""
+							UPDATE venfit.handoff_receipt
+							SET status = 'UNKNOWN', last_checked_at = now(), updated_at = now()
+							WHERE handoff_receipt_id = ? AND status = 'PENDING'""")
+						.param(slot.receiptId())
+						.update();
+				}
+			}
+		}
+		rollupStatuses(committed.draftId(), committed.draftVersionId(), committed.executionId(), committed.line(), tenantId);
+	}
+
+	/** 묶음 상태와 실행 이력 상태를 접수 행 기준으로 집계한다. */
+	void rollupStatuses(UUID draftId, UUID draftVersionId, UUID executionId, LineInfo line, UUID tenantId) {
+		List<TransferDrafts.ReceiptState> latestRows = TransferDrafts.receiptsToSettle(jdbc, draftId, Map.of());
+
+		if (latestRows.isEmpty()) {
+			return;
+		}
+
+		DraftStatusContext draftState = jdbc.sql("""
+				SELECT d.status, d.context::text AS context, dv.draft_version_id AS current_draft_version_id
+				FROM venfit.draft d
+				JOIN venfit.draft_version dv ON dv.draft_id = d.draft_id AND dv.version_no = d.current_version_no
+				WHERE d.draft_id = ?
+				FOR UPDATE OF d""")
+			.param(draftId)
+			.query((rs, i) -> new DraftStatusContext(
+					rs.getString("status"),
+					rs.getString("context"),
+					rs.getObject("current_draft_version_id", UUID.class)))
+			.single();
+		String prevDraftStatus = draftState.status();
+
+		// 잠근 뒤 현재 current_version_no 판의 접수 수로 판단한다. 승인 전 새 판이 있으면 APPROVAL_WAIT를 유지한다.
+		int currentVersionReceipts = jdbc.sql("SELECT count(*) FROM venfit.handoff_receipt WHERE draft_version_id = ?")
+			.param(draftState.currentDraftVersionId())
+			.query(Integer.class)
+			.single();
+
+		String newDraftStatus = prevDraftStatus;
+		if (!"CLOSED".equals(prevDraftStatus) && !("APPROVAL_WAIT".equals(prevDraftStatus) && currentVersionReceipts == 0)) {
+			Map<String, Object> context = support.parseMap(draftState.contextJson());
+			List<TransferDrafts.ReceiptState> activeRows = TransferDrafts.receiptsToSettle(jdbc, draftId, context);
+			List<TransferDrafts.ReceiptState> evalRows = activeRows.isEmpty() ? latestRows : activeRows;
+
+			boolean allReceivedAndMatched = evalRows.stream()
+				.allMatch(r -> "RECEIVED".equals(r.status()) && Boolean.TRUE.equals(r.matched()));
+			boolean anyCorrection = evalRows.stream()
+				.anyMatch(r -> "REJECTED".equals(r.status()) || "FAILED".equals(r.status())
+						|| ("RECEIVED".equals(r.status()) && Boolean.FALSE.equals(r.matched())));
+			boolean anyReceived = evalRows.stream().anyMatch(r -> "RECEIVED".equals(r.status()));
+
+			if (allReceivedAndMatched && TransferDrafts.settled(jdbc, evalRows, TransferDrafts.parseBuyerExcluded(context).keySet())) {
+				newDraftStatus = "DONE";
+			}
+			// 모두 접수됐어도 그사이 새 회신이 왔으면 담당자가 정정하거나 그 업체를 뺄 때까지 열어 둔다.
+			else if (anyCorrection || allReceivedAndMatched) {
+				newDraftStatus = "CORRECTION_WAIT";
+			}
+			else if (anyReceived) {
+				newDraftStatus = "PARTIAL";
+			}
+			else {
+				newDraftStatus = "EXECUTING";
+			}
+
+			if ("DONE".equals(newDraftStatus)) {
+				jdbc.sql("""
+						UPDATE venfit.draft
+						SET status = 'DONE', completed_at = COALESCE(completed_at, now()), updated_at = now()
+						WHERE draft_id = ?""")
+					.param(draftId)
+					.update();
+				if (!"DONE".equals(prevDraftStatus) && line != null) {
+					List<Map<String, Object>> receiptSummary = new ArrayList<>();
+					for (TransferDrafts.ReceiptState r : evalRows) {
+						Map<String, Object> item = new LinkedHashMap<>();
+						item.put("rfq_vendor_id", r.rfqVendorId().toString());
+						item.put("status", r.status());
+						if (r.receiptNo() != null) {
+							item.put("receipt_no", r.receiptNo());
+						}
+						receiptSummary.add(item);
+					}
+					support.recordWork(line.purchaseRequestId(), line.lineId(), "ERP_TRANSFERRED", "TOOL", "erp.transfer",
+							"DRAFT", draftId, prevDraftStatus, "DONE", Map.of("receipts", receiptSummary));
+				}
+			}
+			else {
+				jdbc.sql("UPDATE venfit.draft SET status = ?, completed_at = NULL, updated_at = now() WHERE draft_id = ?")
+					.params(newDraftStatus, draftId)
+					.update();
+			}
+		}
+
+		if (executionId != null) {
+			List<TransferDrafts.ReceiptState> execRows = jdbc.sql("""
+					SELECT handoff_receipt_id, rfq_vendor_id, status, receipt_no, matched
+					FROM venfit.handoff_receipt
+					WHERE execution_id = ?""")
+				.param(executionId)
+				.query((rs, i) -> new TransferDrafts.ReceiptState(
+						rs.getObject("handoff_receipt_id", UUID.class),
+						rs.getObject("rfq_vendor_id", UUID.class),
+						rs.getString("status"),
+						rs.getString("receipt_no"),
+						rs.getObject("matched", Boolean.class)))
+				.list();
+			if (!execRows.isEmpty()) {
+				boolean execUnknownOrPending = execRows.stream()
+					.anyMatch(r -> "UNKNOWN".equals(r.status()) || "PENDING".equals(r.status())
+							|| ("RECEIVED".equals(r.status()) && r.matched() == null));
+				boolean execAnyReceived = execRows.stream().anyMatch(r -> "RECEIVED".equals(r.status()));
+				boolean execAllRejected = execRows.stream().allMatch(r -> "REJECTED".equals(r.status()));
+
+				Executions.ExecutionStatus execStatus;
+				if (execUnknownOrPending) {
+					execStatus = Executions.ExecutionStatus.UNKNOWN;
+				}
+				else if (execAnyReceived) {
+					execStatus = Executions.ExecutionStatus.SUCCEEDED;
+				}
+				else if (execAllRejected) {
+					execStatus = Executions.ExecutionStatus.REJECTED;
+				}
+				else {
+					execStatus = Executions.ExecutionStatus.FAILED;
+				}
+				executions.finish(executionId, execStatus, null, Map.of("draftStatus", newDraftStatus));
+			}
+		}
+	}
+
+	/** 멱등 키는 고객사 전체에서 하나다. 다른 품목행·다른 요청에 쓴 키면 내용이 달라 IDEMPOTENCY_CONFLICT가 된다. */
+	private SelectOutcome findReplayByKey(UUID tenantId, String key, String reqHash) {
+		ReplayRow row = jdbc.sql("""
+				SELECT draft_id, status, context::text AS context
+				FROM venfit.draft
+				WHERE tenant_id = ? AND kind = 'ERP_TRANSFER'
+				  AND (context->'lastApproval'->>'requestKey' = ? OR (context->'approvals'->?) IS NOT NULL)
+				LIMIT 1""")
+			.params(tenantId, key, key)
+			.query((rs, i) -> new ReplayRow(
+					rs.getObject("draft_id", UUID.class),
+					rs.getString("status"),
+					rs.getString("context")))
+			.optional()
+			.orElse(null);
+		if (row == null) {
+			return null;
+		}
+		Map<String, Object> ctx = support.parseMap(row.contextJson());
+		Map<?, ?> la = null;
+		if (ctx.get("approvals") instanceof Map<?, ?> approvals && approvals.get(key) instanceof Map<?, ?> found) {
+			la = found;
+		}
+		else if (ctx.get("lastApproval") instanceof Map<?, ?> last
+				&& key.equals(HandoffSupport.str(last.get("requestKey")))) {
+			la = last;
+		}
+		if (la == null) {
+			return null;
+		}
+		if (!Objects.equals(HandoffSupport.str(la.get("requestHash")), reqHash)) {
+			throw new ApiException(ErrorCode.IDEMPOTENCY_CONFLICT, "같은 멱등 키로 다른 내용이 요청되었습니다.");
+		}
+		boolean closedOnly = Boolean.TRUE.equals(la.get("closedOnly"));
+		String selectedAtStr = HandoffSupport.str(la.get("selectedAt"));
+		OffsetDateTime selectedAt = selectedAtStr == null ? null : OffsetDateTime.parse(selectedAtStr);
+		String approvalStr = HandoffSupport.str(la.get("approvalId"));
+		String execStr = HandoffSupport.str(la.get("executionId"));
+		return new SelectOutcome(
+				closedOnly,
+				approvalStr == null ? null : UUID.fromString(approvalStr),
+				row.draftId(),
+				selectedAt,
+				execStr == null ? null : UUID.fromString(execStr),
+				row.status());
+	}
+
+	private List<Map<String, Object>> parseQuoteMaps(String contentJson) {
+		Map<String, Object> content = support.parseMap(contentJson);
+		List<Map<String, Object>> out = new ArrayList<>();
+		if (content.get("quotes") instanceof List<?> list) {
+			for (Object item : list) {
+				if (item instanceof Map<?, ?> m) {
+					Map<String, Object> copy = new LinkedHashMap<>();
+					for (Map.Entry<?, ?> e : m.entrySet()) {
+						if (e.getKey() != null) {
+							copy.put(e.getKey().toString(), e.getValue());
+						}
+					}
+					out.add(copy);
+				}
+			}
+		}
+		return out;
+	}
+
+	private String requestFingerprint(SelectRequest req) {
+		Map<String, Object> m = new LinkedHashMap<>();
+		m.put("op", "SELECT_AND_APPROVE");
+		m.put("quoteComparisonId", req.quoteComparisonId().toString());
+		m.put("rfqVendorId", req.rfqVendorId().toString());
+		m.put("selectionReason", req.selectionReason().trim());
+		m.put("draftId", req.draftId().toString());
+		m.put("versionNo", req.versionNo());
+		m.put("approvedPayloadHash", req.approvedPayloadHash());
+		return support.canonicalHash(m);
+	}
+
+	private String reapproveFingerprint(UUID draftId, ReapproveRequest req) {
+		Map<String, Object> m = new LinkedHashMap<>();
+		m.put("op", "APPROVE");
+		m.put("draftId", draftId.toString());
+		m.put("versionNo", req.versionNo());
+		m.put("approvedPayloadHash", req.approvedPayloadHash());
+		return support.canonicalHash(m);
+	}
+
+	public record ReapproveRequest(Integer versionNo, String approvedPayloadHash) {
+	}
+
+	public record ReapproveResponse(UUID approvalId, UUID draftId, UUID executionId, String status) {
+	}
+
+	public record SelectRequest(
+			UUID quoteComparisonId,
+			UUID rfqVendorId,
+			String selectionReason,
+			UUID draftId,
+			Integer versionNo,
+			String approvedPayloadHash) {
+	}
+
+	public record SelectOutcome(
+			boolean closedOnly,
+			UUID approvalId,
+			UUID draftId,
+			OffsetDateTime selectedAt,
+			UUID executionId,
+			String status) {
+	}
+
+	public record TransferApprovalResponse(
+			UUID approvalId,
+			UUID draftId,
+			OffsetDateTime selectedAt,
+			UUID executionId,
+			String status) {
+	}
+
+	public record ClosedSelectionResponse(
+			UUID draftId,
+			OffsetDateTime selectedAt,
+			String status) {
+	}
+
+	public record TransferResultResponse(
+			UUID draftId,
+			String status,
+			String approvedBy,
+			OffsetDateTime approvedAt,
+			OffsetDateTime firstExecutedAt,
+			OffsetDateTime completedAt,
+			List<ReceiptItem> receipts,
+			List<ExcludedSummary> excluded) {
+	}
+
+	public record ReceiptItem(
+			UUID handoffReceiptId,
+			UUID rfqVendorId,
+			String vendorName,
+			UUID quoteId,
+			String status,
+			String receiptNo,
+			Integer revision,
+			String rejectReason,
+			Boolean matched,
+			OffsetDateTime lastCheckedAt) {
+	}
+
+	public record ExcludedSummary(UUID rfqVendorId, String vendorName, String reason) {
+	}
+
+	public record ReconcileResponse(String status, List<ReceiptItem> receipts) {
+	}
+
+	public record RevokeRequest(String reason) {
+	}
+
+	public record RevokeResponse(UUID approvalId, String decision) {
+	}
+
+	private record RevokeDraftRow(UUID draftId, String status, UUID lineId, UUID purchaseRequestId) {
+	}
+
+	private record ApprovalRow(UUID approvalId, UUID draftVersionId, String approvedPayloadHash, String requestKey) {
+	}
+
+	private record RevokeOutcome(boolean inProgress, RevokeResponse response) {
+	}
+
+	private record TransferHeader(UUID draftId, String status, OffsetDateTime completedAt, String contextJson,
+			UUID draftVersionId, String approvedBy, OffsetDateTime approvedAt, OffsetDateTime firstExecutedAt) {
+	}
+
+	private record ReviewRow(UUID quoteComparisonId, int versionNo, String status, OffsetDateTime createdAt,
+			String rankingBasisJson, OffsetDateTime fallbackAckAt, boolean llmFallback) {
+	}
+
+	private record SelectedVendorRow(UUID rfqVendorId, long vendorId, UUID quoteId, String inclusion, boolean meetsRequired) {
+	}
+
+	private record DraftRow(UUID draftId, String status, int currentVersionNo, UUID quoteComparisonId,
+			String contextJson, UUID draftVersionId, String payloadHash, String contentJson) {
+	}
+
+	private record PreCheckResult(SelectOutcome replay, LineInfo line, ReviewRow review, SelectedVendorRow picked,
+			DraftRow draft, List<Map<String, Object>> targets) {
+	}
+
+	private record ReapproveCheckResult(SelectOutcome replay, LineInfo line, DraftRow draft,
+			List<Map<String, Object>> targets) {
+	}
+
+	private record DraftStatusContext(String status, String contextJson, UUID currentDraftVersionId) {
+	}
+
+	private record LatestReceived(UUID receiptId, String receiptNo, Integer erpRevision) {
+	}
+
+	private record ReceiptSlot(UUID receiptId, UUID rfqVendorId, UUID quoteId) {
+	}
+
+	private record CommitResult(SelectOutcome replay, boolean closedOnly, UUID approvalId, UUID draftId,
+			UUID draftVersionId, String approvedPayloadHash, OffsetDateTime selectedAt, UUID executionId,
+			List<ReceiptSlot> slots, LineInfo line) {
+		static CommitResult replayOf(SelectOutcome r) {
+			return new CommitResult(r, r.closedOnly(), r.approvalId(), r.draftId(), null, null, r.selectedAt(), r.executionId(), List.of(), null);
+		}
+	}
+
+	private record DispatchCheck(boolean ok, String reason, String prNo, List<ErpClient.QuoteLine> quoteLines) {
+		static DispatchCheck fail(String reason) {
+			return new DispatchCheck(false, reason, null, List.of());
+		}
+	}
+
+	private record SendOutcome(List<ErpClient.Submission> results, String errorCode, boolean clientRejected) {
+	}
+
+	private record ReplayRow(UUID draftId, String status, String contextJson) {
+	}
+
+}

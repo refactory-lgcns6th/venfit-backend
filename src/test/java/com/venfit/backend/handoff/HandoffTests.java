@@ -518,8 +518,9 @@ class HandoffTests {
 			.param(setup.finalReviewId()).query(String.class).single()).isEqualTo("기존 선정 사유");
 
 		// 같은 키·같은 내용 재호출 -> 202 같은 결과, A-07 추가 호출 없음
+		String winner = List.of(KEY_1, KEY_1, KEY_2, KEY_3).get(outcomes.indexOf("OK"));
 		String replayBody = mvc.perform(post("/api/v1/erp-transfers/{draftId}/approve", draft.draftId())
-				.header("Idempotency-Key", KEY_1)
+				.header("Idempotency-Key", winner)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(req)))
 			.andExpect(status().isAccepted())
@@ -533,7 +534,7 @@ class HandoffTests {
 
 		// 같은 키·다른 내용 -> 409 IDEMPOTENCY_CONFLICT
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/approve", draft.draftId())
-				.header("Idempotency-Key", KEY_1)
+				.header("Idempotency-Key", winner)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new Handoffs.ReapproveRequest(draft.versionNo(), "different-hash"))))
 			.andExpect(status().isConflict())

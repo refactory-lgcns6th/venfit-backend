@@ -1,0 +1,38 @@
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: hashFiles('**/gradlew') != ''
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: 모든 Gradle 프로젝트 빌드·테스트
+        run: |
+          failed=
+          for gradlew in $(git ls-files gradlew '*/gradlew'); do
+            dir=$(dirname "$gradlew")
+            echo "::group::$dir"
+            (cd "$dir" && ./gradlew build --console=plain) || failed="$failed $dir"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::빌드나 테스트가 실패한 프로젝트:$failed"
+            exit 1
+          fi

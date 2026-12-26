@@ -10,6 +10,8 @@ import com.venfit.backend.common.CurrentUser.Role;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -88,15 +90,19 @@ class NegotiationClosureTests extends NegotiationApiTest {
 		assertThat(status(vendor)).isEqualTo("QUOTED");
 	}
 
-	/** 도담은 찾지 못한 메일도 요청 키를 번호로 돌려준다. 결과를 확인해 봤다고 협상이 막히지 않는다. */
-	@Test
-	void aLookupThatFindsNothingDoesNotKeepTheNegotiationWaiting() {
+	/** 도담은 보냈는지 모르거나 찾지 못한 메일도 요청 키를 번호로 돌려준다. 그 번호 때문에 협상이 막히지 않는다. */
+	@ParameterizedTest
+	@ValueSource(strings = {"LOST", "UNKNOWN"})
+	void aMailThatWasNeverFoundDoesNotKeepTheNegotiationWaiting(String result) {
 		String target = target(196000);
-		ADAPTER.send = "LOST";
-		var sent = approve(mail(writeMail(target, "납기를 7일로 앞당길 수 있는지 알려 주세요.")), key()).data();
 		ADAPTER.dodam = true;
 		ADAPTER.contactDirectorySupported = false;
-		assertThat(reconcile(sent.path("executionId").asString()).data().path("status").asString()).isEqualTo("UNKNOWN");
+		ADAPTER.send = result;
+		var sent = approve(mail(writeMail(target, "납기를 7일로 앞당길 수 있는지 알려 주세요.")), key()).data();
+		jdbc.sql("UPDATE venfit.execution SET last_checked_at = NULL").update();
+		var checked = reconcile(sent.path("executionId").asString()).data();
+		assertThat(checked.path("status").asString()).isEqualTo("UNKNOWN");
+		assertThat(checked.path("lastCheckedAt").isString()).isTrue();
 		write("/api/v1/mail-approvals/" + sent.path("approvalId").asString() + "/revoke", null, Map.of("reason", "보내지 않음"));
 		assertThat(close(vendor, key()).status()).isEqualTo(200);
 	}

@@ -240,6 +240,10 @@ public class FakeAdapter {
 			ex.close();
 			return;
 		}
+		if (dodam && mode.equals("UNKNOWN")) {
+			data(ex, "{\"messageId\":\"" + key + "\",\"status\":\"UNKNOWN\"}"); // 도담은 메일 번호로 요청 키를 준다
+			return;
+		}
 		String id;
 		synchronized (sent) {
 			id = sent.computeIfAbsent(key, k -> String.valueOf(sent.size() + 1));

@@ -380,7 +380,10 @@ class MailSends {
 			if (!send.unsettled()) {
 				return;
 			}
-			String messageId = mail == null || mail.messageId() == null ? send.externalRef() : mail.messageId();
+			// 도담은 결과를 몰라도 요청 키를 메일 번호로 돌려준다. 저장하면 번호를 아는 메일로 보여 협상이 끝나지 않는다.
+			boolean unknownId = mail == null || mail.messageId() == null
+					|| status == ExecutionStatus.UNKNOWN && mail.messageId().equals(send.requestKey());
+			String messageId = unknownId ? send.externalRef() : mail.messageId();
 			Map<String, Object> result = code != null ? Map.of("code", code) : mail == null ? null : Map.of("mailStatus", String.valueOf(mail.status()));
 			executions.finish(executionId, status, messageId, result);
 			if (status == ExecutionStatus.SUCCEEDED) {
@@ -459,10 +462,6 @@ class MailSends {
 	private MailResult find(String readToken, boolean buyer, Send send) {
 		try {
 			MailResult mail = erp.mail(readToken, send.externalRef() == null ? send.requestKey() : send.externalRef()).data();
-			// 도담은 찾지 못해도 요청 키를 메일 번호로 돌려준다. 저장하면 번호를 아는 메일로 보여 협상이 끝나지 않는다.
-			if (send.externalRef() == null && mail != null && "UNKNOWN".equals(mail.status())) {
-				return null;
-			}
 			// QUEUED만 아직 나가지 않은 것이 확인된 메일이다. 나머지는 다시 부르지 않는다.
 			if (mail == null || !"QUEUED".equals(mail.status()) || !buyer || !stillApproved(send)) {
 				return mail;

@@ -6,7 +6,7 @@
 
 필요한 것은 JDK 21과 Docker뿐이다. Keycloak, Valkey, AWS, Elasticsearch, Neo4j, 메일 서버는 없어도 된다.
 
-아래는 macOS·Linux 기준이다. Windows PowerShell에서는 `./gradlew`를 `.\gradlew.bat`으로, `cp`를 `Copy-Item`으로 바꾼다.
+아래는 macOS·Linux 기준이다. Windows PowerShell에서는 `./gradlew`를 `.\gradlew.bat`으로, `cp`를 `Copy-Item`으로, `curl`을 `curl.exe`로 바꾼다.
 
 1. **JDK 21**을 설치하고 `java -version`으로 확인한다. `JAVA_HOME`이 다른 버전이어도 17 이상이면 Gradle이 설치된 JDK 21을 찾아서 쓴다. 찾은 목록은 `./gradlew -q javaToolchains`로 본다.
 2. **환경 변수**: 예시를 복사한다. `.env`는 커밋하지 않는다.

@@ -2,8 +2,8 @@ name: venfit-backend
 
 services:
   postgres:
-    # PostgreSQL 16.16 + pgvector 1.0.0. 태그가 다시 올라와도 버전이 바뀌지 않게 다이제스트로 고정한다
-    image: pgvector/pgvector:1.0.0-pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    # PostgreSQL 16.16 + pgvector 0.8.7(Aurora 16.16이 0.8 계열이다). 태그가 다시 올라와도 버전이 바뀌지 않게 다이제스트로 고정한다
+    image: pgvector/pgvector:0.8.7-pg16-trixie@sha256:c28c0b700f3f1b5eec14082b31ad6e7c8a566d14386323609c615315e7c0ffc8
     environment:
       POSTGRES_DB: ${DB_NAME:?.env.example을 .env로 복사한다}
       POSTGRES_USER: ${DB_USER:?}

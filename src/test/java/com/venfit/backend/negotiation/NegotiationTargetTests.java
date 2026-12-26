@@ -75,6 +75,20 @@ class NegotiationTargetTests extends NegotiationApiTest {
 		assertThat(latest.path("targetAmount").asString()).isEqualTo("190000.00");
 		// 같은 제안이 늦게 다시 와도 담당자의 값을 덮지 않는다.
 		assertThat(id(propose(comparison, 196000, 7))).isEqualTo(id(edited));
+		assertThat(propose(comparison, 196000, 9).code()).isEqualTo("VERSION_MISMATCH");
+		assertThat(versions().getFirst().path("draftVersionId").asString()).isEqualTo(id(edited));
+	}
+
+	@Test
+	void laterProposalDoesNotVoidTheApproval() {
+		String comparison = compare();
+		negotiate(key(), comparison, vendor);
+		String target = id(propose(comparison, 196000, 7));
+		assertThat(approveTarget(target, key()).status()).isEqualTo(200);
+		assertThat(id(propose(comparison, 196000, 7))).isEqualTo(target);
+		assertThat(propose(comparison, 196000, 9).code()).isEqualTo("VERSION_MISMATCH");
+		assertThat(value("SELECT effect_status FROM venfit.approval WHERE draft_version_id = '" + target + "'")).isEqualTo("VALID");
+		assertThat(draftStatus("NEGO_TARGET")).isEqualTo("DONE");
 	}
 
 	@Test

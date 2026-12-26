@@ -230,6 +230,9 @@ class NegotiationTargets {
 				return new Saved(now.draftVersionId(), now.versionNo());
 			}
 			requireSettled(rfqVendorId);
+			if (before.edited() != null || "DONE".equals(now.status())) {
+				throw new ApiException(ErrorCode.VERSION_MISMATCH, "담당자가 고치거나 승인한 목표가 있어 새 제안을 저장하지 않습니다.");
+			}
 			jdbc.sql("UPDATE venfit.draft SET quote_comparison_id = ? WHERE draft_id = ?").params(request.quoteComparisonId(), now.draftId()).update();
 			Saved saved = addVersion(now.draftId(), rfqVendorId, content, null, null);
 			records.add("DRAFT_CREATED", "AGENT", "negotiation.target.propose", lineId, "DRAFT_VERSION", saved.draftVersionId(),

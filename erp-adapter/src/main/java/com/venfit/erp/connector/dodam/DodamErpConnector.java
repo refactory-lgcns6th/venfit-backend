@@ -610,7 +610,7 @@ class DodamErpConnector implements ErpConnector {
 		item.put("offered_qty_milli", toMilli(quote.qty(), 1_000_000_000L));
 		item.put("quoted_total_minor", toKrwMinor(quote.finalAmount(), Long.MAX_VALUE));
 		if (!absent(quote.unitPrice())) {
-			item.put("unit_price_minor", toKrwMinor(quote.unitPrice(), Long.MAX_VALUE));
+			item.put("unit_price_minor", toKrwMinor(quote.unitPrice(), 1_000_000_000L));
 		}
 		if (quote.deliveryDate() != null) {
 			item.put("delivery_on", quote.deliveryDate().toString());

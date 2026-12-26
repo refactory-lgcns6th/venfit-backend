@@ -276,13 +276,16 @@ class DodamQuotationTests {
 	}
 
 	@Test
-	void allowsLargeUnitPriceAndPreflightsBatchInMemory() throws Exception {
-		String highPrice = LINE.formatted("V100", "V100", "3000000000", ",\"unitPrice\":\"1500000000.00\"");
-		send(highPrice).andExpect(status().isOk())
+	void rejectsUnitPriceOverErpLimitWithoutCallingErp() throws Exception {
+		send(LINE.formatted("V100", "V100", "3000000000", ",\"unitPrice\":\"1000000001.00\""))
+			.andExpect(status().isUnprocessableContent()).andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+		assertEquals(List.of(), payloads);
+		send(LINE.formatted("V100", "V100", "3000000000", ",\"unitPrice\":\"1000000000.00\"")).andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.results[0].status").value("RECEIVED"));
-		assertEquals(1_500_000_000L, json.readTree(payloads.getFirst()).path("lines").path(0).path("unit_price_minor").longValue());
+	}
 
-		reset();
+	@Test
+	void preflightsBatchInMemory() throws Exception {
 		String preflightBody = """
 			{"prNo":"QP20261225001","quotes":[
 				{"supplierCode":"V100","lineNo":"1","rfqNo":null},

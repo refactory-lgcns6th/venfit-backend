@@ -105,6 +105,7 @@ class MailSendTests extends RfqApiTest {
 		ADAPTER.result = "SENT";
 		ADAPTER.send = "LOST";
 		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
+		assertThat(ADAPTER.calls.getLast().token()).contains("-write");
 		assertThat(count("rfq_vendor WHERE status = 'REPLY_WAIT' AND erp_rfq_no = '7000000001' AND sent_at = '2026-12-26T01:02:03Z'")).isEqualTo(1);
 		assertThat(ADAPTER.sends()).hasSize(1);
 		assertThat(ADAPTER.sent).hasSize(1);
@@ -215,53 +216,20 @@ class MailSendTests extends RfqApiTest {
 	}
 
 	@Test
-	void adminAndOperatorReconcileReadOnlyA11AndFillRfqNoWithoutReplay() {
+	void onlyTheBuyerReconciles() {
 		ADAPTER.send = "UNKNOWN";
 		String execution = unknown(draft(), key());
 		ADAPTER.calls.clear();
-
-		// ADMIN은 읽기 전용 토큰으로 A-11을 조회해 SENT와 rfqNo를 반영한다(A-10 재호출 없음).
-		ADAPTER.result = "SENT";
-		login("A00001", Role.ADMIN);
-		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
-		assertThat(value("SELECT erp_rfq_no FROM venfit.rfq_vendor")).isEqualTo("7000000001");
-		assertThat(ADAPTER.sends()).isEmpty();
-		assertThat(ADAPTER.calls).hasSize(1);
-		assertThat(ADAPTER.calls.getFirst().method()).isEqualTo("GET");
-		assertThat(ADAPTER.calls.getFirst().token()).doesNotContain("-write");
-
-		// 이미 확정된 실행을 OPERATOR가 재조회해도 정상 응답한다.
-		login("OP0001", Role.OPERATOR);
-		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
-	}
-
-	@Test
-	void replayRequiresBuyerWhileRequesterAndOtherBuyerAreBlocked() {
-		ADAPTER.send = "DROP";
-		String lostExecution = unknown(draft(), key());
-		ADAPTER.calls.clear();
 		for (Role role : List.of(Role.ADMIN, Role.OPERATOR)) {
 			login("P20101", role);
-			assertThat(reconcile(lostExecution).code()).isEqualTo("ERP_FORBIDDEN");
+			assertThat(reconcile(execution).code()).isEqualTo("ERP_FORBIDDEN");
 		}
 		login("P20101", Role.REQUESTER);
-		assertThat(reconcile(lostExecution).code()).isEqualTo("FORBIDDEN");
+		assertThat(reconcile(execution).code()).isEqualTo("FORBIDDEN");
 		login("P99999", Role.BUYER);
-		assertThat(reconcile(lostExecution).status()).isEqualTo(404);
-		assertThat(read("/api/v1/mail-sends/" + lostExecution).status()).isEqualTo(404);
+		assertThat(reconcile(execution).status()).isEqualTo(404);
+		assertThat(read("/api/v1/mail-sends/" + execution).status()).isEqualTo(404);
 		assertThat(ADAPTER.calls).isEmpty();
-
-		// A-11이 QUEUED를 돌려줘 A-10 재호출이 필요한 경우에도 ADMIN/OPERATOR는 ERP_FORBIDDEN이다.
-		login("P20101", Role.BUYER);
-		ADAPTER.send = "QUEUED";
-		ADAPTER.result = "QUEUED";
-		String queuedExecution = unknown(draft(request(1001L).getFirst(), "견적 요청"), key());
-		ADAPTER.calls.clear();
-		for (Role role : List.of(Role.ADMIN, Role.OPERATOR)) {
-			login("OP0001", role);
-			assertThat(reconcile(queuedExecution).code()).isEqualTo("ERP_FORBIDDEN");
-		}
-		assertThat(ADAPTER.sends()).isEmpty();
 	}
 
 	@Test

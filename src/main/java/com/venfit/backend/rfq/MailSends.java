@@ -429,18 +429,16 @@ class MailSends {
 		return new SendView(executionId, send.approvalId(), send.status(), send.externalRef(), send.startedAt(), send.lastCheckedAt());
 	}
 
-	/** U-058. A-11 조회는 읽기 토큰으로 수행하며(BUYER·ADMIN·OPERATOR), A-10 재호출이 필요할 때만 담당 구매 담당자의 쓰기 토큰을 요구한다. */
+	/** U-058. A-11도 erp.write가 필요해서 담당 구매 담당자만 할 수 있다. */
 	Reconciled reconcile(UUID executionId) {
 		var roles = access.currentUser().roles();
-		boolean isBuyer = roles.contains(Role.BUYER);
-		boolean isAdminOrOperator = roles.contains(Role.ADMIN) || roles.contains(Role.OPERATOR);
-		if (!isBuyer && !isAdminOrOperator) {
-			throw new ApiException(ErrorCode.FORBIDDEN, "발송 결과를 확인할 권한이 없습니다.");
+		if (!roles.contains(Role.BUYER) && (roles.contains(Role.ADMIN) || roles.contains(Role.OPERATOR))) {
+			throw new ApiException(ErrorCode.ERP_FORBIDDEN, "담당 구매 담당자만 발송 결과를 확인할 수 있습니다.");
 		}
-		Send send = isAdminOrOperator ? load(executionId) : owned(executionId);
+		Send send = owned(executionId);
 		if (send.unsettled()) {
-			String readToken = isBuyer ? access.erpToken(false) : access.erpReadToken();
-			MailResult mail = find(readToken, isBuyer, send);
+			String token = access.erpToken(true);
+			MailResult mail = find(token, send);
 			if (mail != null || send.status() == ExecutionStatus.STARTED) {
 				settle(executionId, status(mail), mail, null);
 			}
@@ -450,39 +448,22 @@ class MailSends {
 	}
 
 	/** 확인하지 못하면 null이다. */
-	private MailResult find(String readToken, boolean isBuyer, Send send) {
-		MailResult mail;
+	private MailResult find(String token, Send send) {
 		try {
-			mail = send.externalRef() == null ? null : erp.mail(readToken, send.externalRef()).data();
-		}
-		catch (ApiException e) {
-			if (e.details().contains("MAIL_CLOSED")) {
-				settle(send.executionId(), ExecutionStatus.REJECTED, null, "MAIL_CLOSED");
+			MailResult mail = send.externalRef() == null ? null : erp.mail(token, send.externalRef()).data();
+			if (send.externalRef() != null && (mail == null || !"QUEUED".equals(mail.status()))) {
+				return mail;
 			}
-			return null;
-		}
-		catch (RestClientException e) {
-			return null;
-		}
-		if (send.externalRef() != null && (mail == null || !"QUEUED".equals(mail.status()))) {
-			return mail;
-		}
-		if (!isBuyer) {
-			throw new ApiException(ErrorCode.ERP_FORBIDDEN, "담당 구매 담당자만 발송을 재개할 수 있습니다.");
-		}
-		lines.owned(send.purchaseRequestLineId());
-		String writeToken = access.erpToken(true);
-		try {
 			if (!stillApproved(send)) {
 				return mail;
 			}
 			// 아직 나가지 않았을 수 있어 이번이 첫 발송이 될 수 있다. 승인할 때의 조건을 다시 확인하고 같은 키로 부른다.
 			List<String> to = json.readValue(send.content(), MailContent.class).to();
-			requireErpReady(writeToken, send.kind(), send.purchaseRequestLineId(), send.rfqVendorId(), to);
+			requireErpReady(token, send.kind(), send.purchaseRequestLineId(), send.rfqVendorId(), to);
 			collectReplies(send.kind(), send.purchaseRequestLineId(), send.rfqVendorId());
 			// ERP를 확인하는 동안 바뀌었을 수 있어 우리 쪽 조건은 부르기 직전에 읽는다.
 			requireSendable(lines.get(send.purchaseRequestLineId()), send.kind(), send.rfqVendorId(), to, send.draftVersionId());
-			return stillApproved(send) && matchesApproval(send) ? deliver(writeToken, send) : mail;
+			return stillApproved(send) && matchesApproval(send) ? deliver(token, send) : mail;
 		}
 		catch (ApiException e) {
 			// 닫힌 메일은 한 번도 나가지 않은 메일이다. 다른 4xx는 이미 나간 뒤에도 올 수 있어 거절로 보지 않는다.

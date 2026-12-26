@@ -39,6 +39,7 @@ class ArchitectureTests {
                 .dependOnClassesThat()
                 .haveNameMatching(
                         "org\\.springframework\\.web\\.client\\.(RestClient|RestTemplate)(\\$.*)?"
+                                + "|org\\.springframework\\.web\\.service\\..*"
                                 + "|java\\.net\\.http\\..*|java\\.net\\.(Http)?URLConnection")
                 .because("바깥 통신은 정해진 경로만 쓴다")
                 .check(CLASSES);

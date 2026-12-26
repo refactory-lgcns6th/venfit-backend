@@ -35,11 +35,11 @@ pipeline {
               --output type=docker,name="$IMAGE",dest=image.tar
           '''
         }
-        container('trivy') { // 수정판이 있는 HIGH·CRITICAL이면 멈춘다
+        container('trivy') { // 수정판이 있는 HIGH·CRITICAL이면 멈춘다. 빌드마다 취약점 DB(약 1GB)를 새로 받아 기본 제한 5분으로는 모자랄 수 있다
           sh '''
-            trivy image --input image.tar --format cyclonedx --output sbom.cdx.json
+            trivy image --timeout 20m --input image.tar --format cyclonedx --output sbom.cdx.json
             ignore=""; [ -f .trivyignore.yaml ] && ignore="--ignorefile .trivyignore.yaml"
-            trivy image --input image.tar $ignore --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+            trivy image --timeout 20m --input image.tar $ignore --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
           '''
         }
         archiveArtifacts 'sbom.cdx.json'

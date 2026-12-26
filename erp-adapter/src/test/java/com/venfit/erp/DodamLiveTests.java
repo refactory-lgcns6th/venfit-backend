@@ -107,7 +107,7 @@ class DodamLiveTests {
 		// A-02 단위 불일치 사전 차단
 		LocalDate due = LocalDate.now(ZoneOffset.UTC).plusDays(21);
 		Map<String, Object> wrongUnitBody = Map.of("requester", "E1001", "lines", List.of(
-			Map.of("lineNo", 1, "itemCode", "CL-50", "itemName", "헤룰 클램프", "spec", "50A, SUS304",
+			Map.of("lineNo", "1", "itemCode", "CL-50", "itemName", "헤룰 클램프", "spec", "50A, SUS304",
 				"qty", "2.000", "unit", "BX", "desiredDate", due.toString())));
 		JsonNode wrongUnit = body(post("/erp/v1/purchase-requests", requester, key(), wrongUnitBody), 422, "A-02 단위 불일치");
 		assertEquals("VALIDATION_FAILED", wrongUnit.path("error").path("code").stringValue());
@@ -116,7 +116,7 @@ class DodamLiveTests {
 		String prKey = key();
 		assertFalse(get("/erp/v1/purchase-requests?requestKey=" + prKey, requester).path("found").booleanValue());
 		Map<String, Object> prBody = Map.of("requester", "E1001", "lines", List.of(
-			Map.of("lineNo", 1, "itemCode", "CL-50", "itemName", "헤룰 클램프", "spec", "50A, SUS304",
+			Map.of("lineNo", "1", "itemCode", "CL-50", "itemName", "헤룰 클램프", "spec", "50A, SUS304",
 				"qty", "2.000", "unit", "EA", "desiredDate", due.toString())));
 		JsonNode created = body(post("/erp/v1/purchase-requests", requester, prKey, prBody), 201, "A-02 등록").path("data");
 		String prNo = created.path("prNo").stringValue();
@@ -124,7 +124,7 @@ class DodamLiveTests {
 		assertEquals("1", created.path("lines").path(0).path("lineNo").stringValue());
 		assertEquals(created, body(post("/erp/v1/purchase-requests", requester, prKey, prBody), 200, "A-02 같은 키").path("data"));
 		Map<String, Object> diffPrBody = Map.of("requester", "E1001", "lines", List.of(
-			Map.of("lineNo", 1, "itemCode", "CL-50", "itemName", "헤룰 클램프", "spec", "50A, SUS304",
+			Map.of("lineNo", "1", "itemCode", "CL-50", "itemName", "헤룰 클램프", "spec", "50A, SUS304",
 				"qty", "3.000", "unit", "EA", "desiredDate", due.toString())));
 		assertEquals("IDEMPOTENCY_CONFLICT", body(post("/erp/v1/purchase-requests", requester, prKey, diffPrBody), 409,
 			"A-02 다른 내용").path("error").path("code").stringValue());
@@ -191,16 +191,16 @@ class DodamLiveTests {
 		assertEquals("190000.00", revisedChecked.path("content").path("finalAmount").stringValue());
 
 		// A-10 발송 -> A-11 결과 -> 회신 주입 -> A-12 회신 목록 -> A-13 원문
-		String beforeCursor = get("/mail/v1/mailboxes/dodam/messages", reader).path("nextCursor").stringValue(null);
+		String beforeCursor = get("/mail/v1/mailboxes/purchase/messages", reader).path("nextCursor").stringValue(null);
 		String mailKey = key();
 		String subject = "도담 실연동 견적요청 " + mailKey.substring(0, 8);
-		Map<String, Object> mailReq = Map.of("kind", "RFQ", "mailboxId", "dodam",
+		Map<String, Object> mailReq = Map.of("kind", "RFQ", "mailboxId", "purchase",
 			"to", List.of("sales@hangyeol.example"), "subject", subject, "body", "도담 견적요청 본문입니다.", "attachments", List.of());
 		JsonNode mailSent = body(post("/mail/v1/messages", buyer, mailKey, mailReq), 200, "A-10 발송").path("data");
 		assertEquals(mailKey, mailSent.path("messageId").stringValue());
 		assertEquals("SENT", mailSent.path("status").stringValue());
 		assertEquals("SENT", body(post("/mail/v1/messages", buyer, mailKey, mailReq), 200, "A-10 같은 키").path("data").path("status").stringValue());
-		Map<String, Object> diffMail = Map.of("kind", "RFQ", "mailboxId", "dodam",
+		Map<String, Object> diffMail = Map.of("kind", "RFQ", "mailboxId", "purchase",
 			"to", List.of("sales@hangyeol.example"), "subject", subject + " 변경", "body", "본문", "attachments", List.of());
 		assertEquals("IDEMPOTENCY_CONFLICT", body(post("/mail/v1/messages", buyer, mailKey, diffMail), 409, "A-10 충돌")
 			.path("error").path("code").stringValue());
@@ -208,7 +208,7 @@ class DodamLiveTests {
 		// 공백·RFC2047 모양 제목의 실제 Mailpit 멱등 확인
 		for (String tricky : List.of("  앞뒤   공백  " + mailKey.substring(0, 6), "=?UTF-8?B?7ZWc6riA?=")) {
 			String trickyKey = key();
-			Map<String, Object> trickyReq = Map.of("kind", "RFQ", "mailboxId", "dodam",
+			Map<String, Object> trickyReq = Map.of("kind", "RFQ", "mailboxId", "purchase",
 				"to", List.of("sales@hangyeol.example"), "subject", tricky, "body", "본문", "attachments", List.of());
 			assertEquals("SENT", body(post("/mail/v1/messages", buyer, trickyKey, trickyReq), 200, "A-10 특수 제목 1차")
 				.path("data").path("status").stringValue());
@@ -230,7 +230,7 @@ class DodamLiveTests {
 		assertEquals("sales@hangyeol.example", replyItem.path("from").stringValue());
 
 		String nextCursor = inbox.path("nextCursor").stringValue();
-		JsonNode emptyInbox = get("/mail/v1/mailboxes/dodam/messages?since=" + nextCursor, reader);
+		JsonNode emptyInbox = get("/mail/v1/mailboxes/purchase/messages?since=" + nextCursor, reader);
 		assertEquals(0, emptyInbox.path("messages").size());
 		assertEquals(nextCursor, emptyInbox.path("nextCursor").stringValue());
 
@@ -265,7 +265,7 @@ class DodamLiveTests {
 	}
 
 	private JsonNode waitForReply(String reader, String cursor, String mailKey) throws Exception {
-		String path = "/mail/v1/mailboxes/dodam/messages" + (cursor == null ? "" : "?since=" + cursor);
+		String path = "/mail/v1/mailboxes/purchase/messages" + (cursor == null ? "" : "?since=" + cursor);
 		for (int attempt = 0; attempt < 15; attempt++) {
 			JsonNode inbox = get(path, reader);
 			if (inbox.path("messages").valueStream().anyMatch(m -> mailKey.equals(m.path("inReplyTo").stringValue(null)))) {

@@ -245,9 +245,9 @@ class DodamQuotationTests {
 	}
 
 	@Test
-	void looksUpSubmissionsWithSiteOverrideAndBuildsVdfCompatibleContent() throws Exception {
+	void looksUpSubmissionsOfTheConfiguredSiteAndBuildsVdfCompatibleContent() throws Exception {
 		mvc.perform(get("/erp/v1/submissions").param("transferKeys", "older", "rejected", "absent")
-				.param("siteCode", "YS").header("X-ERP-Access-Token", TOKEN))
+				.param("siteCode", "IC").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.results[0].status").value("RECEIVED"))
 			.andExpect(jsonPath("$.data.results[0].supplierCode").value("V100"))
@@ -268,11 +268,18 @@ class DodamQuotationTests {
 			.andExpect(jsonPath("$.data.results[1].status").value("REJECTED"))
 			.andExpect(jsonPath("$.data.results[1].rejectReason").value("REQUEST_NOT_APPROVED"))
 			.andExpect(jsonPath("$.data.results[2].status").value("NOT_FOUND"));
-		assertEquals("/erp/purchase/sites/YS/integration-documents/quote/older", getPaths.getFirst());
+		assertEquals("/erp/purchase/sites/IC/integration-documents/quote/older", getPaths.getFirst());
 
 		mode = Mode.PR_LOOKUP_FAIL;
 		mvc.perform(get("/erp/v1/submissions").param("transferKeys", "older").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
+	}
+
+	@Test
+	void refusesSubmissionsOfAnotherSite() throws Exception {
+		mvc.perform(get("/erp/v1/submissions").param("transferKeys", "older").param("siteCode", "YS").header("X-ERP-Access-Token", TOKEN))
+			.andExpect(status().isUnprocessableContent()).andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+		assertEquals(List.of(), getPaths);
 	}
 
 	@Test

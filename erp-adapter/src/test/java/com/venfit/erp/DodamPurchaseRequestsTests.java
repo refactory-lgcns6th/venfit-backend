@@ -42,11 +42,11 @@ class DodamPurchaseRequestsTests {
 	private static final String KEY = "a123a123a123a123a123a123a123a123";
 	private static final String PR_NO = "QP20261225001";
 	private static final String REQUEST = """
-		{"requester":"E1001","lines":[{"lineNo":1,"itemCode":"CL-50","itemName":"헤룰 클램프",
+		{"requester":"E1001","lines":[{"lineNo":"1","itemCode":"CL-50","itemName":"헤룰 클램프",
 		"spec":"50A, SUS304","qty":"2.000","unit":"EA","desiredDate":"2027-01-20"}]}
 		""";
 	private static final String EXTRA_LINE = """
-		,{"lineNo":2,"itemCode":null,"itemName":"현장 제작 자재","spec":"SUS304, 100mm","qty":"1.500","unit":"EA","desiredDate":"2027-01-22"}
+		,{"lineNo":"2","itemCode":null,"itemName":"현장 제작 자재","spec":"SUS304, 100mm","qty":"1.500","unit":"EA","desiredDate":"2027-01-22"}
 		""";
 	private static final String LINE1_CREATE = """
 		{"line_no":1,"item_code":"CL-50","requested_qty_milli":2000,"item_name":"","spec":"","uom_code":"",
@@ -63,7 +63,7 @@ class DodamPurchaseRequestsTests {
 
 	enum Scenario {
 		CREATED, MULTILINE, DUPLICATE, DIFFERENT_QTY, CONFLICT_OTHER_SITE, DROPPED, BAD_RESPONSE, SERVER_ERROR,
-		SUBMITTED, APPROVED, CLOSED, CLOSED_OFFSET, DELETED_LINE, NOT_FOUND, LOOKUP_FOUND, LOOKUP_EMPTY, LOOKUP_FAIL
+		SUBMITTED, NO_HISTORY, APPROVED, CLOSED, CLOSED_OFFSET, DELETED_LINE, NOT_FOUND, LOOKUP_FOUND, LOOKUP_EMPTY, LOOKUP_FAIL
 	}
 
 	private static HttpServer erp;
@@ -149,9 +149,10 @@ class DodamPurchaseRequestsTests {
 				};
 				reply(ex, 200, """
 					{"request_no":"%s","approval_state":"%s","closed":%s,
-					"history":[{"seq":1,"action":"submit","happened_at":"%s"}],
+					"history":[%s],
 					"lines":[%s]}
-					""".formatted(PR_NO, state, closed, happenedAt, line));
+					""".formatted(PR_NO, state, closed, scenario == Scenario.NO_HISTORY ? ""
+						: "{\"seq\":1,\"action\":\"submit\",\"happened_at\":\"" + happenedAt + "\"}", line));
 				return;
 			}
 			byte[] bytes = ex.getRequestBody().readAllBytes();
@@ -214,6 +215,15 @@ class DodamPurchaseRequestsTests {
 	}
 
 	@Test
+	void readsLineNumbersAsStringsAndIgnoresLeadingZeros() throws Exception {
+		create(REQUEST.replace("\"lineNo\":\"1\"", "\"lineNo\":\"001\"")).andExpect(status().isCreated())
+			.andExpect(jsonPath("$.data.lines[0].lineNo").value("1"));
+		assertEquals(1, json.readTree(postBodies.getFirst()).path("lines").path(0).path("line_no").intValue());
+		create(REQUEST.replace("\"lineNo\":\"1\"", "\"lineNo\":1")).andExpect(status().isUnprocessableContent());
+		assertEquals(1, postBodies.size());
+	}
+
+	@Test
 	void validatesPrecisionAndMissingUnregisteredSpec() throws Exception {
 		create(REQUEST.replace("2.000", "2.0001")).andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
@@ -254,6 +264,11 @@ class DodamPurchaseRequestsTests {
 			.andExpect(jsonPath("$.data.updatedAt").exists())
 			.andExpect(jsonPath("$.data.erpCondition.ready").value(false))
 			.andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"));
+
+		// ERP가 시각을 주지 않으면 만들어 넣지 않는다.
+		scenario = Scenario.NO_HISTORY;
+		detail().andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.updatedAt").value(org.hamcrest.Matchers.nullValue()));
 
 		scenario = Scenario.APPROVED;
 		detail().andExpect(status().isOk())

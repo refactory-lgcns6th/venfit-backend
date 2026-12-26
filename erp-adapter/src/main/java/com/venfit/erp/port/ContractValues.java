@@ -11,6 +11,7 @@ import java.util.Locale;
 import com.venfit.erp.ApiException;
 import com.venfit.erp.port.ErpModels.CompletedReceipt;
 import com.venfit.erp.port.ErpModels.CompletedReceipts;
+import tools.jackson.databind.JsonNode;
 
 public final class ContractValues {
 
@@ -123,6 +124,26 @@ public final class ContractValues {
 			throw ApiException.validation();
 		}
 		return mailboxId;
+	}
+
+	/** 품목행 번호는 문자열이다. "1"과 "00001"은 같은 행이다. */
+	public static int lineNumber(JsonNode value) {
+		if (value == null || !value.isString() || !value.stringValue().matches("[0-9]{1,9}")) {
+			throw ApiException.validation();
+		}
+		return Integer.parseInt(value.stringValue());
+	}
+
+	/** 어댑터 하나는 사업장 하나를 맡는다. 다른 사업장을 물으면 접수 없음으로 답하지 않고 거절한다. */
+	public static void requireSite(String configured, String requested) {
+		if (requested != null && !configured.isBlank() && !configured.equals(requested)) {
+			throw ApiException.validation();
+		}
+	}
+
+	/** 토큰의 scope에 ERP 쓰기 권한이 있는지. */
+	public static boolean hasWriteScope(JsonNode claims) {
+		return List.of(claims.path("scope").stringValue("").trim().split("\\s+")).contains("erp.write");
 	}
 
 	public static String header(String value) {

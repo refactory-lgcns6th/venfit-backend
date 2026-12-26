@@ -64,7 +64,7 @@ class JwksMailAuthTests {
 	private static final String KID = "kid-rsa-1";
 	private static final String KEY_1 = "00000000000000000000000000000101";
 	private static final String POST_BODY = """
-		{"kind":"RFQ","mailboxId":"dodam","to":["sales@vendor.example"],
+		{"kind":"RFQ","mailboxId":"purchase","to":["sales@vendor.example"],
 		"subject":"JWKS 메일 테스트","body":"도담 ERP 장애 시 독립 메일 검증","attachments":[]}
 		""";
 
@@ -178,7 +178,7 @@ class JwksMailAuthTests {
 		// aud 배열 형식 + 30초 leeway 이내 만료도 허용
 		String arrayAudLeewayToken = signJwt(Map.of("alg", "RS256", "kid", KID), claims(
 			ISSUER, List.of("account", "erp-dodam"), Instant.now().getEpochSecond() - 15, "E1001", "openid"));
-		mvc.perform(get("/mail/v1/mailboxes/dodam/messages")
+		mvc.perform(get("/mail/v1/mailboxes/purchase/messages")
 				.header("X-ERP-Access-Token", arrayAudLeewayToken))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.messages").isArray());
@@ -189,7 +189,7 @@ class JwksMailAuthTests {
 	}
 
 	@Test
-	void enforcesErpWriteScopeOnlyOnSendAndAllowsReadWithoutIt() throws Exception {
+	void enforcesErpWriteScopeOnlyOnSend() throws Exception {
 		String readOnlyToken = signJwt(Map.of("alg", "RS256", "kid", KID), claims(
 			ISSUER, "erp-dodam", Instant.now().getEpochSecond() + 300, "E1001", "openid erp.read erp.write.other"));
 
@@ -201,7 +201,10 @@ class JwksMailAuthTests {
 			.andExpect(status().isForbidden())
 			.andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
 
-		mvc.perform(get("/mail/v1/mailboxes/dodam/messages")
+		mvc.perform(get("/mail/v1/messages/" + KEY_1).header("X-ERP-Access-Token", readOnlyToken))
+			.andExpect(status().isOk());
+
+		mvc.perform(get("/mail/v1/mailboxes/purchase/messages")
 				.header("X-ERP-Access-Token", readOnlyToken))
 			.andExpect(status().isOk());
 
@@ -221,7 +224,7 @@ class JwksMailAuthTests {
 			signJwt(Map.of("alg", "RS256", "kid", "unknown-kid"), claims(ISSUER, "erp-dodam", future, "E1001", "erp.write"))
 		);
 		for (String token : invalidTokens) {
-			mvc.perform(get("/mail/v1/mailboxes/dodam/messages").header("X-ERP-Access-Token", token))
+			mvc.perform(get("/mail/v1/mailboxes/purchase/messages").header("X-ERP-Access-Token", token))
 				.andExpect(status().isUnauthorized())
 				.andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
 		}
@@ -230,7 +233,7 @@ class JwksMailAuthTests {
 		jwksServer.resetRequests();
 		String unknownKidToken = signJwt(Map.of("alg", "RS256", "kid", "another-unknown-kid"),
 			claims(ISSUER, "erp-dodam", future, "E1001", "erp.write"));
-		mvc.perform(get("/mail/v1/mailboxes/dodam/messages").header("X-ERP-Access-Token", unknownKidToken))
+		mvc.perform(get("/mail/v1/mailboxes/purchase/messages").header("X-ERP-Access-Token", unknownKidToken))
 			.andExpect(status().isUnauthorized());
 		jwksServer.verify(0, getRequestedFor(urlPathEqualTo("/protocol/openid-connect/certs")));
 	}

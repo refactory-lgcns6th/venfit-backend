@@ -7,4 +7,4 @@ build/
 bin/
 .env
 # 팀 DB 설계 SQL 사본. 시험할 때만 넣고 올리지 않는다
-src/test/resources/db/migration/*_v55.sql
+src/test/resources/db/migration/*_v5*.sql

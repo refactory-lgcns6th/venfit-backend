@@ -83,8 +83,8 @@ abstract class NegotiationApiTest extends RfqApiTest {
 		jdbc.sql("""
 				WITH u AS (
 				    INSERT INTO venfit.llm_usage (tenant_id, task_run_id, judgment_name, agent, model_id, model_tier, model_policy_version, region, is_fallback_model, prompt_version,
-				        input_hash, status)
-				    SELECT tenant_id, task_run_id, 'nego_target', '협상', 'fallback', 'MID', 1, 'local', true, '1', 'x', 'PASS' FROM venfit.task_run LIMIT 1 RETURNING llm_usage_id)
+				        input_hash, status, estimated_cost_usd)
+				    SELECT tenant_id, task_run_id, 'nego_target', '협상', 'fallback', 'MID', 1, 'local', true, '1', 'x', 'PASS', 0 FROM venfit.task_run LIMIT 1 RETURNING llm_usage_id)
 				UPDATE venfit.draft_version SET llm_usage_id = u.llm_usage_id FROM u WHERE draft_version_id = ?::uuid""").param(draftVersionId).update();
 	}
 

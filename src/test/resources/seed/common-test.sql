@@ -28,9 +28,9 @@ INSERT INTO venfit.eval_run (eval_run_id, tenant_id, purchase_request_line_id, t
 VALUES ('10000000-0000-4000-8000-000000000021', '00000000-0000-4000-8000-0000000000c1', '10000000-0000-4000-8000-000000000011',
         'PR_REGISTERED', 'seed', 'DONE', '{}', 'RECOMMENDED', now());
 INSERT INTO venfit.eval_candidate (eval_candidate_id, tenant_id, eval_run_id, vendor_id, business_reg_no, is_existing_supplier, erp_vendor_code,
-        erp_trading_status, status, rank, shown_round)
+        erp_trading_status, spec_match, status, rank, shown_round)
 SELECT ('10000000-0000-4000-8000-0000000000' || (30 + n))::uuid, '00000000-0000-4000-8000-0000000000c1', '10000000-0000-4000-8000-000000000021',
-       vendor_id, reg_no, true, code, 'TRADABLE', 'RECOMMENDABLE', n, 1
+       vendor_id, reg_no, true, code, 'TRADABLE', 'VERIFIED', 'RECOMMENDABLE', n, 1
 FROM (VALUES (1, 1014, '0000001014', 'V14'), (2, 1001, '0000001001', 'V01'), (3, 1016, '0000001016', 'V16')) v(n, vendor_id, reg_no, code);
 INSERT INTO venfit.tenant_code_map (tenant_id, map_kind, source_key, source_text, vendor_id, status, confirmed_by, confirmed_at)
 SELECT '00000000-0000-4000-8000-0000000000c1', 'ERP_VENDOR_CODE', code, name, vendor_id, 'CONFIRMED', 'seed', now()

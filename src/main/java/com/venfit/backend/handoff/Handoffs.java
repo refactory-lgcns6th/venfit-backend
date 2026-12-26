@@ -825,7 +825,7 @@ public class Handoffs {
 				JOIN venfit.quote q ON q.quote_id = rv.latest_quote_id
 				WHERE rv.rfq_vendor_id = ? AND rv.tenant_id = ?
 				  AND rv.latest_quote_id = ?
-				  AND q.status = 'VALID' AND q.is_latest = true AND """ + QuoteComparisons.LATEST_SETTLED)
+				  AND q.status = 'VALID' AND q.is_latest = true AND\s""" + QuoteComparisons.LATEST_SETTLED)
 			.params(UUID.fromString(quote.get("rfqVendorId").toString()), tenantId, UUID.fromString(quote.get("quoteId").toString()))
 			.query(TransferDrafts.QuoteValues.class)
 			.optional()

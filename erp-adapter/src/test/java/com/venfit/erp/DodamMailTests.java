@@ -637,7 +637,7 @@ class DodamMailTests {
 			mailSender.setPort(port);
 		}
 		for (String address : List.of("a..b@x.example", "a.@x.example")) {
-			send(POST_BODY.replace(VENDOR, address)).andExpect(status().isUnprocessableEntity());
+			send(POST_BODY.replace(VENDOR, address)).andExpect(status().isUnprocessableContent());
 		}
 		assertEquals(0, smtpRawReceived.size());
 		send(POST_BODY).andExpect(jsonPath("$.data.status").value("SENT"));

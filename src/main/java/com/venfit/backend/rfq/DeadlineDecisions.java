@@ -128,7 +128,7 @@ class DeadlineDecisions {
 
 	private List<Vendor> vendors(UUID rfqId, List<UUID> ids) {
 		return jdbc.sql("""
-				SELECT v.rfq_vendor_id, v.status, v.sent_at, CASE WHEN """ + RfqTargets.CONFIRMED + """
+				SELECT v.rfq_vendor_id, v.status, v.sent_at, CASE WHEN\s""" + RfqTargets.CONFIRMED + """
 				 THEN v.reply_deadline END AS reply_deadline
 				FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
 				WHERE v.rfq_id = :rfqId AND v.rfq_vendor_id IN (:ids) ORDER BY v.rfq_vendor_id""")

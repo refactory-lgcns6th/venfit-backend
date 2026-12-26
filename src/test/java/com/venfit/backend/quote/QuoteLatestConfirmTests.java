@@ -181,12 +181,12 @@ class QuoteLatestConfirmTests {
 		mvc.perform(put("/api/v1/rfq-vendors/{id}/latest-quote", setup.v16())
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"quoteId\":\"" + q16Unread + "\"}"))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 		mvc.perform(put("/api/v1/rfq-vendors/{id}/latest-quote", setup.v16())
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"quoteId\":\"" + q16Late + "\"}"))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 
 		// q16a를 최신으로 확정: q16b는 SUPERSEDED, q16Unread(REVIEWING)와 q16Late(PENDING)는 그대로 두고 보류도 이어진다.
@@ -219,7 +219,7 @@ class QuoteLatestConfirmTests {
 		mvc.perform(put("/api/v1/rfq-vendors/{id}/latest-quote", setup.v01())
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"quoteId\":\"" + q01 + "\"}"))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 
 		// v14: 같은 시각 두 견적으로 VERSION_CONFIRM_WAIT 생성
@@ -244,7 +244,7 @@ class QuoteLatestConfirmTests {
 		mvc.perform(put("/api/v1/rfq-vendors/{id}/latest-quote", setup.v14())
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{}"))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 
 		// 권한 확인: 요청자 403, 다른 구매 담당자 404

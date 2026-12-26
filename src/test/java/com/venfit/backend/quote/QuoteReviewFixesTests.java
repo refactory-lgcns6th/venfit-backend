@@ -390,7 +390,7 @@ class QuoteReviewFixesTests {
 			mvc.perform(patch("/api/v1/quotes/{id}/fields", q)
 					.contentType(MediaType.APPLICATION_JSON)
 					.content(body))
-				.andExpect(status().isUnprocessableEntity())
+				.andExpect(status().isUnprocessableContent())
 				.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 		}
 
@@ -446,7 +446,7 @@ class QuoteReviewFixesTests {
 			mvc.perform(patch("/api/v1/quotes/{id}/fields", q)
 					.contentType(MediaType.APPLICATION_JSON)
 					.content(patchJson))
-				.andExpect(status().isUnprocessableEntity())
+				.andExpect(status().isUnprocessableContent())
 				.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 		}
 
@@ -480,19 +480,19 @@ class QuoteReviewFixesTests {
 		mvc.perform(patch("/api/v1/quotes/{id}/fields", q1)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"fields\":[{\"name\":\"paymentTerms\",\"status\":\"MISMATCH\",\"evidence\":\"근거\\u0000포함\"}]}"))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 		mvc.perform(patch("/api/v1/quotes/{id}/fields", q1)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"fields\":[{\"name\":\"paymentTerms\",\"status\":\"BUYER_CONFIRMED\",\"value\":\"현금\\u0000결제\",\"evidence\":\"정상 근거\"}]}"))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 
 		// U-128 reason에 \u0000 -> 422 VALIDATION_FAILED
 		mvc.perform(put("/api/v1/rfq-vendors/{id}/latest-quote", setup.v14())
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"quoteId\":\"" + q2 + "\",\"reason\":\"사유\\u0000포함\"}"))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 
 		// T-16 추출 텍스트 값에 \u0000 -> 제거하지 않고 422 VALIDATION_FAILED
@@ -502,7 +502,7 @@ class QuoteReviewFixesTests {
 		mvc.perform(post("/tools/v1/quotes/{id}/extract", qNul).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"mailMessageId\":\"" + mNul + "\"}"))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 	}
 
@@ -552,13 +552,13 @@ class QuoteReviewFixesTests {
 			mvc.perform(patch("/api/v1/quotes/{id}/fields", q)
 					.contentType(MediaType.APPLICATION_JSON)
 					.content("{\"fields\":[{\"name\":\"paymentTerms\",\"status\":\"MISMATCH\",\"evidence\":\"근거\"}]}"))
-				.andExpect(status().isUnprocessableEntity())
+				.andExpect(status().isUnprocessableContent())
 				.andExpect(jsonPath("$.error.code").value("VENDOR_NOT_ELIGIBLE"));
 
 			mvc.perform(put("/api/v1/rfq-vendors/{id}/latest-quote", rvId)
 					.contentType(MediaType.APPLICATION_JSON)
 					.content("{\"quoteId\":\"" + q + "\"}"))
-				.andExpect(status().isUnprocessableEntity())
+				.andExpect(status().isUnprocessableContent())
 				.andExpect(jsonPath("$.error.code").value("VENDOR_NOT_ELIGIBLE"));
 		}
 	}
@@ -633,7 +633,7 @@ class QuoteReviewFixesTests {
 		for (String name : List.of("finalAmount", "unitPrice", "quotedQty", "moq", "leadTimeDays")) {
 			mvc.perform(patch("/api/v1/quotes/{id}/fields", quote).contentType(MediaType.APPLICATION_JSON)
 					.content("{\"fields\":[{\"name\":\"" + name + "\",\"status\":\"BUYER_CONFIRMED\",\"value\":1e2147483647,\"evidence\":\"근거\"}]}"))
-				.andExpect(status().isUnprocessableEntity());
+				.andExpect(status().isUnprocessableContent());
 		}
 	}
 

@@ -537,10 +537,9 @@ class QuoteExtractionTests {
 	void multiVendorLinkedMailOpensQuotePerVendorAndChecksEachVendorDeadline() throws Exception {
 		OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
 		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, now.plusDays(3));
-		// v14는 기한 지남, v01은 기한 안, v16은 기한 없음(NULL -> 지나지 않음)
+		// v14는 기한 지남, v01과 v16은 기한 안
 		jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = ? WHERE rfq_vendor_id = ?").params(now.minusHours(2), setup.v14()).update();
 		jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = ? WHERE rfq_vendor_id = ?").params(now.plusHours(5), setup.v01()).update();
-		jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = NULL WHERE rfq_vendor_id = ?").param(setup.v16()).update();
 
 		// mail_message.rfq_vendor_id는 비고 is_late도 반대로 true지만, 각 업체의 reply_deadline으로 판정해야 한다.
 		UUID sharedMail = QuoteFixtures.insertReply(jdbc, null, "<multi-vendor@test>", "sales@shared.example", "RE: 공동 회신",

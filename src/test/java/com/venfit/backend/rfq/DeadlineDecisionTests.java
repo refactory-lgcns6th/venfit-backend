@@ -158,4 +158,18 @@ class DeadlineDecisionTests extends RfqApiTest {
 		return value("SELECT string_agg(status || reply_deadline, ',' ORDER BY rfq_vendor_id) FROM venfit.rfq_vendor WHERE rfq_vendor_id <> '" + vendors.get(0) + "'");
 	}
 
+	/** 견적요청을 보내지 않은 업체는 기한이 지났어도 받은 견적으로 진행하는 대상이 아니다. */
+	@Test
+	void unsentVendorCannotBeReviewed() {
+		select(1003);
+		jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = '2026-01-02T03:04:05Z'").update();
+		String unconfirmed = value("SELECT rfq_vendor_id FROM venfit.rfq_vendor WHERE vendor_id = 1003");
+		for (String unsent : List.of(vendors.get(2), unconfirmed)) {
+			assertThat(decide(key(), "REVIEW_RECEIVED", null, "충분함", vendors.get(0), unsent).code()).isEqualTo("VALIDATION_FAILED");
+		}
+		assertThat(records()).isZero();
+		// U-050을 거치지 않은 업체의 기본 기한은 보여 주지 않는다.
+		assertThat(decide(key(), "SEARCH_MORE", null, "부족함", unconfirmed).data().path("vendors").get(0).path("replyDeadline").isNull()).isTrue();
+	}
+
 }

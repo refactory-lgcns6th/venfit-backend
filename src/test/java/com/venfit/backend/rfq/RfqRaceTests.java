@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -42,11 +43,12 @@ class RfqRaceTests extends RfqApiTest {
 	@Test
 	void sameKeyOnTwoLinesMakesOneRequest() {
 		String key = key();
-		var body = rfqBody(1014L);
+		var body = new HashMap<>(rfqBody(1014L));
+		body.put("replyDeadline", "2031-01-01T00:00:00Z");
 		var replies = together("task_run", () -> write(path(LINE), key, body), () -> write(path(OTHER_LINE), key, body));
 		assertThat(replies).extracting(Reply::status).containsExactlyInAnyOrder(202, 409);
 		assertThat(count("work_record WHERE kind = 'RFQ_TARGET_CONFIRMED'")).isEqualTo(1);
-		assertThat(count("rfq_vendor WHERE reply_deadline IS NOT NULL")).isEqualTo(1);
+		assertThat(count("rfq_vendor WHERE reply_deadline = '2031-01-01T00:00:00Z'")).isEqualTo(1);
 	}
 
 	@Test

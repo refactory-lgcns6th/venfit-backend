@@ -24,6 +24,7 @@ class RfqVendor {
 	OffsetDateTime selectedAt;
 	String recipient;
 	String status;
+	/** U-050 전에는 기본 기한이다. 확정했는지는 RfqTargets.CONFIRMED로 본다. */
 	OffsetDateTime replyDeadline;
 	OffsetDateTime sentAt;
 	String erpRfqNo;
@@ -31,10 +32,11 @@ class RfqVendor {
 	protected RfqVendor() {
 	}
 
-	RfqVendor(UUID tenantId, UUID rfqId, long vendorId) {
+	RfqVendor(UUID tenantId, UUID rfqId, long vendorId, OffsetDateTime replyDeadline) {
 		this.tenantId = tenantId;
 		this.rfqId = rfqId;
 		this.vendorId = vendorId;
+		this.replyDeadline = replyDeadline;
 	}
 
 }

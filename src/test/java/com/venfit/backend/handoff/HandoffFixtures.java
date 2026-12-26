@@ -77,9 +77,9 @@ final class HandoffFixtures {
 	static UUID insertVendor(JdbcClient jdbc, UUID rfqId, long vendorId, String recipient, String erpRfqNo, OffsetDateTime selectedAt) {
 		return jdbc.sql("""
 				INSERT INTO venfit.rfq_vendor (
-				    tenant_id, rfq_id, vendor_id, selected_by, selected_at, recipient, status, erp_rfq_no
-				) VALUES (?, ?, ?, 'P20101', ?, ?, 'QUOTED', ?) RETURNING rfq_vendor_id""")
-			.params(TENANT, rfqId, vendorId, selectedAt, recipient, erpRfqNo)
+				    tenant_id, rfq_id, vendor_id, selected_by, selected_at, recipient, reply_deadline, status, erp_rfq_no
+				) VALUES (?, ?, ?, 'P20101', ?, ?, ?, 'QUOTED', ?) RETURNING rfq_vendor_id""")
+			.params(TENANT, rfqId, vendorId, selectedAt, recipient, selectedAt.plusDays(5), erpRfqNo)
 			.query(UUID.class)
 			.single();
 	}

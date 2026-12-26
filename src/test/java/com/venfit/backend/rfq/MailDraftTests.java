@@ -102,4 +102,34 @@ class MailDraftTests extends RfqApiTest {
 		assertThat(read(rfq).code()).isEqualTo("FORBIDDEN");
 	}
 
+	@Test
+	void unconfirmedVendorHasNoDraftAndNoDeadline() {
+		select(1014, 1001);
+		String chosen = value("SELECT rfq_vendor_id FROM venfit.rfq_vendor WHERE vendor_id = 1014");
+		String other = value("SELECT rfq_vendor_id FROM venfit.rfq_vendor WHERE vendor_id = 1001");
+		String rfq = "/api/v1/rfqs/" + value("SELECT rfq_id FROM venfit.rfq");
+		assertThat(tool(chosen, "kind", "RFQ_MAIL").code()).isEqualTo("VENDOR_NOT_ELIGIBLE");
+		assertThat(read(rfq).data().path("replyDeadline").isNull()).isTrue();
+		assertThat(read(rfq).data().path("vendors").valueStream()).hasSize(2).allMatch(v -> v.path("replyDeadline").isNull());
+
+		request(1014L);
+		assertThat(tool(chosen, "kind", "RFQ_MAIL").status()).isEqualTo(200);
+		assertThat(tool(other, "kind", "RFQ_MAIL").code()).isEqualTo("VENDOR_NOT_ELIGIBLE");
+		assertThat(count("draft")).isEqualTo(1);
+		var data = read(rfq).data();
+		assertThat(data.path("replyDeadline").asString()).endsWith("Z");
+		assertThat(data.path("vendors").valueStream()).hasSize(2)
+			.allMatch(v -> v.path("replyDeadline").isNull() == (v.path("vendorId").asLong() == 1001));
+	}
+
+	/** 같은 품목행의 끝난 견적요청에서 확정한 기록은 새 견적요청에 쓰지 않는다. */
+	@Test
+	void earlierRfqDoesNotConfirmTheNextOne() {
+		request(1014L);
+		jdbc.sql("UPDATE venfit.rfq SET status = 'CLOSED'").update();
+		select(1014);
+		String vendor = value("SELECT v.rfq_vendor_id FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id WHERE r.status = 'OPEN'");
+		assertThat(tool(vendor, "kind", "RFQ_MAIL").code()).isEqualTo("VENDOR_NOT_ELIGIBLE");
+	}
+
 }

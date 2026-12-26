@@ -121,14 +121,17 @@ class DeadlineDecisions {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "새 회신 기한은 기한을 연장할 때만 넣습니다.", List.of("newDeadlineAt"));
 		}
 		if ("REVIEW_RECEIVED".equals(request.action())
-				&& vendors.stream().anyMatch(v -> v.replyDeadline() == null || v.replyDeadline().isAfter(OffsetDateTime.now()))) {
-			throw new ApiException(ErrorCode.VALIDATION_FAILED, "회신 기한이 지나지 않은 업체가 있습니다.", List.of("rfqVendorIds"));
+				&& vendors.stream().anyMatch(v -> v.sentAt() == null || v.replyDeadline().isAfter(OffsetDateTime.now()))) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "견적요청을 보내지 않았거나 회신 기한이 지나지 않은 업체가 있습니다.", List.of("rfqVendorIds"));
 		}
 	}
 
 	private List<Vendor> vendors(UUID rfqId, List<UUID> ids) {
 		return jdbc.sql("""
-				SELECT rfq_vendor_id, status, reply_deadline, sent_at FROM venfit.rfq_vendor WHERE rfq_id = :rfqId AND rfq_vendor_id IN (:ids) ORDER BY rfq_vendor_id""")
+				SELECT v.rfq_vendor_id, v.status, v.sent_at, CASE WHEN """ + RfqTargets.CONFIRMED + """
+				 THEN v.reply_deadline END AS reply_deadline
+				FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+				WHERE v.rfq_id = :rfqId AND v.rfq_vendor_id IN (:ids) ORDER BY v.rfq_vendor_id""")
 			.param("rfqId", rfqId)
 			.param("ids", ids)
 			.query(Vendor.class)

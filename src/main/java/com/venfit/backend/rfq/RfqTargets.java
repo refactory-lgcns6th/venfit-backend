@@ -9,6 +9,7 @@ import java.util.UUID;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,35 +18,47 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class RfqTargets {
 
+	/** U-050에서 확정했거나 이미 보낸 업체인지. rfq r, rfq_vendor v와 함께 쓴다. 끝난 견적요청의 기록은 보지 않는다. */
+	public static final String CONFIRMED = """
+			(v.sent_at IS NOT NULL OR EXISTS (SELECT 1 FROM venfit.work_record c WHERE c.tenant_id = r.tenant_id
+			     AND c.purchase_request_line_id = r.purchase_request_line_id AND c.kind = 'RFQ_TARGET_CONFIRMED' AND c.created_at >= r.created_at
+			     AND c.detail -> 'vendor_ids' @> to_jsonb(v.vendor_id)))""";
+
 	private final RfqRepository rfqs;
 	private final RfqVendorRepository vendors;
 	private final JdbcClient jdbc;
 	private final Access access;
+	private final int defaultReplyDays;
 
-	RfqTargets(RfqRepository rfqs, RfqVendorRepository vendors, JdbcClient jdbc, Access access) {
+	RfqTargets(RfqRepository rfqs, RfqVendorRepository vendors, JdbcClient jdbc, Access access,
+			@Value("${venfit.rfq.default-reply-days:7}") int defaultReplyDays) {
 		this.rfqs = rfqs;
 		this.vendors = vendors;
 		this.jdbc = jdbc;
 		this.access = access;
+		this.defaultReplyDays = defaultReplyDays;
 	}
 
 	public record RfqTarget(UUID rfqId, UUID rfqVendorId, long vendorId) {
 	}
 
-	/** 첫 업체를 고를 때 견적요청이 생긴다. 해제했던 업체를 다시 고르면 같은 행을 되돌린다. */
+	/** 첫 업체를 고를 때 견적요청이 생긴다. 해제했던 업체를 다시 고르면 같은 행을 되돌린다. 회신 기한은 기본값으로 두고 U-050이 바꾼다. */
 	@Transactional
 	public RfqTarget select(UUID purchaseRequestLineId, long vendorId, UUID evalCandidateId, String empNo) {
 		lock(purchaseRequestLineId);
 		UUID tenant = access.tenantId();
+		OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+		OffsetDateTime deadline = now.plusDays(defaultReplyDays);
 		Rfq rfq = rfqs.findByPurchaseRequestLineIdAndStatus(purchaseRequestLineId, "OPEN")
-			.orElseGet(() -> rfqs.save(new Rfq(tenant, purchaseRequestLineId, empNo)));
-		RfqVendor vendor = vendors.findByRfqIdAndVendorId(rfq.rfqId, vendorId).orElseGet(() -> new RfqVendor(tenant, rfq.rfqId, vendorId));
+			.orElseGet(() -> rfqs.save(new Rfq(tenant, purchaseRequestLineId, empNo, deadline)));
+		RfqVendor vendor = vendors.findByRfqIdAndVendorId(rfq.rfqId, vendorId)
+			.orElseGet(() -> new RfqVendor(tenant, rfq.rfqId, vendorId, deadline));
 		requireChangeable(vendor);
 		if (!"SELECTED".equals(vendor.status)) {
 			vendor.status = "SELECTED";
 			vendor.evalCandidateId = evalCandidateId;
 			vendor.selectedBy = empNo;
-			vendor.selectedAt = OffsetDateTime.now(ZoneOffset.UTC);
+			vendor.selectedAt = now;
 			vendors.saveAndFlush(vendor);
 		}
 		return target(vendor);

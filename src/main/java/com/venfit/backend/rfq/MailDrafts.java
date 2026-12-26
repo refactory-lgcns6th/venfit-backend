@@ -76,7 +76,7 @@ public class MailDrafts {
 	record DraftCreated(UUID draftId, int versionNo, String payloadHash) {
 	}
 
-	private record Target(UUID purchaseRequestLineId, String rfqStatus, String status, String recipient, OffsetDateTime replyDeadline) {
+	private record Target(UUID purchaseRequestLineId, String rfqStatus, String status, String recipient, boolean confirmed) {
 	}
 
 	/** 없는 항목은 그대로 둔다. */
@@ -131,7 +131,7 @@ public class MailDrafts {
 		if (!"OPEN".equals(target.rfqStatus())) {
 			throw new ApiException(ErrorCode.LINE_CLOSED, "종료된 견적요청입니다.");
 		}
-		if (List.of("REMOVED", "ENDED").contains(target.status()) || target.replyDeadline() == null) {
+		if (List.of("REMOVED", "ENDED").contains(target.status()) || !target.confirmed()) {
 			throw new ApiException(ErrorCode.VENDOR_NOT_ELIGIBLE, "견적요청 대상이 아닌 업체입니다.");
 		}
 		if (!List.of("SELECTED", "DRAFT_APPROVAL_WAIT").contains(target.status())) {
@@ -229,8 +229,8 @@ public class MailDrafts {
 
 	private Target target(UUID rfqVendorId) {
 		return jdbc.sql("""
-				SELECT r.purchase_request_line_id, r.status AS rfq_status, v.status, v.recipient, v.reply_deadline
-				FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id WHERE v.rfq_vendor_id = ? AND v.tenant_id = ?""")
+				SELECT r.purchase_request_line_id, r.status AS rfq_status, v.status, v.recipient, """ + RfqTargets.CONFIRMED + """
+				 AS confirmed FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id WHERE v.rfq_vendor_id = ? AND v.tenant_id = ?""")
 			.params(rfqVendorId, access.tenantId())
 			.query(Target.class)
 			.optional()

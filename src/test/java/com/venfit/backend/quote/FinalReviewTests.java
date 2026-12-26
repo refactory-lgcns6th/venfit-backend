@@ -490,13 +490,13 @@ class FinalReviewTests {
 			.query(UUID.class)
 			.single();
 		UUID rfqId = jdbc.sql("""
-				INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, created_by, status)
-				VALUES (?, ?, 'STANDARD', '{}'::jsonb, 'P20101', 'CLOSED') RETURNING rfq_id""")
+				INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, created_by, status)
+				VALUES (?, ?, 'STANDARD', '{}'::jsonb, now(), 'P20101', 'CLOSED') RETURNING rfq_id""")
 			.params(QuoteFixtures.TENANT, histLine)
 			.query(UUID.class)
 			.single();
-		UUID rvA = QuoteFixtures.insertVendor(jdbc, rfqId, 1014L, "a@test", null);
-		UUID rvB = QuoteFixtures.insertVendor(jdbc, rfqId, 1016L, "b@test", null);
+		UUID rvA = QuoteFixtures.insertVendor(jdbc, rfqId, 1014L, "a@test", OffsetDateTime.now(ZoneOffset.UTC));
+		UUID rvB = QuoteFixtures.insertVendor(jdbc, rfqId, 1016L, "b@test", OffsetDateTime.now(ZoneOffset.UTC));
 		UUID mailA = QuoteFixtures.insertReply(jdbc, rvA, "<hist-a-" + seq + "@t>", "a@test", "RE", "body", "QUOTE", selectedAt, false, null);
 		UUID mailB = QuoteFixtures.insertReply(jdbc, rvB, "<hist-b-" + seq + "@t>", "b@test", "RE", "body", "QUOTE", selectedAt, false, null);
 		UUID qA = insertValidHistQuote(rvA, mailA, new BigDecimal("100000.00"), sameVendorWinner ? 5 : 15);
@@ -547,6 +547,27 @@ class FinalReviewTests {
 		UUID quoteId = quotes.open(mailId);
 		quotes.extract(quoteId, new Quotes.ExtractRequest(null, mailId), QuoteFixtures.LINE);
 		return quoteId;
+	}
+
+	/** U-050을 거친 업체는 그 업체의 기한을 보고, 고르기만 한 업체의 기본 기한은 조기 진행 사유를 요구하는 근거가 아니다. */
+	@Test
+	void unconfirmedVendorIsJudgedByRfqDeadline() throws Exception {
+		var now = OffsetDateTime.now(ZoneOffset.UTC);
+		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, now.minusHours(1));
+		jdbc.sql("UPDATE venfit.rfq_vendor SET status = 'SELECTED', sent_at = NULL, reply_deadline = ? WHERE rfq_vendor_id = ?")
+			.params(now.plusDays(7), setup.v16()).update();
+		extractFromResource(setup.v14(), "reply_V14.json", now.minusHours(3));
+		var comp = comparisons.compareForBuyer(QuoteFixtures.LINE, new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null));
+		assertThat(comp.rows()).anyMatch(r -> r.rfqVendorId().equals(setup.v16()) && "NO_REPLY".equals(r.inclusion()));
+
+		jdbc.sql("""
+				INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind, detail)
+				SELECT tenant_id, purchase_request_id, purchase_request_line_id, 'RFQ_TARGET_CONFIRMED', 'USER', '{"vendor_ids": [1016]}'
+				FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?""").param(QuoteFixtures.LINE).update();
+		assertThat(prepare(comp.quoteComparisonId(), setup.v14(), "최종 금액 196,000원입니다.")).isEqualTo("REASON_REQUIRED");
+
+		jdbc.sql("DELETE FROM venfit.work_record WHERE kind = 'RFQ_TARGET_CONFIRMED'").update();
+		assertThat(prepare(comp.quoteComparisonId(), setup.v14(), "최종 금액 196,000원입니다.")).isEqualTo("OK");
 	}
 
 }

@@ -25,6 +25,7 @@ import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Page;
 import com.venfit.backend.quote.QuoteSupport.LineInfo;
 import com.venfit.backend.rfq.RfqLines;
+import com.venfit.backend.rfq.RfqTargets;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -318,16 +319,17 @@ public class FinalReviews {
 		}
 	}
 
-	/** 회신 기한 전인데 아직 견적을 받지 못한 업체가 있으면 담당자가 적은 조기 진행 사유가 있어야 한다. */
+	/** 회신 기한 전인데 아직 견적을 받지 못한 업체가 있으면 담당자가 적은 조기 진행 사유가 있어야 한다. U-050을 거치지 않은 업체는 견적요청의 기한으로 본다. */
 	private void requireEarlyReason(UUID basisComparisonId, String earlyReason) {
 		int unrepliedBeforeDeadline = jdbc.sql("""
 				SELECT count(*)
 				FROM venfit.quote_comparison_row qcr
-				JOIN venfit.rfq_vendor rv ON rv.rfq_vendor_id = qcr.rfq_vendor_id
-				JOIN venfit.rfq r ON r.rfq_id = rv.rfq_id
+				JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = qcr.rfq_vendor_id
+				JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
 				WHERE qcr.quote_comparison_id = ?
 				  AND (qcr.inclusion = 'NO_REPLY' OR qcr.inclusion_reason = ?)
-				  AND COALESCE(rv.reply_deadline, r.reply_deadline) > now()""")
+				  AND CASE WHEN """ + RfqTargets.CONFIRMED + """
+				           THEN v.reply_deadline ELSE r.reply_deadline END > now()""")
 			.params(basisComparisonId, QuoteComparisons.REPLIED_WITHOUT_QUOTE)
 			.query(Integer.class)
 			.single();

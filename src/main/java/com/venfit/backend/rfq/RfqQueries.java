@@ -14,7 +14,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-/** U-051 견적요청 상세와 업체별 상태. */
+/** U-051 견적요청 상세와 업체별 상태. U-050 전의 회신 기한은 기본값이라 보여 주지 않는다. */
 @Service
 class RfqQueries {
 
@@ -55,17 +55,19 @@ class RfqQueries {
 		var line = lines.owned(rfq.purchaseRequestLineId());
 		ObjectNode snapshot = (ObjectNode) json.readTree(rfq.snapshot());
 		JsonNode conditions = snapshot.remove("conditions");
-		return new RfqView(rfqId, rfq.purchaseRequestLineId(), line.erpPrNo(), rfq.rfqType(), conditions, rfq.replyDeadline(), rfq.status(), snapshot,
-				vendors(rfqId));
+		var vendors = vendors(rfqId);
+		return new RfqView(rfqId, rfq.purchaseRequestLineId(), line.erpPrNo(), rfq.rfqType(), conditions,
+				vendors.stream().anyMatch(v -> v.replyDeadline() != null) ? rfq.replyDeadline() : null, rfq.status(), snapshot, vendors);
 	}
 
 	private List<VendorView> vendors(UUID rfqId) {
 		return jdbc.sql("""
-				SELECT v.rfq_vendor_id, v.vendor_id, c.vendor_name, v.status, v.reply_deadline, v.needs_buyer_reply, v.exclusion_reason,
+				SELECT v.rfq_vendor_id, v.vendor_id, c.vendor_name, v.status, CASE WHEN """ + RfqTargets.CONFIRMED + """
+				        THEN v.reply_deadline END AS reply_deadline, v.needs_buyer_reply, v.exclusion_reason,
 				       (SELECT count(*) FROM venfit.mail_message m WHERE m.rfq_vendor_id = v.rfq_vendor_id AND m.direction = 'OUT' AND m.mail_kind = 'REMINDER') AS reminder,
 				       (SELECT count(*) FROM venfit.mail_message m WHERE m.rfq_vendor_id = v.rfq_vendor_id AND m.direction = 'OUT' AND m.mail_kind = 'REINQUIRY') AS reinquiry,
 				       (SELECT count(*) FROM venfit.mail_message m WHERE m.rfq_vendor_id = v.rfq_vendor_id AND m.direction = 'OUT' AND m.mail_kind = 'NEGOTIATION') AS negotiation
-				FROM venfit.rfq_vendor v LEFT JOIN common_mirror.vendor c ON c.vendor_id = v.vendor_id
+				FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id LEFT JOIN common_mirror.vendor c ON c.vendor_id = v.vendor_id
 				WHERE v.rfq_id = ? ORDER BY v.selected_at, v.vendor_id""")
 			.param(rfqId)
 			.query((rs, i) -> {

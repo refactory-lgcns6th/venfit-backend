@@ -20,7 +20,8 @@ class RfqRequestTests extends RfqApiTest {
 	void fillsRfqAndRegistersOneTask() {
 		select(1014, 1001, 1016);
 		String key = key();
-		var body = rfqBody(1014L, 1016L);
+		var body = new HashMap<>(rfqBody(1014L, 1016L));
+		body.put("replyDeadline", "2031-01-01T00:00:00Z");
 		var first = write(PATH, key, body);
 		assertThat(first.status()).isEqualTo(202);
 		assertThat(first.data().path("rfqVendorIds").size()).isEqualTo(2);
@@ -36,8 +37,8 @@ class RfqRequestTests extends RfqApiTest {
 		assertThat(count("work_record")).isEqualTo(1);
 		assertThat(json.readTree(value("SELECT payload FROM venfit.task_run")).propertyNames()).containsExactlyInAnyOrder("rfqId", "rfqVendorIds");
 		assertThat(count("task_run WHERE task = 'RFQ_DRAFT' AND start_kind = 'USER_ACTION' AND payload ->> 'rfqId' IS NOT NULL")).isEqualTo(1);
-		assertThat(count("rfq_vendor WHERE status = 'SELECTED' AND reply_deadline IS NOT NULL AND recipient IN ('sales@v14.example', 'sales@v16.example')")).isEqualTo(2);
-		assertThat(value("SELECT snapshot ->> 'qty' FROM venfit.rfq WHERE reply_deadline IS NOT NULL")).isEqualTo("2.000");
+		assertThat(count("rfq_vendor WHERE status = 'SELECTED' AND reply_deadline = '2031-01-01T00:00:00Z' AND recipient IN ('sales@v14.example', 'sales@v16.example')")).isEqualTo(2);
+		assertThat(value("SELECT snapshot ->> 'qty' FROM venfit.rfq WHERE reply_deadline = '2031-01-01T00:00:00Z'")).isEqualTo("2.000");
 		assertThat(value("SELECT snapshot -> 'conditions' ->> 'deliveryPlace' FROM venfit.rfq")).isEqualTo("파주 1공장");
 	}
 

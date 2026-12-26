@@ -45,7 +45,14 @@ class RfqTargetsTests {
 		assertThat(targets.select(LINE, 1014, CANDIDATE, "P20101")).isEqualTo(first);
 		assertThat(targets.selected(LINE)).containsExactly(first);
 		assertThat(count("rfq_vendor")).isEqualTo(1);
-		assertThat(jdbc.sql("SELECT count(*) FROM venfit.rfq WHERE reply_deadline IS NULL").query(Integer.class).single()).isEqualTo(1);
+	}
+
+	@Test
+	void selectSavesDefaultDeadline() {
+		targets.select(LINE, 1014, CANDIDATE, "P20101");
+		String week = " WHERE reply_deadline BETWEEN now() + interval '7 days' - interval '5 minutes' AND now() + interval '7 days' + interval '5 minutes'";
+		assertThat(count("rfq" + week)).isEqualTo(1);
+		assertThat(count("rfq_vendor" + week)).isEqualTo(1);
 	}
 
 	@Test

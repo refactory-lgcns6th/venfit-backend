@@ -25,6 +25,7 @@ class Rfq {
 	/** 첫 업체를 고를 때는 비어 있고 U-050이 채운다. */
 	@JdbcTypeCode(SqlTypes.JSON)
 	Map<String, Object> snapshot = Map.of();
+	/** U-050 전에는 기본 기한이다. */
 	OffsetDateTime replyDeadline;
 	String createdBy;
 	String status = "OPEN";
@@ -32,10 +33,11 @@ class Rfq {
 	protected Rfq() {
 	}
 
-	Rfq(UUID tenantId, UUID purchaseRequestLineId, String createdBy) {
+	Rfq(UUID tenantId, UUID purchaseRequestLineId, String createdBy, OffsetDateTime replyDeadline) {
 		this.tenantId = tenantId;
 		this.purchaseRequestLineId = purchaseRequestLineId;
 		this.createdBy = createdBy;
+		this.replyDeadline = replyDeadline;
 	}
 
 }

@@ -447,10 +447,9 @@ class QuoteComparisonTests {
 	void multiVendorLinkedRepliesHoldByEachVendorDeadlineAndResolveOwnQuote() throws Exception {
 		OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
 		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, now.plusDays(3));
-		// v14는 기한 안, v16은 기한 지남, v01은 기한 없음
+		// v14는 기한 안, v16은 기한 지남, v01은 기한 안
 		jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = ? WHERE rfq_vendor_id = ?").params(now.plusHours(5), setup.v14()).update();
 		jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = ? WHERE rfq_vendor_id = ?").params(now.minusHours(1), setup.v16()).update();
-		jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = NULL WHERE rfq_vendor_id = ?").param(setup.v01()).update();
 
 		extractFromResource(setup.v14(), "reply_V14.json", now.minusHours(3), false);
 		extractFromResource(setup.v16(), "reply_V16.json", now.minusHours(3), false);
@@ -468,7 +467,7 @@ class QuoteComparisonTests {
 			.params(QuoteFixtures.TENANT, noQuote, setup.v01()).update();
 
 		var rows = comparisons.compareForBuyer(QuoteFixtures.LINE, new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null)).rows();
-		// v14는 기한 안 미분류 회신 때문에 HOLD, v16은 기한 후 회신이라 영향 없이 INCLUDED, v01은 기한 없음(NULL)+OTHER 회신이라 HOLD(견적 없는 회신)
+		// v14는 기한 안 미분류 회신 때문에 HOLD, v16은 기한 후 회신이라 영향 없이 INCLUDED, v01은 기한 안 OTHER 회신이라 HOLD(견적 없는 회신)
 		assertThat(rows).extracting(r -> r.rfqVendorId(), r -> r.inclusion(), r -> r.inclusionReason()).contains(
 				org.assertj.core.groups.Tuple.tuple(setup.v14(), "HOLD", "새 회신 확인 대기"),
 				org.assertj.core.groups.Tuple.tuple(setup.v16(), "INCLUDED", null),

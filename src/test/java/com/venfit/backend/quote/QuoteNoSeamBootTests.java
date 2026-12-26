@@ -30,12 +30,12 @@ class QuoteNoSeamBootTests {
 	@Test
 	void missingExtractorKeepsReviewingAndReturns503() throws Exception {
 		UUID rfqId = jdbc.sql("""
-				INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, created_by, status)
-				VALUES (?, ?, 'STANDARD', '{}'::jsonb, 'P20101', 'OPEN') RETURNING rfq_id""")
+				INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, created_by, status)
+				VALUES (?, ?, 'STANDARD', '{}'::jsonb, now() + interval '7 days', 'P20101', 'OPEN') RETURNING rfq_id""")
 			.params(TENANT, LINE).query(UUID.class).single();
 		UUID rvId = jdbc.sql("""
-				INSERT INTO venfit.rfq_vendor (tenant_id, rfq_id, vendor_id, selected_by, selected_at, status)
-				VALUES (?, ?, 1014, 'P20101', now(), 'REPLY_WAIT') RETURNING rfq_vendor_id""")
+				INSERT INTO venfit.rfq_vendor (tenant_id, rfq_id, vendor_id, selected_by, selected_at, reply_deadline, status)
+				VALUES (?, ?, 1014, 'P20101', now(), now() + interval '7 days', 'REPLY_WAIT') RETURNING rfq_vendor_id""")
 			.params(TENANT, rfqId).query(UUID.class).single();
 		UUID mailId = jdbc.sql("""
 				INSERT INTO venfit.mail_message (tenant_id, direction, mailbox_id, message_id, rfq_vendor_id,

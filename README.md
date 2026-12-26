@@ -68,3 +68,18 @@
 ## DB 스키마
 
 스키마는 Flyway만 바꾼다. `src/main/resources/db/migration/`에 `V2__내용.sql`처럼 번호를 이어 새 파일을 더하면 앱이 뜰 때 한 번 적용된다. 이미 병합된 파일은 고치지 않는다(내용이 달라지면 앱이 뜨지 않는다). Hibernate는 엔티티와 테이블이 맞는지 확인만 한다(`ddl-auto=validate`).
+
+## 이미지
+
+노트북에서도 Docker만 있으면 만들 수 있다. 시험은 이 안에서 돌지 않는다.
+
+공통 코드와 업무 표가 `src/main`에 들어오기 전에는 이미지는 만들어져도 앱이 뜨지 않고 바로 꺼진다. 그 전에는 배포하지 않는다.
+
+```sh
+docker build -t venfit-backend .
+```
+
+- 실행 이미지에는 셸이 없고 사용자 10001로 돈다. DB 접속 정보는 위 "배포" 줄의 환경 변수로 준다.
+- 클러스터에 올리는 이미지는 Jenkins만 만든다(`Jenkinsfile`). Jenkins 전역 환경 변수 `ECR_REGISTRY`, `SBOM_BUCKET`이 있어야 하고, `main`에서만 ECR에 올린다. 작업을 만든 뒤와 전역 환경 변수를 고친 뒤에는 **Build Now**를 한 번 눌러야 그다음부터 새 커밋을 스스로 찾는다.
+- Jenkins 작업은 브랜치를 `*/main` 하나로 두고, 멀티브랜치로 만들지 않는다. ECR 푸시를 막는 조건이 각 브랜치의 `Jenkinsfile`에 있어, 다른 브랜치도 빌드하면 리뷰받지 않은 코드가 푸시 권한을 쓸 수 있다.
+- 배포할 이미지는 빌드 결과의 `digest.txt` 값으로 정한다. 처음 배포할 때 더 필요한 것은 `venfit-deploy`의 `apps/backend/README.md`에 있다.

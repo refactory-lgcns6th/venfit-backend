@@ -187,6 +187,38 @@ class MirrorSyncTests {
 		assertThat(jdbc.queryForObject("SELECT result ->> 'error' FROM venfit.task_run WHERE event_id = 'mirror-2'", String.class)).contains("먼저 반영해");
 	}
 
+	@Test
+	void keepsTheRecordOfARetryThatFinishedFirst() throws Exception {
+		publish(1, Map.of(), null);
+		assertThat(run("mirror-1")).isTrue();
+		publish(2, Map.of("vendor", VendorTablesTests.ROWS + " UNION ALL SELECT 201, 'old', 1"), null);
+		// 앞 실행의 잠금 연결이 끊긴 사이 같은 Job의 재시도가 버전 3을 반영한다
+		whenDownloading = () -> {
+			jdbc.execute("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory'");
+			publish(3, Map.of("vendor", VendorTablesTests.ROWS + " UNION ALL SELECT i, 'new' || i, 1 FROM range(201, 203) t(i)"), null);
+			assertThat(run("mirror-2")).isTrue();
+			return null;
+		};
+		assertThat(run("mirror-2")).isFalse();
+		assertThat(applied()).isEqualTo("3 202");
+		assertThat(last("event_id || ' ' || status || ' ' || attempt_count || ' ' || (result ->> 'status')")).isEqualTo("mirror-2 DONE 2 DONE");
+	}
+
+	@Test
+	void stopsWhenARetryHasTakenOverTheRecord() throws Exception {
+		publish(1, Map.of(), null);
+		assertThat(run("mirror-1")).isTrue();
+		publish(2, Map.of("vendor", VendorTablesTests.ROWS + " UNION ALL SELECT 201, 'new', 1"), null);
+		// 재시도가 같은 행을 이어받아 아직 돌고 있다
+		whenDownloading = () -> {
+			jdbc.update("UPDATE venfit.task_run SET trace_id = 'retry', attempt_count = 2 WHERE event_id = 'mirror-2'");
+			return null;
+		};
+		assertThat(run("mirror-2")).isFalse();
+		assertThat(applied()).isEqualTo("1 200");
+		assertThat(last("status || ' ' || trace_id")).isEqualTo("RUNNING retry");
+	}
+
 	private void assertFailed(String job, String error) {
 		assertThat(run(job)).isFalse();
 		assertThat(last("status")).isEqualTo("FAILED");

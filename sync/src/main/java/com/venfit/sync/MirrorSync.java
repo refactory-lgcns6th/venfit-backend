@@ -123,7 +123,7 @@ class MirrorSync {
 		Path directory = null;
 		try {
 			directory = Files.createTempDirectory("venfit-sync");
-			sync(tenantId, taskRunId, directory, result);
+			sync(tenantId, taskRunId, traceId, directory, result);
 			log.info("동기화 완료: {}", JSON.writeValueAsString(result));
 			return true;
 		}
@@ -134,7 +134,7 @@ class MirrorSync {
 			result.put("stages", List.of(stage("FAILED", applied().bundleVersion(), reason(e))));
 			result.put("failedSide", side(e));
 			result.put("error", reason(e));
-			finish(taskRunId, "FAILED", result);
+			finish(taskRunId, traceId, "FAILED", result);
 			log.error("동기화 실패. 이전 데이터를 그대로 둔다: {}", JSON.writeValueAsString(result));
 			return false;
 		}
@@ -148,7 +148,7 @@ class MirrorSync {
 		}
 	}
 
-	private void sync(UUID tenantId, UUID taskRunId, Path directory, Map<String, Object> result) throws IOException {
+	private void sync(UUID tenantId, UUID taskRunId, String traceId, Path directory, Map<String, Object> result) throws IOException {
 		PublicKey key = Manifest.publicKey(Files.readString(properties.publicKeyFile()));
 		byte[] payload = Manifest.verify(central.manifest(), properties.manifestAlg(), properties.manifestKeyId(), key);
 		result.put("signatureValid", true);
@@ -197,7 +197,9 @@ class MirrorSync {
 			result.put("stages", List.of(stage("DONE", manifest.bundleVersion(), null)));
 			result.put("applied", tables.values().stream().reduce(new Counts(0, 0, 0), Counts::plus));
 			result.put("tables", tables);
-			finish(taskRunId, "DONE", result);
+			if (!finish(taskRunId, traceId, "DONE", result)) {
+				throw new SyncException(SyncException.Side.LOCAL, "같은 Job의 재시도가 이 실행을 이어받아 그만둔다");
+			}
 		});
 	}
 
@@ -220,11 +222,13 @@ class MirrorSync {
 				""", APPLIED_KEY, tenantId, value);
 	}
 
-	private void finish(UUID taskRunId, String status, Map<String, Object> result) {
+	/** 같은 Job의 재시도는 같은 행을 이어받으며 trace_id를 바꾼다. 이어받은 뒤에는 앞 실행이 기록을 덮지 않고 false를 돌려준다. */
+	private boolean finish(UUID taskRunId, String traceId, String status, Map<String, Object> result) {
 		// now()는 트랜잭션을 시작한 시각이라 표를 바꾸는 데 걸린 시간이 빠진다
-		jdbc.update("""
-				UPDATE venfit.task_run SET status = ?, result = ?::jsonb, ended_at = clock_timestamp(), updated_at = clock_timestamp() WHERE task_run_id = ?
-				""", status, JSON.writeValueAsString(result), taskRunId);
+		return jdbc.update("""
+				UPDATE venfit.task_run SET status = ?, result = ?::jsonb, ended_at = clock_timestamp(), updated_at = clock_timestamp()
+				WHERE task_run_id = ? AND trace_id = ?
+				""", status, JSON.writeValueAsString(result), taskRunId, traceId) == 1;
 	}
 
 	/** appliedVersion은 실제로 반영을 마친 마지막 묶음이다. 한 번도 성공하지 못했으면 뺀다(E-12). */

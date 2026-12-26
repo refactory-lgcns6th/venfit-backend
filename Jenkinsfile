@@ -77,7 +77,7 @@ pipeline {
         beforeAgent true
         expression { env.BRANCH in ['main', 'origin/main'] }
       }
-      agent any // AWS 권한 없음
+      agent { label '!venfit-push' } // AWS 권한 없음. any로 두면 비어 있는 푸시 파드가 이 단계를 가져갈 수 있다
       steps {
         unstash 'digest'
         // 이미지는 이미 ECR에 있다. 여기서 실패하면 '불안정'으로만 남기고 사람이 digest.txt로 PR을 연다

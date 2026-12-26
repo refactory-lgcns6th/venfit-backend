@@ -54,9 +54,12 @@ class DodamLiveTests {
 
 	@DynamicPropertySource
 	static void target(DynamicPropertyRegistry registry) {
-		registry.add("venfit.erp.type", () -> "DODAM");
+		registry.add("venfit.erp.connector", () -> "DODAM");
 		registry.add("venfit.erp.site-code", () -> SITE);
 		registry.add("venfit.mail.address", () -> OUR_MAIL);
+		registry.add("venfit.auth.issuer", () -> HELPER);
+		registry.add("venfit.auth.jwks-uri", () -> HELPER + "/certs");
+		registry.add("venfit.auth.expected-audience", () -> "erp-dodam");
 		registry.add("spring.http.serviceclient.dodam.base-url", () -> DODAM);
 		registry.add("spring.http.serviceclient.dodam-quote.base-url", () -> DODAM);
 		registry.add("spring.http.serviceclient.mailpit.base-url", () -> MAILPIT);
@@ -82,6 +85,7 @@ class DodamLiveTests {
 		JsonNode v100 = get("/erp/v1/suppliers/0000000001", reader);
 		assertEquals("V100", v100.path("supplierCode").stringValue());
 		assertTrue(v100.path("registered").booleanValue() && v100.path("tradable").booleanValue());
+		assertFalse(v100.path("contactDirectorySupported").booleanValue());
 		assertEquals(0, v100.path("contacts").size());
 		assertEquals(v100, get("/erp/v1/suppliers?supplierCode=V100", reader));
 		JsonNode blocked = get("/erp/v1/suppliers/0000000318", reader);
@@ -242,7 +246,22 @@ class DodamLiveTests {
 			null, null, null), 200, "Mailpit 발송 메일 검색").path("messages").path(0).path("ID").stringValue();
 		assertEquals(404, send("GET", base() + "/mail/v1/messages/" + outboundMpId + "/raw", reader, null, null).statusCode());
 
-		System.out.printf("도담 실연동 검증 완료: PR=%s, 견적 rev2, 메일=%s, 회신=%s%n", prNo, mailKey, replyId);
+		// JWKS erp.write 검증: 쓰기 스코프 없는 토큰은 A-10 403 ERP_FORBIDDEN
+		assertEquals("ERP_FORBIDDEN", body(post("/mail/v1/messages", reader, key(), mailReq), 403, "A-10 erp.write 없음")
+			.path("error").path("code").stringValue());
+
+		// preflight 배치 검증
+		JsonNode preflight = body(post("/erp/v1/quotations/preflight", reader, null,
+			Map.of("prNo", prNo, "quotes", List.of(Map.of("supplierCode", "V100", "lineNo", "1")))), 200, "도담 preflight")
+			.path("data").path("results");
+		assertTrue(preflight.path(0).path("eligible").booleanValue());
+
+		// A-14 완료 입고 조회
+		JsonNode completed = get("/erp/v1/completed-receipts", reader).path("receipts");
+		assertTrue(completed.isArray() && completed.size() > 0, "A-14 도담 완료 입고 1건 이상");
+		assertTrue(completed.path(0).path("completedOn").stringValue("").matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"));
+
+		System.out.printf("도담 실연동 검증 완료: PR=%s, 견적 rev2, 메일=%s, 회신=%s, A-14=%d건%n", prNo, mailKey, replyId, completed.size());
 	}
 
 	private JsonNode waitForReply(String reader, String cursor, String mailKey) throws Exception {

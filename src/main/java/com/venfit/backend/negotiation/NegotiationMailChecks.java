@@ -6,6 +6,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
@@ -16,7 +18,10 @@ import org.springframework.stereotype.Component;
 
 /** 협상 메일의 내용과 발송 조건. 업체에 다른 업체의 이름이나 금액을 알리지 않는다. */
 @Component
-class NegotiationMailChecks implements NegotiationMailRules {
+public class NegotiationMailChecks implements NegotiationMailRules {
+
+	/** 업체 VAT와 헷갈리는 세금 표현. 글은 {@link #normal}을 거친 것이다. */
+	private static final Pattern TAX = Pattern.compile("부가세\\s*\\(\\s*vat\\s*\\)|(?<![a-z0-9])vat\\s*(?:[은는]\\s*)?(?:별도|포함|미포함|불포함|제외|10\\s*%)");
 
 	private final NegotiationSupport support;
 	private final JdbcClient jdbc;
@@ -68,10 +73,18 @@ class NegotiationMailChecks implements NegotiationMailRules {
 				FROM venfit.rfq_vendor me JOIN venfit.rfq_vendor v ON v.rfq_id = me.rfq_id JOIN common_mirror.vendor c ON c.vendor_id = v.vendor_id
 				WHERE me.rfq_vendor_id = ?""").param(rfqVendorId).query(Party.class).list();
 		String mine = parties.stream().filter(Party::mine).map(p -> company(p.name())).findFirst().orElse("");
-		String compact = text.replaceAll("\\s", "");
-		return parties.stream().filter(p -> !p.mine()).map(p -> company(p.name())).filter(n -> !n.isEmpty())
+		// 숫자뿐인 이름은 수량·금액과 가릴 수 없어 뺀다. 금액은 quotesOther가 본다.
+		return parties.stream().filter(p -> !p.mine()).map(p -> company(p.name())).filter(n -> !n.matches("\\d*")).anyMatch(n -> {
 			// 이 업체의 이름 안에 다른 업체의 이름이 들어 있을 수 있다.
-			.anyMatch(n -> (mine.contains(n) ? compact.replace(mine, " ") : compact).contains(n));
+			String rest = mine.contains(n) ? written(mine).matcher(text).replaceAll(" | ") : text;
+			return written(n).matcher(TAX.matcher(rest).replaceAll(" | ")).find();
+		});
+	}
+
+	/** 글자 사이를 띄어 쓴 이름도 찾는다. 영문·숫자로 시작하거나 끝나면 다른 낱말의 일부는 뺀다. */
+	private static Pattern written(String name) {
+		String letters = name.codePoints().mapToObj(c -> Pattern.quote(Character.toString(c))).collect(Collectors.joining("\\s*"));
+		return Pattern.compile((name.matches("[a-z0-9].*") ? "(?<![a-z0-9])" : "") + letters + (name.matches(".*[a-z0-9]") ? "(?![a-z0-9])" : ""));
 	}
 
 	private boolean quotesOther(UUID rfqVendorId, BigDecimal target, String text) {
@@ -97,7 +110,8 @@ class NegotiationMailChecks implements NegotiationMailRules {
 		return Normalizer.normalize(text, Normalizer.Form.NFKC).replaceAll("\\p{Cf}", "").toLowerCase(Locale.ROOT);
 	}
 
-	private static String company(String name) {
+	/** 띄어쓰기, 대소문자, 전각, 회사 종류 표기를 뺀 업체 이름. */
+	public static String company(String name) {
 		return normal(name).replaceAll("\\s|\\(주\\)|주식회사|\\(유\\)|유한회사", "");
 	}
 

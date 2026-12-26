@@ -92,6 +92,21 @@ class NegotiationMailTests extends NegotiationApiTest {
 		assertThat(edit(mail, body).code()).isEqualTo("VALIDATION_FAILED");
 	}
 
+	/** 업체 이름이 세금 표현이나 흔한 영문·숫자와 같을 수 있다. */
+	@ParameterizedTest
+	@CsvSource({ "유니진공, VAT, VAT 별도입니다., true", "유니진공, VAT, VAT포함, true", "유니진공, VAT, vat 별도, true", "유니진공, VAT, vat 는 별도입니다., true",
+			"유니진공, VAT, VAT 미포함, true", "유니진공, VAT, VAT 불포함, true", "유니진공, VAT, VAT 제외, true", "유니진공, VAT, VAT 10%, true",
+			"유니진공, VAT, 부가세(VAT), true", "유니진공, VAT, ＶＡＴ 별도, true", "유니진공, VAT, VAT사 견적보다, false", "유니진공, VAT, VAT 별도이며 VAT 견적보다, false",
+			"유니진공, LS, TOOLS 납기, true", "유니진공, LS, LS 견적, false", "유니진공, LS, L S 견적, false", "유니진공, LS, LS VAT 별도, false", "유니진공, LS, LS는 빠릅니다., false",
+			"유니진공, 100, 수량 100개, true", "유니진공, A.B(C, AXB(C 규격, true", "유니진공, A.B(C, A.B (C 견적, false",
+			"(주)유니 LS, LS, 유 니LS 담당자님께, true", "(주)유니 LS, LS, 유니LS 담당자님께 LS 견적, false" })
+	void vendorNamesAreToldApartFromOrdinaryWords(String mine, String other, String body, boolean allowed) {
+		jdbc.sql("UPDATE common_mirror.vendor SET vendor_name = CASE vendor_id WHEN 1014 THEN ? ELSE ? END WHERE vendor_id IN (1014, 1001)").params(mine, other).update();
+		var written = writeMail(target(196000), body);
+		assertThat(written.status()).isEqualTo(allowed ? 200 : 422);
+		assertThat(written.code()).isEqualTo(allowed ? "" : "VALIDATION_FAILED");
+	}
+
 	@ParameterizedTest
 	@CsvSource({ "196000, 납기를 7일로 맞춰 주세요., false", "196000, 단가 인하를 부탁드립니다., true", "196000, 견적 금액을 조금 낮춰 주세요., true", "190000, 납기를 7일로 맞춰 주세요., true",
 			"196000, '견적 금액을 180,000원으로 맞춰 주세요.', true", "196000, '180,000원에 가능할까요?', true", "196000, 180000으로 부탁드립니다., true", "196000, 18만원에 부탁드립니다., true",

@@ -122,8 +122,42 @@ class ReplyLinkTests extends RfqApiTest {
 		assertThat(count("quote")).isEqualTo(1);
 	}
 
+	/** 유니진공에게 보낸 메일의 회신인데 다른 업체의 주소에서 왔다. */
+	@Test
+	void aReplyFromAnotherVendorsAddressWaitsForTheBuyer() {
+		approve(draft(vendors.get(1), "견적 요청"), key());
+		jdbc.sql("UPDATE venfit.rfq_vendor SET sent_at = '2026-12-26T02:00:00Z'").update();
+		String mail = receive("sales@hangyeol.example", "1");
+		assertThat(count("mail_message WHERE process_status = 'LINK_WAIT' AND direction = 'IN'")).isEqualTo(1);
+		assertThat(count("mail_message_link") + count("quote") + count("rfq_vendor WHERE last_reply_at IS NOT NULL")).isZero();
+		assertThat(count("work_record WHERE kind = 'REPLY_RECEIVED'")).isZero();
+		var candidates = read("/api/v1/received-messages/" + mail).data().path("candidateBindings");
+		assertThat(candidates.valueStream().map(c -> c.path("rfqVendorId").asString() + c.path("conflict").asString("")).toList())
+			.containsExactlyInAnyOrder(vendors.get(0) + "발신자가 다른 업체", vendors.get(1));
+		assertThat(link(mail, "QUOTE", vendors.get(1)).status()).isEqualTo(200);
+		assertThat(count("rfq_vendor WHERE last_reply_at IS NOT NULL AND rfq_vendor_id = '" + vendors.get(1) + "'")).isEqualTo(1);
+	}
+
+	@Test
+	void anUnknownAddressDoesNotBlockTheReferencedReply() {
+		receive("new-contact@v14.example", "1");
+		assertThat(count("mail_message WHERE process_status = 'LINKED' AND direction = 'IN' AND rfq_vendor_id = '" + vendors.get(0) + "'")).isEqualTo(1);
+	}
+
+	/** 두 업체가 같은 주소를 쓰면 보낸 메일의 회신이라는 단서와 충돌하지 않는다. */
+	@Test
+	void anAddressSharedByBothVendorsIsNotAConflict() {
+		jdbc.sql("UPDATE venfit.rfq_vendor SET recipient = 'sales@v14.example'").update();
+		receive("sales@v14.example", "1");
+		assertThat(count("mail_message WHERE process_status = 'LINKED' AND direction = 'IN' AND rfq_vendor_id = '" + vendors.get(0) + "'")).isEqualTo(1);
+	}
+
 	private String receive(String from) {
-		ADAPTER.inbox.add(new Mail("7", from, null, "Subject: RE\n\n견적".getBytes(StandardCharsets.UTF_8)));
+		return receive(from, null);
+	}
+
+	private String receive(String from, String inReplyTo) {
+		ADAPTER.inbox.add(new Mail("7", from, inReplyTo, "Subject: RE\n\n견적".getBytes(StandardCharsets.UTF_8)));
 		collector.collect();
 		return value("SELECT mail_message_id FROM venfit.mail_message WHERE direction = 'IN'");
 	}

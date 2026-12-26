@@ -165,7 +165,10 @@ class NoticeTests extends RfqApiTest {
 		assertThat(approve(draft, key()).data().path("status").asString()).isEqualTo("FAILED");
 		assertThat(value("SELECT status FROM venfit.draft WHERE kind = 'NOTICE_MAIL'")).isEqualTo("APPROVAL_WAIT");
 		assertThat(vendor()).isEqualTo(before);
-		ADAPTER.send = "LOST";
+		ADAPTER.send = "QUEUED";
+		ADAPTER.result = "QUEUED";
+		// 통지는 삭제된 품목행에도 보낸다.
+		ADAPTER.pr = "DELETED";
 		String execution = approve(draft, key()).data().path("executionId").asString();
 		ADAPTER.send = "SENT";
 		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");

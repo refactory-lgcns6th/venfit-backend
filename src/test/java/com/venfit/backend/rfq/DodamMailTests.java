@@ -57,14 +57,28 @@ class DodamMailTests extends RfqApiTest {
 	}
 
 	@Test
-	void lostResponseIsRecoveredWithTheSameKey() {
+	void lostResponseIsFoundByTheRequestKeyWithoutSendingAgain() {
 		Draft draft = addressed();
 		ADAPTER.send = "DROP";
 		var lost = approve(draft, key()).data();
 		assertThat(lost.path("status").asString()).isEqualTo("UNKNOWN");
 		ADAPTER.send = "SENT";
 		assertThat(reconcile(lost.path("executionId").asString()).data().path("status").asString()).isEqualTo("SUCCEEDED");
+		assertThat(ADAPTER.sends()).hasSize(1);
 		assertThat(ADAPTER.sent).hasSize(1);
+		assertThat(count("work_record WHERE kind = 'MAIL_SENT'")).isEqualTo(1);
+	}
+
+	@Test
+	void aMailThatIsNotFoundStaysUnknownAndIsNotSent() {
+		Draft draft = addressed();
+		ADAPTER.send = "LOST";
+		var lost = approve(draft, key()).data();
+		ADAPTER.send = "SENT";
+		assertThat(reconcile(lost.path("executionId").asString()).data().path("status").asString()).isEqualTo("UNKNOWN");
+		assertThat(reconcile(lost.path("executionId").asString()).data().path("status").asString()).isEqualTo("UNKNOWN");
+		assertThat(ADAPTER.sends()).hasSize(1);
+		assertThat(ADAPTER.sent).isEmpty();
 	}
 
 	@Test

@@ -34,6 +34,13 @@ class ReplyCollector {
 	static final String UNLINKED = " " + """
 			EXISTS (SELECT 1 FROM venfit.mail_message u WHERE u.tenant_id = v.tenant_id AND u.direction = 'IN' AND u.process_status = 'LINK_WAIT'
 			        AND u.candidate_bindings @> jsonb_build_array(jsonb_build_object('rfqVendorId', v.rfq_vendor_id)))""" + " ";
+	/** 보낸 사람 주소가 업체 v의 지금 주소이거나 메일을 보낸 적이 있는 주소인지 보는 SQL 조건. */
+	private static final String FROM_VENDOR = " " + """
+			(lower(v.recipient) = lower(:sender) OR EXISTS (
+			        SELECT 1 FROM venfit.execution e JOIN venfit.draft_version n ON n.draft_version_id = e.target_id JOIN venfit.draft d ON d.draft_id = n.draft_id
+			        CROSS JOIN LATERAL jsonb_array_elements_text(n.content -> 'to') a(address)
+			        WHERE e.action = 'MAIL_SEND' AND e.status IN ('STARTED', 'UNKNOWN', 'SUCCEEDED') AND d.rfq_vendor_id = v.rfq_vendor_id
+			          AND lower(a.address) = lower(:sender)))""" + " ";
 
 	private final RfqLines lines;
 	private final AttachmentStore files;
@@ -263,7 +270,7 @@ class ReplyCollector {
 			.forEach(this::link);
 	}
 
-	/** 우리가 보낸 메일의 회신일 때만 연결한다. 보낸 사람 주소는 후보를 찾는 데만 쓴다. */
+	/** 우리가 보낸 메일의 회신일 때만 연결한다. 보낸 사람이 다른 업체의 주소면 담당자가 확인할 때까지 둔다. */
 	private void link(Waiting mail) {
 		Sent sent = mail.inReplyTo() == null ? null : jdbc.sql("""
 				SELECT v.rfq_vendor_id, v.vendor_id, r.purchase_request_line_id
@@ -274,10 +281,24 @@ class ReplyCollector {
 			.optional()
 			.orElse(null);
 		if (sent == null || lines.lock(sent.purchaseRequestLineId()).closed() || !lines.rfqOpen(sent.rfqVendorId())) {
-			candidates(mail, sent == null ? null : sent.rfqVendorId());
+			candidates(mail, sent == null ? null : sent.rfqVendorId(), "종료된 견적요청");
+			return;
+		}
+		if (fromAnotherVendor(mail, sent.vendorId())) {
+			candidates(mail, sent.rfqVendorId(), "발신자가 다른 업체");
 			return;
 		}
 		link(mail.mailMessageId(), List.of(sent), SYSTEM);
+	}
+
+	/** 다른 업체에만 쓴 주소인지. 처음 보는 주소는 같은 업체의 다른 담당자일 수 있어 false다. */
+	private boolean fromAnotherVendor(Waiting mail, long vendorId) {
+		return jdbc.sql("SELECT COALESCE(bool_and(v.vendor_id <> :vendor), false) FROM venfit.rfq_vendor v WHERE v.tenant_id = :tenant AND" + FROM_VENDOR)
+			.param("vendor", vendorId)
+			.param("tenant", access.tenantId())
+			.param("sender", address(mail.sender()))
+			.query(Boolean.class)
+			.single();
 	}
 
 	/** 연결을 저장하고 업체를 회신 도착으로 바꾼다. 업체가 여럿이면 메일의 rfq_vendor_id는 비우고 mail_message_link로만 남긴다. 부른 쪽이 메일함과 품목행을 잠그고 끝난 견적요청이 아닌지 확인한다. */
@@ -314,27 +335,25 @@ class ReplyCollector {
 				WHERE rfq_vendor_id = ? AND kind = 'REMINDER_MAIL' AND status IN ('WRITING', 'APPROVAL_WAIT')""").param(rfqVendorId).update();
 	}
 
-	/** 지금 주소뿐 아니라 메일을 보낸 적이 있는 주소도 본다. 보내기 전에 온 메일은 후보가 아니다. 5분은 메일 서버와의 시계 차이다. */
-	private void candidates(Waiting mail, UUID closedRfqVendorId) {
-		jdbc.sql("""
+	/** referenced는 회신이 가리키지만 자동으로 연결하지 않은 업체이고 conflict는 그 이유다. 보내기 전에 온 메일은 후보가 아니다. 5분은 메일 서버와의 시계 차이다. */
+	private void candidates(Waiting mail, UUID referenced, String conflict) {
+		jdbc.sql(("""
 				UPDATE venfit.mail_message SET updated_at = now(), candidate_bindings = (
 				    SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('rfqId', r.rfq_id, 'rfqVendorId', v.rfq_vendor_id, 'vendorName', c.vendor_name,
 				           'purchaseRequestLineId', r.purchase_request_line_id,
-				           'clue', CASE WHEN v.rfq_vendor_id = :closed THEN '보낸 메일의 회신' ELSE '보낸 사람 주소가 같음' END,
-				           'conflict', CASE WHEN v.rfq_vendor_id = :closed THEN '종료된 견적요청' END))), '[]')
+				           'clue', CASE WHEN v.rfq_vendor_id = :referenced THEN '보낸 메일의 회신' ELSE '보낸 사람 주소가 같음' END,
+				           'conflict', CASE WHEN v.rfq_vendor_id = :referenced THEN :conflict END))), '[]')
 				    FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
 				    JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = r.purchase_request_line_id
 				    JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
 				    LEFT JOIN common_mirror.vendor c ON c.vendor_id = v.vendor_id
-				    WHERE v.tenant_id = :tenant AND (v.rfq_vendor_id = :closed OR ((lower(v.recipient) = lower(:sender) OR EXISTS (
-				              SELECT 1 FROM venfit.execution e JOIN venfit.draft_version n ON n.draft_version_id = e.target_id JOIN venfit.draft d ON d.draft_id = n.draft_id
-				              CROSS JOIN LATERAL jsonb_array_elements_text(n.content -> 'to') a(address)
-				              WHERE e.action = 'MAIL_SEND' AND e.status IN ('STARTED', 'UNKNOWN', 'SUCCEEDED') AND d.rfq_vendor_id = v.rfq_vendor_id
-				                AND lower(a.address) = lower(:sender))) AND r.status = 'OPEN' AND l.closed_at IS NULL AND p.deleted_at IS NULL
+				    WHERE v.tenant_id = :tenant AND (v.rfq_vendor_id = :referenced OR (""" + FROM_VENDOR + """
+				          AND r.status = 'OPEN' AND l.closed_at IS NULL AND p.deleted_at IS NULL
 				          AND COALESCE(v.sent_at, CASE WHEN v.status = 'SEND_RESULT_WAIT' THEN v.updated_at END)
 				              <= mail_message.received_at + interval '5 minutes')))
-				WHERE mail_message_id = :id""".replace(":closed", "CAST(:closed AS uuid)"))
-			.param("closed", closedRfqVendorId)
+				WHERE mail_message_id = :id""").replace(":referenced", "CAST(:referenced AS uuid)").replace(":conflict", "CAST(:conflict AS text)"))
+			.param("referenced", referenced)
+			.param("conflict", conflict)
 			.param("tenant", access.tenantId())
 			.param("sender", address(mail.sender()))
 			.param("id", mail.mailMessageId())

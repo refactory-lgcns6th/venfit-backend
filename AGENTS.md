@@ -20,6 +20,7 @@
 7. 리뷰 코멘트마다 작성자가 고쳐서 push하고, 어떻게 해결했는지(고치지 않으면 그 이유) 답글을 단 뒤 Resolve conversation을 누름. 답글 없이 닫지 않음.
 8. 코멘트가 모두 resolve되고 승인 1명을 받으면 작성자가 최신 `main`을 반영하고, 마지막 커밋의 검사 통과를 확인한 뒤 머지함.
 9. 커밋·PR·댓글에 `Co-Authored-By`, `Generated with` 같은 자동 서명을 넣지 않음.
+10. 이슈·PR·커밋·댓글의 문장은 명사형(~함, ~음, 명사)으로 끝냄. 결론부터 적고 한 문장에 한 가지만 담음. 코드로 보이는 내용이나 배경을 길게 풀어 쓰지 않음.
 
 작업이 아래 때가 되면 사용자가 따로 말하지 않아도 해당 스킬 파일을 읽고 그대로 따름. 스킬 기능이 없는 에이전트도 파일을 직접 열어 읽음.
 
@@ -29,7 +30,7 @@
 | draft PR의 CI가 통과했을 때, Ready for review로 바꾸기 전(5~6번) | `.agents/skills/venfit-self-review/SKILL.md` |
 | 리뷰 코멘트가 달렸을 때, 머지하기 전(7~8번) | `.agents/skills/venfit-resolve-review/SKILL.md` |
 
-PR 형식은 `pr-rules`, 셀프 리뷰 기록은 `self-review` 검사가 확인하며, 통과하지 않으면 머지되지 않음. `self-review`는 Ready for review인 PR만 보고, 기록한 커밋 뒤에 기준 브랜치만 합친 경우는 통과시킴.
+PR과 연결된 이슈의 형식은 `pr-rules`, 셀프 리뷰 기록은 `self-review` 검사가 확인하며, 통과하지 않으면 머지되지 않음. 말투와 길이는 `pr-rules`가 경고만 표시함. `self-review`는 Ready for review인 PR만 보고, 기록한 커밋 뒤에 기준 브랜치만 합친 경우는 통과시킴.
 
 ## 작업 범위
 

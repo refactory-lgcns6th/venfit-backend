@@ -257,6 +257,11 @@ class DodamMailTests {
 				return;
 			}
 			String query = ex.getRequestURI().getRawQuery();
+			// Mailpit은 저장소를 못 읽으면 단건 조회에도 404를 준다.
+			if (path.startsWith("/api/v1/message/") && headersStatus == 404) {
+				reply(ex, 404, "application/json", "{}".getBytes(StandardCharsets.UTF_8));
+				return;
+			}
 			if (path.endsWith("/headers") && (headersStatus != 200 || !"{}".equals(headersBody))) {
 				reply(ex, headersStatus, "application/json", headersBody.getBytes(StandardCharsets.UTF_8));
 				return;

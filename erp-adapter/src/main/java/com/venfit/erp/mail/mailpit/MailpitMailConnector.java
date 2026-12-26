@@ -260,25 +260,17 @@ class MailpitMailConnector implements MailConnector {
 		return newestFirst.reversed();
 	}
 
-	/** 그사이 지워진 메일만 null이다. 404여도 단건 조회가 살아 있으면 일시 오류로 본다(OPS-02). */
+	/** 그사이 지워진 메일만 null이다. Mailpit은 저장소를 못 읽을 때도 404를 주므로 목록에서도 없어졌는지 본다. 나머지 실패는 멈춰야 커서가 회신을 건너뛰지 않는다(OPS-02). */
 	private JsonNode readHeadersOrNull(String id) {
 		JsonNode headers;
 		try {
 			headers = mailpit.headers(id);
 		}
 		catch (HttpClientErrorException.NotFound e) {
-			try {
-				if (mailpit.message(id) != null) {
-					throw unavailable();
-				}
-				return null;
-			}
-			catch (HttpClientErrorException.NotFound deleted) {
-				return null;
-			}
-			catch (RestClientException checkFailed) {
+			if (readAllOldestFirst().stream().anyMatch(row -> id.equals(row.path("ID").stringValue("")))) {
 				throw unavailable();
 			}
+			return null;
 		}
 		catch (RestClientException e) {
 			throw unavailable();

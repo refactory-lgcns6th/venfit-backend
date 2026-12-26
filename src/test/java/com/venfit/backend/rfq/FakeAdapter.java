@@ -53,7 +53,6 @@ public class FakeAdapter {
 	volatile String pr;
 	volatile String failRaw;
 	volatile boolean inboxDown;
-	volatile String completedReceiptsJson;
 	volatile String submissionsJson;
 	/** 다른 사업장의 메일이라 ERP가 보여 주지 않는 것. "사번/메일 번호" */
 	final Set<String> hidden = ConcurrentHashMap.newKeySet();
@@ -100,7 +99,6 @@ public class FakeAdapter {
 		pr = "APPROVED";
 		failRaw = null;
 		inboxDown = false;
-		completedReceiptsJson = "{\"receipts\":[],\"nextCursor\":null}";
 		submissionsJson = "{\"results\":[]}";
 		hidden.clear();
 		duringRaw = null;
@@ -142,9 +140,6 @@ public class FakeAdapter {
 		}
 		else if (path.equals("/erp/v1/submissions")) {
 			data(ex, submissionsJson);
-		}
-		else if (path.equals("/erp/v1/completed-receipts")) {
-			data(ex, completedReceiptsJson);
 		}
 		else if (path.startsWith("/erp/v1/purchase-requests/")) {
 			if (duringPr != null) {

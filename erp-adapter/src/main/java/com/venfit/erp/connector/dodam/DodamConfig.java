@@ -11,6 +11,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.util.Assert;
 import org.springframework.web.service.registry.ImportHttpServices;
+import tools.jackson.databind.ObjectMapper;
 
 @Configuration
 @ConditionalOnProperty(name = "venfit.erp.connector", havingValue = "DODAM")
@@ -44,8 +45,8 @@ class DodamConfig {
 	@Bean
 	@ConditionalOnExpression("'${venfit.auth.issuer:}'.isBlank() && '${venfit.auth.jwks-uri:}'.isBlank()")
 	@ConditionalOnMissingBean(MailTokenAuthorizer.class)
-	MailTokenAuthorizer dodamGatewayTokenAuthorizer(DodamApi dodam) {
-		return new DodamGatewayTokenAuthorizer(dodam, this);
+	MailTokenAuthorizer dodamGatewayTokenAuthorizer(DodamApi dodam, ObjectMapper json) {
+		return new DodamGatewayTokenAuthorizer(dodam, this, json);
 	}
 
 }

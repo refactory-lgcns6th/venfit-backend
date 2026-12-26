@@ -42,7 +42,7 @@ class PurchaseRequestsTests {
 	private static final String NUMBER = "0010001046";
 	private static final String PRIVATE_ERROR = "ERP 비공개 시험 오류 원문";
 	private static final String REQUEST = """
-		{"requester":"M20101","lines":[{"lineNo":1,"itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
+		{"requester":"M20101","lines":[{"lineNo":"1","itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
 		"spec":"알루미나","qty":"2.000","unit":"EA","desiredDate":"2027-01-20"}]}
 		""";
 	private static final String ROW = """
@@ -55,7 +55,7 @@ class PurchaseRequestsTests {
 	private static final String CONFLICT =
 		"{\"error\":{\"code\":\"PR_EXTERNAL_REFERENCE_EXISTS\",\"details\":{\"PurchaseRequisition\":\"" + NUMBER + "\"}}}";
 	private static final String EXTRA_LINE = """
-		,{"lineNo":2,"itemCode":null,"itemName":"현장 제작 자재","qty":"1.500","unit":"EA","desiredDate":"2027-01-22"}
+		,{"lineNo":"2","itemCode":null,"itemName":"현장 제작 자재","qty":"1.500","unit":"EA","desiredDate":"2027-01-22"}
 		""";
 	private static final String EXTRA_ROW = """
 		{"PurchaseRequisition":"0010001046","PurchaseRequisitionItem":"00002","Material":null,
@@ -75,7 +75,8 @@ class PurchaseRequestsTests {
 	enum Scenario {
 		CREATED, AUTH, FORBIDDEN, CSRF_ONCE, CSRF_TWICE, DUPLICATE, DIFFERENT, UNKNOWN, LOOKUP_FAILURE,
 		DROPPED, BAD_INPUT, BAD_RESPONSE, FAILED, APPROVED, DELETED, ABSENT, NOT_FOUND, MULTILINE,
-		COUNT_DIFFERENT, ITEM_DIFFERENT, UNIT_DIFFERENT, DATE_DIFFERENT, BLANK_TEXT_MULTILINE
+		COUNT_DIFFERENT, ITEM_DIFFERENT, UNIT_DIFFERENT, DATE_DIFFERENT, BLANK_TEXT_MULTILINE,
+		CREATED_QTY, CREATED_UNIT, CREATED_DATE, CREATED_MISSING, CREATED_EXTRA
 	}
 
 	@DynamicPropertySource
@@ -165,6 +166,11 @@ class PurchaseRequestsTests {
 			}
 			switch (scenario) {
 				case CREATED -> send(ex, 201, SUCCESS);
+				case CREATED_QTY -> send(ex, 201, SUCCESS.replace("\"2\"", "\"3\""));
+				case CREATED_UNIT -> send(ex, 201, SUCCESS.replace("\"EA\"", "\"BOX\""));
+				case CREATED_DATE -> send(ex, 201, SUCCESS.replace("2027-01-20", "2027-01-21"));
+				case CREATED_MISSING -> send(ex, 201, SUCCESS.replace(ROW, ""));
+				case CREATED_EXTRA -> send(ex, 201, SUCCESS.replace(ROW, ROW + "," + EXTRA_ROW));
 				case MULTILINE -> send(ex, 201, SUCCESS.replace(ROW, ROW + "," + EXTRA_ROW));
 				case CSRF_ONCE, CSRF_TWICE -> {
 					if (scenario == Scenario.CSRF_ONCE && postBodies.size() == 2) {
@@ -252,6 +258,30 @@ class PurchaseRequestsTests {
 			create(request).andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("IDEMPOTENCY_CONFLICT"));
 			assertEquals(1, postBodies.size());
 		}
+	}
+
+	@Test
+	void doesNotConfirmACreatedRequestWhoseLinesDiffer() throws Exception {
+		for (var mismatch : List.of(Scenario.CREATED_QTY, Scenario.CREATED_UNIT, Scenario.CREATED_DATE, Scenario.CREATED_MISSING,
+				Scenario.CREATED_EXTRA)) {
+			reset();
+			scenario = mismatch;
+			create(REQUEST).andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
+			assertEquals(1, postBodies.size(), mismatch.name());
+		}
+	}
+
+	@Test
+	void readsLineNumbersAsStringsAndIgnoresLeadingZeros() throws Exception {
+		create(REQUEST.replace("\"lineNo\":\"1\"", "\"lineNo\":\"00001\"")).andExpect(status().isCreated())
+			.andExpect(jsonPath("$.data.lines[0].lineNo").value("00001"));
+		reset();
+		for (String bad : List.of("1", "\"0\"", "\"-1\"", "\"1a\"", "\"100000\"", "\"99999999999\"")) {
+			create(REQUEST.replace("\"lineNo\":\"1\"", "\"lineNo\":" + bad)).andExpect(status().isUnprocessableContent());
+		}
+		create(REQUEST.replace("]}", EXTRA_LINE.replace("\"lineNo\":\"2\"", "\"lineNo\":\"01\"") + "]}"))
+			.andExpect(status().isUnprocessableContent());
+		assertEquals(List.of(), postBodies);
 	}
 
 	@Test

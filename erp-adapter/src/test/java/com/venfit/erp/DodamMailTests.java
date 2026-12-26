@@ -54,13 +54,14 @@ import org.springframework.test.web.servlet.ResultActions;
 @ExtendWith(OutputCaptureExtension.class)
 class DodamMailTests {
 
-	private static final String TOKEN = "dodam-mail-secret";
+	private static final String TOKEN = token("{\"scope\":\"openid erp.write\"}");
+	private static final String READ_TOKEN = token("{\"scope\":\"openid\"}");
 	private static final String OUR_ADDRESS = "purchasing@dodam.example";
 	private static final String VENDOR = "sales@vendor.example";
 	private static final String BODY = "도담 견적요청 본문";
 	private static final String KEY = "00000000000000000000000000000001";
 	private static final String POST_BODY = """
-		{"kind":"RFQ","mailboxId":"dodam","to":["%s"],"subject":"도담 견적요청","body":"%s","attachments":[]}
+		{"kind":"RFQ","mailboxId":"purchase","to":["%s"],"subject":"도담 견적요청","body":"%s","attachments":[]}
 		""".formatted(VENDOR, BODY);
 
 	enum SmtpMode {
@@ -248,7 +249,8 @@ class DodamMailTests {
 		try (ex) {
 			String path = ex.getRequestURI().getPath();
 			if (path.equals("/erp/purchase/sites/IC/approval-requests")) {
-				boolean valid = ("Bearer " + TOKEN).equals(ex.getRequestHeaders().getFirst("Authorization"));
+				boolean valid = List.of("Bearer " + TOKEN, "Bearer " + READ_TOKEN, "Bearer opaque-token")
+					.contains(ex.getRequestHeaders().getFirst("Authorization"));
 				reply(ex, valid ? 200 : 401, "application/json", (valid ? "[]" : "{}").getBytes(StandardCharsets.UTF_8));
 				return;
 			}
@@ -382,8 +384,9 @@ class DodamMailTests {
 		send(withFile).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SENT"));
 		assertEquals(1, smtpRawReceived.size());
 
-		// 같은 키로 본문·첨부·제목·수신자 중 하나라도 다르면 409 IDEMPOTENCY_CONFLICT
-		for (String other : List.of(POST_BODY, withFile.replace(BODY, "다른 본문"), withFile.replace("QUJD", "QUJE"))) {
+		// 같은 키로 본문·첨부·종류·제목·수신자 중 하나라도 다르면 409 IDEMPOTENCY_CONFLICT
+		for (String other : List.of(POST_BODY, withFile.replace(BODY, "다른 본문"), withFile.replace("QUJD", "QUJE"),
+				withFile.replace("\"RFQ\"", "\"NOTICE\""))) {
 			send(other).andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("IDEMPOTENCY_CONFLICT"));
 		}
 		send(POST_BODY.replace("도담 견적요청", "다른 제목")).andExpect(status().isConflict())
@@ -412,9 +415,31 @@ class DodamMailTests {
 		mvc.perform(post("/mail/v1/messages").header("X-ERP-Access-Token", "garbage").header("Idempotency-Key", KEY)
 				.contentType("application/json").content(POST_BODY))
 			.andExpect(status().isUnauthorized()).andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
-		for (String path : List.of("/mail/v1/messages/" + KEY, "/mail/v1/mailboxes/dodam/messages", "/mail/v1/messages/mp-1/raw")) {
+		for (String path : List.of("/mail/v1/messages/" + KEY, "/mail/v1/mailboxes/purchase/messages", "/mail/v1/messages/mp-1/raw")) {
 			mvc.perform(get(path).header("X-ERP-Access-Token", "garbage")).andExpect(status().isUnauthorized());
 		}
+		assertEquals(0, smtpRawReceived.size());
+	}
+
+	@Test
+	void readOnlyOrUnreadableTokenCannotSendOrCheckTheResult() throws Exception {
+		for (String token : List.of(READ_TOKEN, "opaque-token")) {
+			mvc.perform(post("/mail/v1/messages").header("X-ERP-Access-Token", token).header("Idempotency-Key", KEY)
+					.contentType("application/json").content(POST_BODY))
+				.andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
+			mvc.perform(get("/mail/v1/messages/" + KEY).header("X-ERP-Access-Token", token))
+				.andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
+			mvc.perform(get("/mail/v1/mailboxes/purchase/messages").header("X-ERP-Access-Token", token)).andExpect(status().isOk());
+		}
+		assertEquals(0, smtpRawReceived.size());
+	}
+
+	@Test
+	void otherMailboxesCannotSendOrRead() throws Exception {
+		send(POST_BODY.replace("\"purchase\"", "\"unconfigured\"")).andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
+		mvc.perform(get("/mail/v1/mailboxes/unconfigured/messages").header("X-ERP-Access-Token", TOKEN))
+			.andExpect(status().isNotFound()).andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
 		assertEquals(0, smtpRawReceived.size());
 	}
 
@@ -467,7 +492,7 @@ class DodamMailTests {
 		store.add(new StoredMail("in-3", "r3@vendor.example", VENDOR, OUR_ADDRESS, "일반 문의",
 			"2026-12-25T10:15:00Z", "<foreign@other.example>", null, rawReply));
 
-		mvc.perform(get("/mail/v1/mailboxes/dodam/messages").header("X-ERP-Access-Token", TOKEN))
+		mvc.perform(get("/mail/v1/mailboxes/purchase/messages").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.messages.length()").value(3))
 			.andExpect(jsonPath("$.data.messages[0].messageId").value("in-1"))
@@ -479,20 +504,20 @@ class DodamMailTests {
 			.andExpect(jsonPath("$.data.nextCursor").value("in-3"));
 
 		// 커서 이후 새 메일만
-		mvc.perform(get("/mail/v1/mailboxes/dodam/messages").param("since", "in-1").header("X-ERP-Access-Token", TOKEN))
+		mvc.perform(get("/mail/v1/mailboxes/purchase/messages").param("since", "in-1").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.messages.length()").value(2))
 			.andExpect(jsonPath("$.data.messages[0].messageId").value("in-2"))
 			.andExpect(jsonPath("$.data.nextCursor").value("in-3"));
 
 		// 새 메일 없으면 커서 유지
-		mvc.perform(get("/mail/v1/mailboxes/dodam/messages").param("since", "in-3").header("X-ERP-Access-Token", TOKEN))
+		mvc.perform(get("/mail/v1/mailboxes/purchase/messages").param("since", "in-3").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.messages.length()").value(0))
 			.andExpect(jsonPath("$.data.nextCursor").value("in-3"));
 
 		// 커서가 지워졌으면 전체 반환
-		mvc.perform(get("/mail/v1/mailboxes/dodam/messages").param("since", "deleted-cursor").header("X-ERP-Access-Token", TOKEN))
+		mvc.perform(get("/mail/v1/mailboxes/purchase/messages").param("since", "deleted-cursor").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.messages.length()").value(3))
 			.andExpect(jsonPath("$.data.nextCursor").value("in-3"));
@@ -541,7 +566,7 @@ class DodamMailTests {
 		store.add(new StoredMail("good-1", "m6@example.test", VENDOR, OUR_ADDRESS, "정상 회신",
 			"2026-12-25T10:06:00Z", "<" + KEY + "@mail.dodam.example>", null, rawBroken, null, false));
 
-		mvc.perform(get("/mail/v1/mailboxes/dodam/messages").header("X-ERP-Access-Token", TOKEN))
+		mvc.perform(get("/mail/v1/mailboxes/purchase/messages").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.messages.length()").value(5))
 			.andExpect(jsonPath("$.data.messages[0].messageId").value("bad-none"))
@@ -557,7 +582,7 @@ class DodamMailTests {
 		store.removeIf(m -> m.id().equals("good-1"));
 		store.add(new StoredMail("deleted-2", "m7@example.test", VENDOR, OUR_ADDRESS, "지워진 메일",
 			"2026-12-25T10:07:00Z", null, null, rawBroken, null, true));
-		mvc.perform(get("/mail/v1/mailboxes/dodam/messages").param("since", "bad-broken").header("X-ERP-Access-Token", TOKEN))
+		mvc.perform(get("/mail/v1/mailboxes/purchase/messages").param("since", "bad-broken").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.messages.length()").value(0))
 			.andExpect(jsonPath("$.data.nextCursor").value("deleted-2"));
@@ -568,7 +593,7 @@ class DodamMailTests {
 
 		// 메일 서버 자체가 응답하지 않으면 MAIL_UNAVAILABLE
 		mailpitDown = true;
-		mvc.perform(get("/mail/v1/mailboxes/dodam/messages").header("X-ERP-Access-Token", TOKEN))
+		mvc.perform(get("/mail/v1/mailboxes/purchase/messages").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isServiceUnavailable())
 			.andExpect(jsonPath("$.error.code").value("MAIL_UNAVAILABLE"));
 	}
@@ -585,7 +610,7 @@ class DodamMailTests {
 			reset();
 			String key = String.format("%032x", ++seq);
 			String body = """
-				{"kind":"RFQ","mailboxId":"dodam","to":["%s"],"subject":"%s","body":"%s","attachments":[]}
+				{"kind":"RFQ","mailboxId":"purchase","to":["%s"],"subject":"%s","body":"%s","attachments":[]}
 				""".formatted(VENDOR, subject, BODY);
 			mvc.perform(post("/mail/v1/messages").header("X-ERP-Access-Token", TOKEN).header("Idempotency-Key", key)
 					.contentType("application/json").content(body))
@@ -643,8 +668,12 @@ class DodamMailTests {
 		send(POST_BODY).andExpect(jsonPath("$.data.status").value("SENT"));
 	}
 
+	private static String token(String claims) {
+		return "header." + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(claims.getBytes(StandardCharsets.UTF_8)) + ".signature";
+	}
+
 	private ResultActions inbox() throws Exception {
-		return mvc.perform(get("/mail/v1/mailboxes/dodam/messages").header("X-ERP-Access-Token", TOKEN));
+		return mvc.perform(get("/mail/v1/mailboxes/purchase/messages").header("X-ERP-Access-Token", TOKEN));
 	}
 
 	private ResultActions send(String body) throws Exception {

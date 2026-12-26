@@ -4,11 +4,13 @@ import static com.venfit.erp.port.ContractValues.requireToken;
 import static com.venfit.erp.port.ContractValues.validateKey;
 import static com.venfit.erp.port.ContractValues.validateMailboxId;
 
+import com.venfit.erp.ApiException;
 import com.venfit.erp.Data;
 import com.venfit.erp.port.ConnectorRegistry;
 import com.venfit.erp.port.ErpModels.Inbox;
 import com.venfit.erp.port.ErpModels.MailResult;
 import com.venfit.erp.port.ErpModels.MailSend;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,9 +25,11 @@ import org.springframework.web.bind.annotation.RestController;
 class MailController {
 
 	private final ConnectorRegistry registry;
+	private final String mailboxId;
 
-	MailController(ConnectorRegistry registry) {
+	MailController(ConnectorRegistry registry, @Value("${venfit.mail.mailbox-id}") String mailboxId) {
 		this.registry = registry;
+		this.mailboxId = validateMailboxId(mailboxId);
 	}
 
 	@PostMapping("/mail/v1/messages")
@@ -35,7 +39,7 @@ class MailController {
 			@RequestBody MailSend request) {
 		String rawToken = requireToken(token);
 		validateKey(key);
-		validateMailboxId(request.mailboxId());
+		requireMailbox(request.mailboxId());
 		return new Data<>(registry.mail().send(rawToken, key, request));
 	}
 
@@ -53,7 +57,7 @@ class MailController {
 			@PathVariable String mailboxId,
 			@RequestParam(required = false) String since) {
 		String rawToken = requireToken(token);
-		validateMailboxId(mailboxId);
+		requireMailbox(mailboxId);
 		return new Data<>(registry.mail().inbox(rawToken, mailboxId, since));
 	}
 
@@ -65,6 +69,12 @@ class MailController {
 		return ResponseEntity.ok()
 			.contentType(MediaType.parseMediaType("message/rfc822"))
 			.body(registry.mail().raw(rawToken, messageId));
+	}
+
+	private void requireMailbox(String requested) {
+		if (!mailboxId.equals(validateMailboxId(requested))) {
+			throw new ApiException(404, "NOT_FOUND", "메일함을 찾을 수 없습니다.");
+		}
 	}
 
 }

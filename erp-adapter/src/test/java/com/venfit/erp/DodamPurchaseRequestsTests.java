@@ -42,11 +42,11 @@ class DodamPurchaseRequestsTests {
 	private static final String KEY = "a123a123a123a123a123a123a123a123";
 	private static final String PR_NO = "QP20261225001";
 	private static final String REQUEST = """
-		{"requester":"E1001","lines":[{"lineNo":1,"itemCode":"CL-50","itemName":"헤룰 클램프",
+		{"requester":"E1001","lines":[{"lineNo":"1","itemCode":"CL-50","itemName":"헤룰 클램프",
 		"spec":"50A, SUS304","qty":"2.000","unit":"EA","desiredDate":"2027-01-20"}]}
 		""";
 	private static final String EXTRA_LINE = """
-		,{"lineNo":2,"itemCode":null,"itemName":"현장 제작 자재","spec":"SUS304, 100mm","qty":"1.500","unit":"EA","desiredDate":"2027-01-22"}
+		,{"lineNo":"2","itemCode":null,"itemName":"현장 제작 자재","spec":"SUS304, 100mm","qty":"1.500","unit":"EA","desiredDate":"2027-01-22"}
 		""";
 	private static final String LINE1_CREATE = """
 		{"line_no":1,"item_code":"CL-50","requested_qty_milli":2000,"item_name":"","spec":"","uom_code":"",
@@ -211,6 +211,15 @@ class DodamPurchaseRequestsTests {
 		assertEquals("SUS304, 100mm", line2.path("spec").stringValue());
 		assertEquals("EA", line2.path("uom_code").stringValue());
 		assertEquals(1500, line2.path("qty_milli").longValue());
+	}
+
+	@Test
+	void readsLineNumbersAsStringsAndIgnoresLeadingZeros() throws Exception {
+		create(REQUEST.replace("\"lineNo\":\"1\"", "\"lineNo\":\"001\"")).andExpect(status().isCreated())
+			.andExpect(jsonPath("$.data.lines[0].lineNo").value("1"));
+		assertEquals(1, json.readTree(postBodies.getFirst()).path("lines").path(0).path("line_no").intValue());
+		create(REQUEST.replace("\"lineNo\":\"1\"", "\"lineNo\":1")).andExpect(status().isUnprocessableContent());
+		assertEquals(1, postBodies.size());
 	}
 
 	@Test

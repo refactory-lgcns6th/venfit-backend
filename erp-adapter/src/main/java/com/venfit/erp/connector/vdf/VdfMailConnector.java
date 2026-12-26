@@ -381,9 +381,9 @@ class VdfMailConnector implements MailConnector {
 		}
 		String status = switch (document.path("delivery_status").stringValue("")) {
 			case "accepted" -> "SENT";
-			case "pending", "not_sent" -> "QUEUED";
+			case "not_sent" -> "QUEUED";
 			case "failed" -> "FAILED";
-			case "unknown" -> "UNKNOWN";
+			case "pending", "unknown" -> "UNKNOWN"; // 이미 발송을 시도했다
 			default -> throw unavailable();
 		};
 		String rawRfq = document.path("request_for_quotation").stringValue(null);

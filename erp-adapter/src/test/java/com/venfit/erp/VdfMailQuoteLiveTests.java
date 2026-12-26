@@ -46,7 +46,7 @@ class VdfMailQuoteLiveTests {
 	private static final String HELPER = System.getenv().getOrDefault("VDF_TEST_HELPER_URL", "http://127.0.0.1:8189");
 	private static final String MAILPIT = System.getenv().getOrDefault("VDF_MAILPIT_URL", "http://127.0.0.1:8025");
 	private static final String MAIL = "/mail/v1/messages";
-	private static final String INBOX = "/mail/v1/mailboxes/live/messages";
+	private static final String INBOX = "/mail/v1/mailboxes/purchase/messages";
 	private static final String QUOTES = "/erp/v1/quotations";
 	private static final List<String> EXAMPLES = List.of("A-10_발송.json", "A-11_발송결과.json", "A-12_회신목록.json",
 		"A-13_회신원문.json", "A-07_견적전송.json", "A-09_견적접수.json");
@@ -166,7 +166,7 @@ class VdfMailQuoteLiveTests {
 
 	private String createPurchaseRequest(String requester) throws Exception {
 		String date = LocalDate.now(ZoneOffset.UTC).plusDays(30).toString();
-		var line = Map.of("lineNo", 1, "itemCode", "MAT-100110", "itemName", "글라스 리프트 핀",
+		var line = Map.of("lineNo", "1", "itemCode", "MAT-100110", "itemName", "글라스 리프트 핀",
 			"spec", "알루미나 세라믹", "qty", "2.000", "unit", "EA", "desiredDate", date);
 		return body(postAdapter("/erp/v1/purchase-requests", requester, key(), Map.of("requester", "M20101", "lines", List.of(line))),
 			201, "C 시험용 구매요청 등록").path("data").path("prNo").stringValue();
@@ -176,7 +176,7 @@ class VdfMailQuoteLiveTests {
 		JsonNode contact = getAdapter("/erp/v1/suppliers?supplierCode=" + vendor.code(), reader).path("data").path("contacts").path(0);
 		var rfq = Map.of("prNo", pr, "lineNo", "00001", "supplierCode", vendor.code(), "contactCode",
 			contact.path("contactCode").stringValue(), "currency", "KRW", "replyDeadline", deadline);
-		return Map.of("kind", "RFQ", "mailboxId", "live", "to", List.of(contact.path("email").stringValue()),
+		return Map.of("kind", "RFQ", "mailboxId", "purchase", "to", List.of(contact.path("email").stringValue()),
 			"subject", subject + " " + vendor.code(), "body", "가상 공급사 견적요청 시험입니다.", "attachments", List.of(), "rfq", rfq);
 	}
 

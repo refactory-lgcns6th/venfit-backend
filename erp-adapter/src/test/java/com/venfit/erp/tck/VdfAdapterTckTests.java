@@ -67,7 +67,7 @@ class VdfAdapterTckTests extends AbstractErpAdapterTck {
 	@Override
 	protected String validPrCreateBody() {
 		return """
-			{"requester":"M20101","lines":[{"lineNo":1,"itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
+			{"requester":"M20101","lines":[{"lineNo":"1","itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
 			"spec":"알루미나","qty":"2.000","unit":"EA","desiredDate":"2027-01-20"}]}
 			""";
 	}

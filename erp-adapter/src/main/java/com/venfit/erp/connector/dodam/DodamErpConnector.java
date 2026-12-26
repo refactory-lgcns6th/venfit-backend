@@ -12,11 +12,13 @@ import static com.venfit.erp.connector.dodam.DodamValues.toMilli;
 import static com.venfit.erp.connector.dodam.DodamValues.wholeNumber;
 import static com.venfit.erp.port.ContractValues.bizNo;
 import static com.venfit.erp.port.ContractValues.includes;
+import static com.venfit.erp.port.ContractValues.lineNumber;
 import static com.venfit.erp.port.ContractValues.normalizedName;
 import static com.venfit.erp.port.ContractValues.optionalBizNo;
 import static com.venfit.erp.port.ContractValues.paginateReceipts;
 import static com.venfit.erp.port.ContractValues.present;
 import static com.venfit.erp.port.ContractValues.reference;
+import static com.venfit.erp.port.ContractValues.requireSite;
 import static com.venfit.erp.port.ContractValues.required;
 
 import java.net.ConnectException;
@@ -350,17 +352,10 @@ class DodamErpConnector implements ErpConnector {
 
 	@Override
 	public Submissions submissions(String auth, List<String> transferKeys, String siteCode) {
-		String site = config.siteCode();
-		if (siteCode != null) {
-			if (!siteCode.matches(DodamConfig.SITE_PATTERN)) {
-				throw ApiException.validation();
-			}
-			site = siteCode;
-		}
+		requireSite(config.siteCode(), siteCode);
 		var uomCache = new HashMap<String, Map<Long, String>>();
-		String resolvedSite = site;
 		return new Submissions(transferKeys.stream()
-			.map(key -> lookupSubmission(auth, resolvedSite, key, uomCache)).toList());
+			.map(key -> lookupSubmission(auth, config.siteCode(), key, uomCache)).toList());
 	}
 
 	@Override
@@ -859,11 +854,11 @@ class DodamErpConnector implements ErpConnector {
 	}
 
 	private static PrLine validateLine(PrCreateLine line, HashSet<Integer> lineNumbers) {
-		if (line == null || line.lineNo() == null || !line.lineNo().isIntegralNumber() || !line.lineNo().canConvertToInt()) {
+		if (line == null) {
 			throw ApiException.validation();
 		}
-		int number = line.lineNo().intValue();
-		if (number < 1 || number > 1_000_000_000 || !lineNumbers.add(number)) {
+		int number = lineNumber(line.lineNo());
+		if (number < 1 || !lineNumbers.add(number)) {
 			throw ApiException.validation();
 		}
 		long qtyMilli = toMilli(line.qty(), 1_000_000_000L);

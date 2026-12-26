@@ -62,7 +62,7 @@ class MailpitMailConnector implements MailConnector {
 	private static final Set<String> KINDS = Set.of("RFQ", "REMINDER", "REINQUIRY", "NEGOTIATION", "NOTICE");
 	private static final Pattern OUR_MESSAGE_ID = Pattern.compile("<([0-9a-fA-F]{32})@mail\\.dodam\\.example>",
 		Pattern.CASE_INSENSITIVE);
-	/** 본문과 첨부의 해시. 같은 요청 키로 다른 내용이 왔는지 본다. */
+	/** 종류, 본문, 첨부의 해시. 같은 요청 키로 다른 내용이 왔는지 본다. */
 	private static final String CONTENT_DIGEST = "X-Venfit-Content-Digest";
 	private static final String UTF8 = StandardCharsets.UTF_8.name();
 
@@ -124,7 +124,7 @@ class MailpitMailConnector implements MailConnector {
 
 	@Override
 	public MailResult status(String token, String messageId) {
-		authorizer.verify(token, false);
+		authorizer.verify(token, true); // 발송 결과 확인도 erp.write가 필요하다
 		if (!messageId.matches("[0-9a-fA-F]{32}")) {
 			throw ApiException.validation();
 		}
@@ -374,6 +374,7 @@ class MailpitMailConnector implements MailConnector {
 	private static String digest(Prepared mail) {
 		try {
 			var sha = MessageDigest.getInstance("SHA-256");
+			update(sha, mail.kind().getBytes(StandardCharsets.UTF_8));
 			update(sha, mail.body().getBytes(StandardCharsets.UTF_8));
 			for (PreparedAttachment file : mail.attachments()) {
 				update(sha, file.name().getBytes(StandardCharsets.UTF_8));
@@ -517,7 +518,7 @@ class MailpitMailConnector implements MailConnector {
 		String body = required(request.body());
 		List<PreparedAttachment> attachments = request.attachments() == null ? List.of()
 			: request.attachments().stream().map(MailpitMailConnector::validateAttachment).toList();
-		return new Prepared(recipient, subject, body, attachments);
+		return new Prepared(request.kind(), recipient, subject, body, attachments);
 	}
 
 	private static String normalizeSubject(String value) {
@@ -572,7 +573,7 @@ class MailpitMailConnector implements MailConnector {
 		return new ApiException(503, "MAIL_UNAVAILABLE", "메일 응답을 확인하지 못했습니다.");
 	}
 
-	private record Prepared(String recipient, String subject, String body, List<PreparedAttachment> attachments) {
+	private record Prepared(String kind, String recipient, String subject, String body, List<PreparedAttachment> attachments) {
 	}
 
 	private record PreparedAttachment(String name, String mimeType, byte[] content) {

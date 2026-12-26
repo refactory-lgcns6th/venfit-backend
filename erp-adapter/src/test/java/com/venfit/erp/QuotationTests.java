@@ -65,6 +65,7 @@ class QuotationTests {
 		erp = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 		erp.createContext("/", QuotationTests::handle);
 		erp.start();
+		registry.add("venfit.erp.site-code", () -> "P100");
 		registry.add("spring.http.serviceclient.vdf-quote.base-url", () -> "http://127.0.0.1:" + erp.getAddress().getPort());
 		registry.add("spring.http.serviceclient.vdf.base-url", () -> "http://127.0.0.1:" + erp.getAddress().getPort());
 	}
@@ -275,6 +276,14 @@ class QuotationTests {
 			.andExpect(jsonPath("$.data.results[2].supplierCode").doesNotExist());
 		assertEquals(List.of("$filter=ExternalReference eq 'older' and Revision eq '1'"), historyFilters);
 		assertEquals(List.of(), payloads);
+	}
+
+	@Test
+	void answersOnlyForTheConfiguredSite() throws Exception {
+		mvc.perform(get("/erp/v1/submissions").param("transferKeys", "absent").param("siteCode", "P100").header("X-ERP-Access-Token", TOKEN))
+			.andExpect(status().isOk()).andExpect(jsonPath("$.data.results[0].status").value("NOT_FOUND"));
+		mvc.perform(get("/erp/v1/submissions").param("transferKeys", "absent").param("siteCode", "P200").header("X-ERP-Access-Token", TOKEN))
+			.andExpect(status().isUnprocessableContent()).andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 	}
 
 	@Test

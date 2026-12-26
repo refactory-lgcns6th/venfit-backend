@@ -68,9 +68,27 @@ pipeline {
         container('aws') {
           sh 'aws s3 cp sbom.cdx.json "s3://$SBOM_BUCKET/$APP/$(cut -d: -f2 digest.txt).cdx.json"'
         }
-        // 배포 저장소에 쓸 자격 증명이 정해질 때까지는 사람이 이 값으로 venfit-deploy PR을 연다
         archiveArtifacts 'digest.txt'
-        echo "venfit-deploy apps/backend/kustomization.yaml의 digest: ${readFile('digest.txt').trim()}"
+        stash name: 'digest', includes: 'digest.txt'
+      }
+    }
+    stage('배포 기록') {
+      when {
+        beforeAgent true
+        expression { env.BRANCH in ['main', 'origin/main'] }
+      }
+      agent any // AWS 권한 없음
+      steps {
+        unstash 'digest'
+        // 이미지는 이미 ECR에 있다. 여기서 실패하면 '불안정'으로만 남기고 사람이 digest.txt로 PR을 연다
+        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+          withCredentials([usernamePassword(credentialsId: 'github-deploy', usernameVariable: 'GH_APP', passwordVariable: 'GH_TOKEN')]) {
+            sh '''
+              git clone --depth 1 https://github.com/refactory-lgcns6th/venfit-deploy.git deploy
+              bash deploy/scripts/open_image_pr.sh "$APP" "$(cat digest.txt)"
+            '''
+          }
+        }
       }
     }
   }

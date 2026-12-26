@@ -445,16 +445,13 @@ class MailSends {
 		return new SendView(executionId, send.approvalId(), send.status(), send.externalRef(), send.startedAt(), send.lastCheckedAt());
 	}
 
-	/** U-058. A-11도 erp.write가 필요해서 담당 구매 담당자만 할 수 있다. */
+	/** U-058. 관리자·운영자는 A-11 조회 결과만 반영하고, 아직 나가지 않은 메일을 이어서 보내는 것은 담당 구매 담당자만 한다. */
 	Reconciled reconcile(UUID executionId) {
 		var roles = access.currentUser().roles();
-		if (!roles.contains(Role.BUYER) && (roles.contains(Role.ADMIN) || roles.contains(Role.OPERATOR))) {
-			throw new ApiException(ErrorCode.ERP_FORBIDDEN, "담당 구매 담당자만 발송 결과를 확인할 수 있습니다.");
-		}
-		Send send = owned(executionId);
+		boolean buyer = roles.contains(Role.BUYER);
+		Send send = roles.contains(Role.ADMIN) || roles.contains(Role.OPERATOR) ? load(executionId) : owned(executionId);
 		if (send.unsettled()) {
-			String token = access.erpToken(true);
-			MailResult mail = find(token, send);
+			MailResult mail = find(buyer ? access.erpToken(false) : access.erpReadToken(), buyer, send);
 			if (mail != null || send.status() == ExecutionStatus.STARTED) {
 				settle(executionId, status(mail), mail, null);
 			}
@@ -464,13 +461,15 @@ class MailSends {
 	}
 
 	/** 확인하지 못하면 null이다. 메일 번호를 모르면 요청 키로 찾는다. 도담은 요청 키가 메일 번호이고 VDF는 찾지 못한다. */
-	private MailResult find(String token, Send send) {
+	private MailResult find(String readToken, boolean buyer, Send send) {
 		try {
-			MailResult mail = erp.mail(token, send.externalRef() == null ? send.requestKey() : send.externalRef()).data();
+			MailResult mail = erp.mail(readToken, send.externalRef() == null ? send.requestKey() : send.externalRef()).data();
 			// QUEUED만 아직 나가지 않은 것이 확인된 메일이다. 나머지는 다시 부르지 않는다.
-			if (mail == null || !"QUEUED".equals(mail.status()) || !stillApproved(send)) {
+			if (mail == null || !"QUEUED".equals(mail.status()) || !buyer || !stillApproved(send)) {
 				return mail;
 			}
+			lines.owned(send.purchaseRequestLineId());
+			String token = access.erpToken(true);
 			// 이번이 첫 발송이 되므로 승인할 때의 조건을 다시 확인하고 같은 키로 부른다.
 			List<String> to = json.readValue(send.content(), MailContent.class).to();
 			requireErpReady(token, send.kind(), send.purchaseRequestLineId(), send.rfqVendorId(), to);

@@ -32,7 +32,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 @IntegrationTest
 class MirrorSyncRequestTests {
 
-	private static final String URL = "/admin/mirror/syncs";
+	private static final String URL = "/api/v1/admin/mirror/syncs";
 	private static final String KEY = UUID.randomUUID().toString();
 
 	@Autowired
@@ -55,6 +55,12 @@ class MirrorSyncRequestTests {
 
 	private MockHttpServletRequestBuilder request(String key) {
 		return post(URL).header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON).content("{}");
+	}
+
+	@Test
+	void unprefixedRequestIsNotExposed() throws Exception {
+		mvc.perform(post("/admin/mirror/syncs").header("Idempotency-Key", KEY).contentType(MediaType.APPLICATION_JSON).content("{}"))
+			.andExpect(status().isNotFound());
 	}
 
 	@Test

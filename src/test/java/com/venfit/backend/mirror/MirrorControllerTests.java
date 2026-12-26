@@ -28,8 +28,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional
 class MirrorControllerTests {
 
-	private static final String STATUS = "/data/mirror/status";
-	private static final String SYNCS = "/admin/mirror/syncs";
+	private static final String STATUS = "/api/v1/data/mirror/status";
+	private static final String SYNCS = "/api/v1/admin/mirror/syncs";
 	private static final String FIRST = "2026-12-25T01:00:00Z";
 	private static final String SECOND = "2026-12-25T02:00:00Z";
 	private static final String DONE = """
@@ -60,6 +60,12 @@ class MirrorControllerTests {
 	@AfterEach
 	void restore() {
 		TempCommon.user = previous;
+	}
+
+	@Test
+	void unprefixedQueriesAreNotExposed() throws Exception {
+		mvc.perform(get("/data/mirror/status")).andExpect(status().isNotFound());
+		mvc.perform(get("/admin/mirror/syncs")).andExpect(status().isNotFound());
 	}
 
 	@Test

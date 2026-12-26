@@ -136,12 +136,13 @@ class QuoteExtractionTests {
 	}
 
 	/** 막힌 첨부가 견적서일 수 있으면 본문을 읽지 않고 담당자가 값을 채운다. 서명 그림은 막지 않는다. */
-	@Test
-	void blockedDocumentWaitsForTheBuyer() {
+	@ParameterizedTest
+	@ValueSource(strings = { "견적서.xlsx", "견적서_스캔.jpg" })
+	void blockedDocumentWaitsForTheBuyer(String file) {
 		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
 		String blocked = "{\"name\":\"%s\",\"scanStatus\":\"BLOCKED\",\"allowed\":false,\"blockedReason\":\"PDF 파일만 사용할 수 있습니다.\"}";
 		UUID mail = QuoteFixtures.insertReply(jdbc, setup.v14(), "<xlsx@test>", "sales@v14.example", "RE", ITEM + "합계: 196,000원" + DELIVERY, "QUOTE",
-				OffsetDateTime.now(ZoneOffset.UTC), false, "[" + blocked.formatted("견적서.xlsx") + "]");
+				OffsetDateTime.now(ZoneOffset.UTC), false, "[" + blocked.formatted(file) + "]");
 		UUID quote = quotes.open(mail);
 		quotes.extract(quote, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
 		var shown = quotes.detail(quote);
@@ -159,6 +160,22 @@ class QuoteExtractionTests {
 		UUID read = quotes.open(signed);
 		quotes.extract(read, new Quotes.ExtractRequest(null, signed), QuoteFixtures.LINE);
 		assertThat(quoteStatus(read)).isEqualTo("VALID");
+
+		// 유효 견적 뒤에 막힌 수정 견적이 오면 견적 완료로 보이지 않는다
+		quotes.open(QuoteFixtures.insertReply(jdbc, setup.v01(), "<revised@test>", "sales@hangyeol.example", "RE", "수정 견적", "REVISED_QUOTE",
+				OffsetDateTime.now(ZoneOffset.UTC).plusMinutes(1), false, "[" + blocked.formatted(file) + "]"));
+		assertThat(jdbc.sql("SELECT status FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?").param(setup.v01()).query(String.class).single()).isEqualTo("QUOTE_REVIEW");
+	}
+
+	/** 본문의 EA와 PDF의 개는 같은 단위다. */
+	@Test
+	void eaInTheBodyAndCountInThePdfAreTheSameUnit() {
+		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
+		UUID mail = QuoteFixtures.insertReply(jdbc, setup.v14(), "<unit@test>", "sales@v14.example", "RE", ITEM + "합계: 196,000원" + DELIVERY, "QUOTE",
+				OffsetDateTime.now(ZoneOffset.UTC), false, PDF);
+		UUID quote = quotes.open(mail);
+		quotes.extract(quote, new Quotes.ExtractRequest(ITEM.replace("2 EA", "2 개") + "합계: 196,000원" + DELIVERY, mail), QuoteFixtures.LINE);
+		assertThat(quoteStatus(quote)).isEqualTo("VALID");
 	}
 
 	private String extractOne(UUID vendor, String body) {

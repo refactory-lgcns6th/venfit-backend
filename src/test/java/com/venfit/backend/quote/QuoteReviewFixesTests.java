@@ -576,9 +576,9 @@ class QuoteReviewFixesTests {
 		quotes.patchFields(rejected, new Quotes.PatchFieldsRequest(List.of(new Quotes.FieldPatch("rawItemText", "MISMATCH", null, "다른 품목"))));
 		assertThat(confirm(rejected, "rawItemText", "글라스 리프트 핀 (φ9 x 200mm)").missingFields()).containsExactly("itemMatch");
 
-		UUID alias = extractWithItem(setup.v01(), "리프트핀 유리용 글라스 (알루미나 세라믹, φ6 x 120mm)", true, null);
+		UUID alias = extractWithItem(setup.v01(), "리프트핀 글라스 (알루미나 세라믹, φ6 x 120mm)", true, null);
 		assertThat(quoteStatus(alias)).isEqualTo("VALID");
-		assertThat(confirm(alias, "rawItemText", "리프트핀 유리용 글라스 (알루미나 세라믹, φ6 x 120mm)").status()).isEqualTo("VALID");
+		assertThat(confirm(alias, "rawItemText", "리프트핀 글라스 (알루미나 세라믹, φ6 x 120mm)").status()).isEqualTo("VALID");
 
 		// 확인한 뒤 다른 품목명으로 바꾸면 예전 확인은 남지 않는다
 		confirm(alias, "itemMatch", true);

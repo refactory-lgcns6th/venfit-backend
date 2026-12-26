@@ -215,6 +215,9 @@ public class Quotes {
 						mailMessageId, pdf.rawDocId(), convertStatus, blocked ? "INCOMPLETE" : "REVIEWING", missing, lateDecision)
 				.query(UUID.class)
 				.single();
+			if (blocked && decideLatestStatus(created, rfqVendorId, mail.receivedAt(), lateDecision != null, false, false).markVendorReview()) {
+				jdbc.sql("UPDATE venfit.rfq_vendor SET status = 'QUOTE_REVIEW', updated_at = now() WHERE rfq_vendor_id = ? AND status = 'QUOTED'").param(rfqVendorId).update();
+			}
 			if (firstQuoteId == null) {
 				firstQuoteId = created;
 			}
@@ -1645,7 +1648,7 @@ public class Quotes {
 		String mVal = verifiedText(mailField, mailBody, ignoreCase);
 		String pVal = verifiedText(pdfField, markdown, ignoreCase);
 		if (mVal != null && pVal != null) {
-			boolean same = ignoreCase ? mVal.equalsIgnoreCase(pVal) : normalizeWs(mVal).equals(normalizeWs(pVal));
+			boolean same = ignoreCase ? unit(mVal).equals(unit(pVal)) : normalizeWs(mVal).equals(normalizeWs(pVal));
 			if (!same) {
 				recordMismatch(name, mVal, loc(mailField), pVal, loc(pdfField), fieldStatus, mismatches);
 				return null;
@@ -2043,12 +2046,12 @@ public class Quotes {
 		return new PdfAttachment(false, null);
 	}
 
-	/** 막힌 첨부가 견적서일 수 있는지. */
-	// shortcut: 서명에 붙는 그림까지 막히지 않게 이름으로 그림을 뺀다, 첨부 검사기가 생기면 그 판단을 쓴다
+	/** 막힌 첨부가 견적서일 수 있는지. 스캔한 견적서일 수 있어 그림도 막힌 것으로 본다. */
+	// shortcut: 메일 프로그램이 붙이는 서명 그림(image001.png)·전자서명·일정·명함만 이름으로 뺀다, 첨부 검사기가 생기면 그 판단을 쓴다
 	private boolean hasBlockedDocument(String attachmentsJson) {
 		return support.parseAny(attachmentsJson) instanceof List<?> list && list.stream()
 			.anyMatch(item -> item instanceof Map<?, ?> map && "BLOCKED".equals(map.get("scanStatus"))
-					&& !String.valueOf(map.get("name")).toLowerCase(Locale.ROOT).matches(".*\\.(png|jpe?g|gif|bmp|webp|svg)"));
+					&& !String.valueOf(map.get("name")).toLowerCase(Locale.ROOT).matches("image\\d+\\.(png|jpe?g|gif)|.*\\.(p7s|ics|vcf)"));
 	}
 
 	private static String firstString(Map<?, ?> map, String... keys) {

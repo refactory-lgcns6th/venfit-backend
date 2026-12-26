@@ -37,7 +37,7 @@ class CentralApiTests {
 		});
 		server.createContext("/s3", exchange -> answer(exchange, false, "hello"));
 		server.start();
-		api = new CentralApi(new SyncProperties(URI.create(url), "customer-a", "test-key", "", "", Path.of(""), 30, ""));
+		api = new CentralApi(new SyncProperties(URI.create(url), "customer-a", "test-key", "", "", Path.of(""), 30, "", false));
 	}
 
 	@AfterEach
@@ -61,7 +61,7 @@ class CentralApiTests {
 
 	@Test
 	void refusesPlainHttp() {
-		assertThatThrownBy(() -> new SyncProperties(URI.create("http://central.example"), "", "", "", "", Path.of(""), 30, ""))
+		assertThatThrownBy(() -> new SyncProperties(URI.create("http://central.example"), "", "", "", "", Path.of(""), 30, "", false))
 			.hasMessageContaining("https");
 	}
 

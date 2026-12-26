@@ -77,6 +77,16 @@ class DodamMailTests extends RfqApiTest {
 		assertThat(ADAPTER.sends()).isEmpty();
 	}
 
+	@Test
+	void aVendorWithoutARegistrationNumberIsNotEligible() {
+		Draft draft = addressed();
+		jdbc.sql("DELETE FROM common_mirror.business_registration WHERE vendor_id = 1014").update();
+		var refused = approve(draft, key());
+		assertThat(refused.status()).isEqualTo(422);
+		assertThat(refused.code()).isEqualTo("VENDOR_NOT_ELIGIBLE");
+		assertThat(ADAPTER.sends()).isEmpty();
+	}
+
 	/** 받는 주소를 ERP와 대조하지 않으므로 사내 도메인을 모르면 뜨지 않는다. */
 	@Test
 	void doesNotStartWithoutTheInternalDomains() {

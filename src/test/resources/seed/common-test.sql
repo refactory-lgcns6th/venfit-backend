@@ -1,11 +1,18 @@
 -- 공동 시험 데이터: PR 1건(MAT-100110 2 EA)과 추천 업체 3곳. 값의 근거는 시험데이터/README.md
 TRUNCATE venfit.conversation, venfit.purchase_request, venfit.eval_run, venfit.rfq, venfit.draft, venfit.mail_message, venfit.task_run,
-    venfit.execution, venfit.tenant_code_map, venfit.raw_doc, venfit.work_record, venfit.app_config, common_mirror.source, common_mirror.evidence CASCADE;
+    venfit.execution, venfit.tenant_code_map, venfit.raw_doc, venfit.work_record, venfit.app_config CASCADE;
 
-INSERT INTO common_mirror.source VALUES (1, '시험 출처');
-INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator) VALUES (1, 1, now(), 'test');
-INSERT INTO common_mirror.vendor VALUES (1014, '유니진공', 1), (1001, '한결세라믹', 1), (1016, '진공그립텍', 1);
-INSERT INTO common_mirror.business_registration VALUES ('0000001014', 1014, 1), ('0000001001', 1001, 1), ('0000001016', 1016, 1);
+-- 미러에는 개발 DB 시드가 있어 시험이 넣은 행만 지운다. 근거 번호가 다른 옛 시험 행도 업체·표현 번호로 찾는다.
+DELETE FROM common_mirror.expression WHERE source_id = 900000001 OR term_id::text LIKE '20000000-0000-4000-8000-%';
+DELETE FROM common_mirror.business_registration WHERE evidence_id = 900000001 OR vendor_id IN (1001, 1014, 1016);
+DELETE FROM common_mirror.vendor WHERE evidence_id = 900000001 OR vendor_id IN (1001, 1014, 1016);
+DELETE FROM common_mirror.evidence WHERE evidence_id = 900000001;
+DELETE FROM common_mirror.source WHERE source_id = 900000001;
+
+INSERT INTO common_mirror.source VALUES (900000001, '시험 출처');
+INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator) VALUES (900000001, 900000001, now(), 'test');
+INSERT INTO common_mirror.vendor VALUES (1014, '유니진공', 900000001), (1001, '한결세라믹', 900000001), (1016, '진공그립텍', 900000001);
+INSERT INTO common_mirror.business_registration VALUES ('0000001014', 1014, 900000001), ('0000001001', 1001, 900000001), ('0000001016', 1016, 900000001);
 
 INSERT INTO venfit.conversation (conversation_id, tenant_id, emp_no, channel, status)
 VALUES ('10000000-0000-4000-8000-0000000000f1', '00000000-0000-4000-8000-0000000000c1', 'M20101', 'REQUESTER', 'OPEN');

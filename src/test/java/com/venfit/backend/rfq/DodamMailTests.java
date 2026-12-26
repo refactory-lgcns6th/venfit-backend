@@ -72,7 +72,7 @@ class DodamMailTests extends RfqApiTest {
 		assertThat(approve(draft, key()).code()).isEqualTo("VENDOR_NOT_ELIGIBLE");
 		// 사업자등록번호가 둘이라 어느 거래처인지 모르면 거래 상태를 확인할 수 없다.
 		ADAPTER.tradable = true;
-		jdbc.sql("INSERT INTO common_mirror.business_registration VALUES ('0000009014', 1014, 1)").update();
+		jdbc.sql("INSERT INTO common_mirror.business_registration VALUES ('0000009014', 1014, 900000001)").update();
 		assertThat(approve(draft, key()).code()).isEqualTo("VENDOR_NOT_ELIGIBLE");
 		assertThat(ADAPTER.sends()).isEmpty();
 	}

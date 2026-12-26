@@ -56,9 +56,9 @@ class CodeMappingTests {
 		UUID catTerm = UUID.fromString("20000000-0000-4000-8000-000000000003");
 		jdbc.sql("""
 				INSERT INTO common_mirror.expression (term_id, source_id, expression_type, raw_text, context, definition)
-				VALUES (?, 1, 'item', '글라스 리프트 핀', '{"domain":"CVD"}'::jsonb, 'CVD용 핀'),
-				       (?, 1, 'item', '글라스 리프트 핀', '{"domain":"ETCH"}'::jsonb, 'ETCH용 핀'),
-				       (?, 1, 'category', '글라스 리프트 핀', '{}'::jsonb, '카테고리')""")
+				VALUES (?, 900000001, 'item', '글라스 리프트 핀', '{"domain":"CVD"}'::jsonb, 'CVD용 핀'),
+				       (?, 900000001, 'item', '글라스 리프트 핀', '{"domain":"ETCH"}'::jsonb, 'ETCH용 핀'),
+				       (?, 900000001, 'category', '글라스 리프트 핀', '{}'::jsonb, '카테고리')""")
 			.params(term1, term2, catTerm).update();
 
 		OffsetDateTime t = OffsetDateTime.of(2026, 12, 25, 2, 0, 0, 0, ZoneOffset.UTC);
@@ -139,8 +139,8 @@ class CodeMappingTests {
 		UUID term2 = UUID.fromString("20000000-0000-4000-8000-000000000012");
 		jdbc.sql("""
 				INSERT INTO common_mirror.expression (term_id, source_id, expression_type, raw_text, context, definition)
-				VALUES (?, 1, 'item', '핀A', '{}'::jsonb, '정의A'),
-				       (?, 1, 'item', '핀B', '{}'::jsonb, '정의B')""")
+				VALUES (?, 900000001, 'item', '핀A', '{}'::jsonb, '정의A'),
+				       (?, 900000001, 'item', '핀B', '{}'::jsonb, '정의B')""")
 			.params(term1, term2).update();
 
 		UUID vendorMapId = jdbc.sql("""

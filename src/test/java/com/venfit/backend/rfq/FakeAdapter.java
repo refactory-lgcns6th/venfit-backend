@@ -21,7 +21,11 @@ public class FakeAdapter {
 	public record Call(String method, String path, String key, String token, String body) {
 	}
 
-	public record Mail(String id, String from, String inReplyTo, byte[] raw) {
+	public record Mail(String id, String from, String inReplyTo, byte[] raw, String receivedAt) {
+
+		public Mail(String id, String from, String inReplyTo, byte[] raw) {
+			this(id, from, inReplyTo, raw, "2026-12-26T03:00:00Z");
+		}
 	}
 
 	static final Map<String, String[]> SUPPLIERS = Map.of("0000001014", new String[] { "V14", "sales@v14.example" }, "0000001001",
@@ -206,7 +210,7 @@ public class FakeAdapter {
 		for (Mail mail : inbox) {
 			int id = Integer.parseInt(mail.id);
 			if (id > from && !hidden.contains(ex.getRequestHeaders().getFirst("X-ERP-Access-Token").replace("token-", "") + "/" + mail.id)) {
-				items.add("{\"messageId\":\"" + mail.id + "\",\"from\":\"" + mail.from + "\",\"subject\":\"RE: 견적 요청\",\"receivedAt\":\"2026-12-26T03:00:00Z\""
+				items.add("{\"messageId\":\"" + mail.id + "\",\"from\":\"" + mail.from + "\",\"subject\":\"RE: 견적 요청\",\"receivedAt\":\"" + mail.receivedAt + "\""
 						+ (mail.inReplyTo == null ? "" : ",\"inReplyTo\":\"" + mail.inReplyTo + "\"") + "}");
 				next = Math.max(next, id);
 			}

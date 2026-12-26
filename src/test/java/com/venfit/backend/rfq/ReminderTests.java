@@ -7,6 +7,7 @@ import static org.mockito.Mockito.mock;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.DayOfWeek;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
@@ -215,7 +216,7 @@ class ReminderTests extends RfqApiTest {
 	}
 
 	private static void reply(String id, String from, String inReplyTo) {
-		ADAPTER.inbox.add(new Mail(id, from, inReplyTo, "Subject: RE\n\nok".getBytes(StandardCharsets.UTF_8)));
+		ADAPTER.inbox.add(new Mail(id, from, inReplyTo, "Subject: RE\n\nok".getBytes(StandardCharsets.UTF_8), Instant.now().toString()));
 	}
 
 	private int drafts() {

@@ -1,5 +1,6 @@
 package com.venfit.backend.rfq;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -136,7 +137,7 @@ class ReplyDeadlineTests extends RfqApiTest {
 
 	static void reply(String id, String from, String inReplyTo) {
 		ADAPTER.inbox.add(new Mail(id, from, inReplyTo,
-				"Subject: RE\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n\n견적 합계 100원".getBytes(StandardCharsets.UTF_8)));
+				"Subject: RE\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n\n견적 합계 100원".getBytes(StandardCharsets.UTF_8), Instant.now().toString()));
 	}
 
 	private List<String> statuses() {

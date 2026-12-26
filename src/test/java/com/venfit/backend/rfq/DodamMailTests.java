@@ -1,6 +1,7 @@
 package com.venfit.backend.rfq;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 
 import java.util.List;
@@ -115,6 +116,12 @@ class DodamMailTests extends RfqApiTest {
 		var blocked = call(patch("/api/v1/mail-drafts/" + draft.draftId()).header("If-Match", draft.hash()).contentType("application/json")
 			.content(json.writeValueAsString(Map.of("to", List.of("internal@venfit.example")))));
 		assertThat(blocked.code()).isEqualTo("RECIPIENT_NOT_ALLOWED");
+	}
+
+	@Test
+	void doesNotStartWithoutTheInternalDomains() {
+		assertThatThrownBy(() -> new MailDrafts(null, null, null, null, null, null, null, List.of(""))).isInstanceOf(IllegalStateException.class)
+			.hasMessageContaining("MAIL_INTERNAL_DOMAINS");
 	}
 
 }

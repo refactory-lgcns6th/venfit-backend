@@ -59,6 +59,9 @@ public class MailDrafts {
 		this.jdbc = jdbc;
 		this.json = json;
 		this.internalDomains = internalDomains.stream().filter(d -> !d.isBlank()).map(d -> d.toLowerCase(Locale.ROOT)).toList();
+		if (this.internalDomains.isEmpty()) {
+			throw new IllegalStateException("사내 주소로 견적 메일이 나가지 않게 막으려면 MAIL_INTERNAL_DOMAINS가 필요합니다.");
+		}
 	}
 
 	/** 업체마다 독촉·재문의·협상을 종류별로 보낼 수 있는 횟수. */

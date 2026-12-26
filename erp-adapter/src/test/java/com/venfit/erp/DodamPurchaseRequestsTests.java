@@ -257,6 +257,7 @@ class DodamPurchaseRequestsTests {
 
 		scenario = Scenario.APPROVED;
 		detail().andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.lines[0].deleted").doesNotExist())
 			.andExpect(jsonPath("$.data.erpCondition.ready").value(true))
 			.andExpect(jsonPath("$.data.erpCondition.reason").doesNotExist());
 
@@ -269,6 +270,7 @@ class DodamPurchaseRequestsTests {
 
 		scenario = Scenario.DELETED_LINE;
 		detail().andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.lines[0].deleted").value(true))
 			.andExpect(jsonPath("$.data.erpCondition.ready").value(false))
 			.andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"));
 

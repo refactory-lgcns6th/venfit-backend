@@ -1,12 +1,12 @@
-package com.venfit.erp.vdf;
+package com.venfit.erp.connector.vdf;
 
-import static com.venfit.erp.vdf.VdfApi.PROCUREMENT;
-import static com.venfit.erp.vdf.VdfApi.PURCHASE_REQUEST;
-import static com.venfit.erp.vdf.VdfValues.bearer;
-import static com.venfit.erp.vdf.VdfValues.equal;
+import static com.venfit.erp.connector.vdf.VdfApi.PROCUREMENT;
+import static com.venfit.erp.connector.vdf.VdfApi.PURCHASE_REQUEST;
+import static com.venfit.erp.connector.vdf.VdfValues.equal;
+import static com.venfit.erp.port.ContractValues.bearer;
+import static com.venfit.erp.port.ContractValues.header;
+import static com.venfit.erp.port.ContractValues.required;
 
-import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
@@ -16,48 +16,104 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.erp.ApiException;
-import com.venfit.erp.Data;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import com.venfit.erp.port.ErpModels.Inbox;
+import com.venfit.erp.port.ErpModels.InboxMail;
+import com.venfit.erp.port.ErpModels.MailAttachment;
+import com.venfit.erp.port.ErpModels.MailResult;
+import com.venfit.erp.port.ErpModels.MailRfq;
+import com.venfit.erp.port.ErpModels.MailSend;
+import com.venfit.erp.port.MailConnector;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
+import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClientException;
 import tools.jackson.databind.JsonNode;
 
-@RestController
-@ConditionalOnProperty(name = "venfit.erp.type", havingValue = "VDF")
-class MailController {
+@Component
+@ConditionalOnExpression("'VDF_MAIL'.equals('${venfit.mail.connector:}') || ('${venfit.mail.connector:}'.isEmpty() && 'VDF'.equals('${venfit.erp.connector:}'))")
+class VdfMailConnector implements MailConnector {
 
 	private static final Pattern OUTBOUND_MESSAGE_ID = Pattern.compile("<([1-9][0-9]{0,17})\\.[^@<>]+@mail\\.vdf\\.example>");
 
 	private final VdfApi vdf;
 	private final VdfWrites writes;
 
-	MailController(VdfApi vdf, VdfWrites writes) {
+	VdfMailConnector(VdfApi vdf, VdfWrites writes) {
 		this.vdf = vdf;
 		this.writes = writes;
 	}
 
-	@GetMapping(value = "/mail/v1/messages/{messageId}/raw", produces = "message/rfc822")
-	ResponseEntity<byte[]> raw(@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
-			@PathVariable String messageId) {
+	@Override
+	public String id() {
+		return "VDF_MAIL";
+	}
+
+	@Override
+	public MailResult send(String token, String key, MailSend request) {
+		String auth = bearer(token);
+		var draft = draft(request, key);
+		String id;
+		long revision;
+		try {
+			if ("RFQ".equals(request.kind())) {
+				checkRfq(auth, request.rfq(), request.to().getFirst());
+			}
+			else {
+				checkRecipient(auth, request.rfqNo(), request.to().getFirst());
+			}
+			JsonNode saved = writes.post(auth, null, draft, (csrf, payload) -> vdf.createMail(auth, csrf, payload)).getBody();
+			id = documentId(saved);
+			revision = revision(saved);
+		}
+		catch (HttpClientErrorException e) {
+			throw mailError(e);
+		}
+		catch (RestClientException e) {
+			throw unavailable();
+		}
+		catch (ApiException e) {
+			throw e.status() == 503 ? unavailable() : e;
+		}
+
+		try {
+			JsonNode approval = action(auth, id, "approve", key, revision);
+			if (approval == null || !key.equals(approval.path("approval_key").stringValue(""))) {
+				return unknown(id);
+			}
+			return result(id, action(auth, id, "dispatch", key, revision), false);
+		}
+		catch (VdfWrites.CsrfRejected e) {
+			throw unavailable();
+		}
+		catch (HttpClientErrorException e) {
+			ApiException error = mailError(e);
+			if (error.status() != 503) {
+				throw error;
+			}
+			return unknown(id);
+		}
+		catch (RestClientException e) {
+			return unknown(id);
+		}
+		catch (ApiException e) {
+			if (e.status() != 503) {
+				throw e;
+			}
+			return unknown(id);
+		}
+	}
+
+	@Override
+	public MailResult status(String token, String messageId) {
 		String auth = bearer(token);
 		checkDocumentId(messageId);
 		try {
-			JsonNode message = vdf.inbound(messageId, auth);
-			if (!messageId.equals(documentId(message))) {
+			JsonNode document = vdf.mailDocument(messageId, auth);
+			if (!messageId.equals(documentId(document))) {
 				throw unavailable();
 			}
-			return ResponseEntity.ok().contentType(MediaType.parseMediaType("message/rfc822")).body(InboundMime.render(message));
+			return result(messageId, document, true);
 		}
 		catch (HttpClientErrorException.NotFound e) {
 			throw new ApiException(404, "NOT_FOUND", "메일을 찾을 수 없습니다.");
@@ -73,9 +129,8 @@ class MailController {
 		}
 	}
 
-	@GetMapping("/mail/v1/mailboxes/{mailboxId}/messages")
-	Data<Inbox> inbox(@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
-			@RequestParam(required = false) String since) {
+	@Override
+	public Inbox inbox(String token, String mailboxId, String since) {
 		String auth = bearer(token);
 		if (since != null && !since.matches("[0-9]{1,18}")) {
 			throw ApiException.validation();
@@ -91,7 +146,32 @@ class MailController {
 				.sorted(Comparator.comparingLong(row -> Long.parseLong(documentId(row))))
 				.map(row -> new InboxMail(documentId(row), field(row, "sender"), field(row, "subject"),
 					VdfValues.instant(field(row, "received_at")), resolveReply(auth, row))).toList();
-			return new Data<>(new Inbox(messages, messages.isEmpty() ? since : messages.getLast().messageId()));
+			return new Inbox(messages, messages.isEmpty() ? since : messages.getLast().messageId());
+		}
+		catch (HttpClientErrorException e) {
+			throw mailError(e);
+		}
+		catch (RestClientException e) {
+			throw unavailable();
+		}
+		catch (ApiException e) {
+			throw e.status() == 503 ? unavailable() : e;
+		}
+	}
+
+	@Override
+	public byte[] raw(String token, String messageId) {
+		String auth = bearer(token);
+		checkDocumentId(messageId);
+		try {
+			JsonNode message = vdf.inbound(messageId, auth);
+			if (!messageId.equals(documentId(message))) {
+				throw unavailable();
+			}
+			return InboundMime.render(message);
+		}
+		catch (HttpClientErrorException.NotFound e) {
+			throw new ApiException(404, "NOT_FOUND", "메일을 찾을 수 없습니다.");
 		}
 		catch (HttpClientErrorException e) {
 			throw mailError(e);
@@ -154,99 +234,8 @@ class MailController {
 		return value;
 	}
 
-	@GetMapping("/mail/v1/messages/{messageId}")
-	Data<MailResult> status(@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
-			@PathVariable String messageId) {
-		String auth = bearer(token);
-		checkDocumentId(messageId);
-		try {
-			JsonNode document = vdf.mailDocument(messageId, auth);
-			if (!messageId.equals(documentId(document))) {
-				throw unavailable();
-			}
-			String delivery = document.path("delivery_status").stringValue("");
-			if (("pending".equals(delivery) || "unknown".equals(delivery)) && document.path("attempt_count").asInt(0) > 0) {
-				String key = document.path("approval_key").stringValue("");
-				if (key.isBlank()) {
-					throw unavailable();
-				}
-				document = action(auth, messageId, "dispatch", key, revision(document));
-			}
-			return new Data<>(result(messageId, document, false));
-		}
-		catch (HttpClientErrorException.NotFound e) {
-			throw new ApiException(404, "NOT_FOUND", "메일을 찾을 수 없습니다.");
-		}
-		catch (HttpClientErrorException e) {
-			throw mailError(e);
-		}
-		catch (RestClientException e) {
-			throw unavailable();
-		}
-		catch (ApiException e) {
-			throw e.status() == 503 ? unavailable() : e;
-		}
-	}
-
-	@PostMapping("/mail/v1/messages")
-	Data<MailResult> send(@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
-			@RequestHeader(value = "Idempotency-Key", required = false) String key, @RequestBody MailSend request) {
-		String auth = bearer(token);
-		var draft = draft(request, key);
-		String id;
-		long revision;
-		try {
-			if ("RFQ".equals(request.kind())) {
-				checkRfq(auth, request.rfq(), request.to().getFirst());
-			}
-			else {
-				checkRecipient(auth, request.rfqNo(), request.to().getFirst());
-			}
-			JsonNode saved = writes.post(auth, null, draft, (csrf, payload) -> vdf.createMail(auth, csrf, payload)).getBody();
-			id = documentId(saved);
-			revision = revision(saved);
-		}
-		catch (HttpClientErrorException e) {
-			throw mailError(e);
-		}
-		catch (RestClientException e) {
-			throw unavailable();
-		}
-		catch (ApiException e) {
-			throw e.status() == 503 ? unavailable() : e;
-		}
-
-		try {
-			JsonNode approval = action(auth, id, "approve", key, revision);
-			if (approval == null || !key.equals(approval.path("approval_key").stringValue(""))) {
-				return new Data<>(unknown(id));
-			}
-			return new Data<>(result(id, action(auth, id, "dispatch", key, revision), true));
-		}
-		catch (VdfWrites.CsrfRejected e) {
-			throw unavailable();
-		}
-		catch (HttpClientErrorException e) {
-			ApiException error = mailError(e);
-			if (error.status() != 503) {
-				throw error;
-			}
-			return new Data<>(unknown(id));
-		}
-		catch (RestClientException e) {
-			return new Data<>(unknown(id));
-		}
-		catch (ApiException e) {
-			if (e.status() != 503) {
-				throw e;
-			}
-			return new Data<>(unknown(id));
-		}
-	}
-
 	private static Map<String, Object> draft(MailSend request, String key) {
-		if (key == null || !key.matches("[0-9a-fA-F]{32}") || request.kind() == null
-				|| request.to() == null || request.to().size() != 1) {
+		if (request.kind() == null || request.to() == null || request.to().size() != 1) {
 			throw ApiException.validation();
 		}
 		String recipient = request.to().getFirst();
@@ -265,7 +254,7 @@ class MailController {
 		body.put("body", required(request.body()));
 		body.put("recipient", recipient);
 		body.put("attachments", request.attachments() == null ? List.of()
-			: request.attachments().stream().map(MailController::attachment).toList());
+			: request.attachments().stream().map(VdfMailConnector::attachment).toList());
 		if ("RFQ".equals(kind)) {
 			MailRfq rfq = request.rfq();
 			if (rfq == null || !"KRW".equals(rfq.currency()) || rfq.replyDeadline() == null) {
@@ -386,7 +375,7 @@ class MailController {
 		return revision.longValue();
 	}
 
-	private static MailResult result(String id, JsonNode document, boolean sentRfq) {
+	private static MailResult result(String id, JsonNode document, boolean includeSentAt) {
 		if (!id.equals(documentId(document))) {
 			throw unavailable();
 		}
@@ -397,8 +386,9 @@ class MailController {
 			case "unknown" -> "UNKNOWN";
 			default -> throw unavailable();
 		};
-		String rfq = sentRfq && "SENT".equals(status) ? document.path("request_for_quotation").stringValue(null) : null;
-		String sent = sentRfq || !"SENT".equals(status) ? null : document.path("sent_at").stringValue(null);
+		String rawRfq = document.path("request_for_quotation").stringValue(null);
+		String rfq = "SENT".equals(status) && rawRfq != null && !rawRfq.isBlank() ? rawRfq : null;
+		String sent = includeSentAt && "SENT".equals(status) ? document.path("sent_at").stringValue(null) : null;
 		return new MailResult(id, status, rfq, sent == null ? null : VdfValues.instant(sent));
 	}
 
@@ -417,40 +407,6 @@ class MailController {
 			throw ApiException.validation();
 		}
 		return value;
-	}
-
-	private static String header(String value) {
-		if (required(value).indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
-			throw ApiException.validation();
-		}
-		return value;
-	}
-
-	private static String required(String value) {
-		if (value == null || value.isBlank()) {
-			throw ApiException.validation();
-		}
-		return value;
-	}
-
-	record MailSend(String kind, String mailboxId, List<String> to, String subject, String body,
-			List<MailAttachment> attachments, MailRfq rfq, String rfqNo) {
-	}
-
-	record MailAttachment(String name, String mimeType, String contentBase64) {
-	}
-
-	record MailRfq(String prNo, String lineNo, String supplierCode, String contactCode, String currency, OffsetDateTime replyDeadline) {
-	}
-
-	@JsonInclude(JsonInclude.Include.NON_NULL)
-	record MailResult(String messageId, String status, String rfqNo, Instant sentAt) {
-	}
-
-	record Inbox(List<InboxMail> messages, String nextCursor) {
-	}
-
-	record InboxMail(String messageId, String from, String subject, Instant receivedAt, String inReplyTo) {
 	}
 
 }

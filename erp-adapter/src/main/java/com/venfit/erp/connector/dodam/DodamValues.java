@@ -1,4 +1,4 @@
-package com.venfit.erp.dodam;
+package com.venfit.erp.connector.dodam;
 
 import java.math.BigDecimal;
 import java.time.DateTimeException;
@@ -7,7 +7,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.Map;
 
 import com.venfit.erp.ApiException;
@@ -19,13 +18,6 @@ import tools.jackson.databind.ObjectMapper;
 final class DodamValues {
 
 	private DodamValues() {
-	}
-
-	static String bearer(String token) {
-		if (token == null || token.isBlank()) {
-			throw ApiException.authRequired();
-		}
-		return "Bearer " + token;
 	}
 
 	static String text(Map<?, ?> row, String field) {
@@ -162,10 +154,6 @@ final class DodamValues {
 			throw ApiException.unavailable();
 		}
 		throw ApiException.unavailable();
-	}
-
-	static Instant instant(String value) {
-		return instant(value, ZoneOffset.UTC);
 	}
 
 	static Instant instant(String value, ZoneId zone) {

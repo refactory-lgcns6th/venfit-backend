@@ -1,11 +1,10 @@
 package com.venfit.backend;
 
+import com.venfit.backend.temp.TempCommon;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
-
-import com.venfit.backend.temp.TempCommon;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
@@ -18,5 +17,4 @@ import org.springframework.test.context.jdbc.Sql;
 @AutoConfigureMockMvc
 @Import(TempCommon.class)
 @Sql("/seed/common-test.sql")
-public @interface IntegrationTest {
-}
+public @interface IntegrationTest {}

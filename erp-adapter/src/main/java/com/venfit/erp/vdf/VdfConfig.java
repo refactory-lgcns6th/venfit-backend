@@ -8,6 +8,4 @@ import org.springframework.web.service.registry.ImportHttpServices;
 @ConditionalOnProperty(name = "venfit.erp.type", havingValue = "VDF")
 @ImportHttpServices(group = "vdf", types = VdfApi.class)
 @ImportHttpServices(group = "vdf-quote", types = VdfQuoteApi.class)
-class VdfConfig {
-
-}
+class VdfConfig {}

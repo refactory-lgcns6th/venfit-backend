@@ -1,8 +1,5 @@
 package com.venfit.backend.negotiation;
 
-
-import java.util.UUID;
-
 import com.venfit.backend.common.Data;
 import com.venfit.backend.negotiation.LegalReviews.ReviewSave;
 import com.venfit.backend.negotiation.LegalReviews.ReviewSaved;
@@ -11,6 +8,7 @@ import com.venfit.backend.negotiation.NegotiationTargets.Saved;
 import com.venfit.backend.negotiation.TargetRanges.Range;
 import com.venfit.backend.negotiation.TargetRanges.RangeRequest;
 import jakarta.validation.Valid;
+import java.util.UUID;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -23,34 +21,43 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/tools/v1")
 class NegotiationToolController {
 
-	private static final String LINE = "X-Pr-Line-Id";
+    private static final String LINE = "X-Pr-Line-Id";
 
-	private final TargetRanges ranges;
-	private final NegotiationTargets targets;
-	private final LegalReviews reviews;
+    private final TargetRanges ranges;
+    private final NegotiationTargets targets;
+    private final LegalReviews reviews;
 
-	NegotiationToolController(TargetRanges ranges, NegotiationTargets targets, LegalReviews reviews) {
-		this.ranges = ranges;
-		this.targets = targets;
-		this.reviews = reviews;
-	}
+    NegotiationToolController(
+            TargetRanges ranges, NegotiationTargets targets, LegalReviews reviews) {
+        this.ranges = ranges;
+        this.targets = targets;
+        this.reviews = reviews;
+    }
 
-	/** T-29 */
-	@PostMapping("/rfq-vendors/{rfqVendorId}/negotiation-target-range")
-	Data<Range> range(@RequestHeader(LINE) UUID lineId, @PathVariable UUID rfqVendorId, @Valid @RequestBody RangeRequest request) {
-		return new Data<>(ranges.range(lineId, rfqVendorId, request.quoteComparisonId()));
-	}
+    /** T-29 */
+    @PostMapping("/rfq-vendors/{rfqVendorId}/negotiation-target-range")
+    Data<Range> range(
+            @RequestHeader(LINE) UUID lineId,
+            @PathVariable UUID rfqVendorId,
+            @Valid @RequestBody RangeRequest request) {
+        return new Data<>(ranges.range(lineId, rfqVendorId, request.quoteComparisonId()));
+    }
 
-	/** T-18 */
-	@PostMapping("/rfq-vendors/{rfqVendorId}/negotiation-targets")
-	Data<Saved> propose(@RequestHeader(LINE) UUID lineId, @PathVariable UUID rfqVendorId, @Valid @RequestBody Proposal request) {
-		return new Data<>(targets.propose(lineId, rfqVendorId, request));
-	}
+    /** T-18 */
+    @PostMapping("/rfq-vendors/{rfqVendorId}/negotiation-targets")
+    Data<Saved> propose(
+            @RequestHeader(LINE) UUID lineId,
+            @PathVariable UUID rfqVendorId,
+            @Valid @RequestBody Proposal request) {
+        return new Data<>(targets.propose(lineId, rfqVendorId, request));
+    }
 
-	/** T-20 */
-	@PostMapping("/mail-drafts/{draftId}/legal-reviews")
-	Data<ReviewSaved> saveReview(@RequestHeader(LINE) UUID lineId, @PathVariable UUID draftId, @Valid @RequestBody ReviewSave request) {
-		return new Data<>(reviews.save(lineId, draftId, request));
-	}
-
+    /** T-20 */
+    @PostMapping("/mail-drafts/{draftId}/legal-reviews")
+    Data<ReviewSaved> saveReview(
+            @RequestHeader(LINE) UUID lineId,
+            @PathVariable UUID draftId,
+            @Valid @RequestBody ReviewSave request) {
+        return new Data<>(reviews.save(lineId, draftId, request));
+    }
 }

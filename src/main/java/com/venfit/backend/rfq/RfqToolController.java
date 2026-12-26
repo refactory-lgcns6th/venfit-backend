@@ -1,16 +1,14 @@
 package com.venfit.backend.rfq;
 
-
-import java.time.OffsetDateTime;
-import java.util.List;
-import java.util.UUID;
-
 import com.venfit.backend.common.Data;
 import com.venfit.backend.rfq.MailDrafts.DraftCreate;
 import com.venfit.backend.rfq.MailDrafts.DraftCreated;
 import com.venfit.backend.rfq.Replies.Classified;
 import com.venfit.backend.rfq.Replies.ToolReply;
 import jakarta.validation.Valid;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.format.annotation.DateTimeFormat.ISO;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,33 +25,37 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/tools/v1")
 class RfqToolController {
 
-	private static final String LINE = "X-Pr-Line-Id";
+    private static final String LINE = "X-Pr-Line-Id";
 
-	private final MailDrafts drafts;
-	private final Replies replies;
+    private final MailDrafts drafts;
+    private final Replies replies;
 
-	RfqToolController(MailDrafts drafts, Replies replies) {
-		this.drafts = drafts;
-		this.replies = replies;
-	}
+    RfqToolController(MailDrafts drafts, Replies replies) {
+        this.drafts = drafts;
+        this.replies = replies;
+    }
 
-	/** T-14 */
-	@PostMapping("/mail-drafts")
-	Data<DraftCreated> createDraft(@RequestHeader(LINE) UUID lineId, @Valid @RequestBody DraftCreate request) {
-		return new Data<>(drafts.create(lineId, request));
-	}
+    /** T-14 */
+    @PostMapping("/mail-drafts")
+    Data<DraftCreated> createDraft(
+            @RequestHeader(LINE) UUID lineId, @Valid @RequestBody DraftCreate request) {
+        return new Data<>(drafts.create(lineId, request));
+    }
 
-	/** T-15 */
-	@GetMapping("/rfqs/{rfqId}/replies")
-	Data<List<ToolReply>> replies(@RequestHeader(LINE) UUID lineId, @PathVariable UUID rfqId, @RequestParam(required = false) UUID rfqVendorId,
-			@RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE_TIME) OffsetDateTime since) {
-		return new Data<>(replies.forAgent(lineId, rfqId, rfqVendorId, since));
-	}
+    /** T-15 */
+    @GetMapping("/rfqs/{rfqId}/replies")
+    Data<List<ToolReply>> replies(
+            @RequestHeader(LINE) UUID lineId,
+            @PathVariable UUID rfqId,
+            @RequestParam(required = false) UUID rfqVendorId,
+            @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE_TIME)
+                    OffsetDateTime since) {
+        return new Data<>(replies.forAgent(lineId, rfqId, rfqVendorId, since));
+    }
 
-	/** T-31 */
-	@PostMapping("/received-messages/{mailMessageId}/classify")
-	Data<Classified> classify(@RequestHeader(LINE) UUID lineId, @PathVariable UUID mailMessageId) {
-		return new Data<>(replies.classify(lineId, mailMessageId));
-	}
-
+    /** T-31 */
+    @PostMapping("/received-messages/{mailMessageId}/classify")
+    Data<Classified> classify(@RequestHeader(LINE) UUID lineId, @PathVariable UUID mailMessageId) {
+        return new Data<>(replies.classify(lineId, mailMessageId));
+    }
 }

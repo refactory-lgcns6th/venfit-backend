@@ -116,7 +116,7 @@ public class TransferReconciler {
 				      OR (r.status = 'RECEIVED' AND r.matched IS NULL)
 				      OR (r.status = 'PENDING' AND e.status = 'STARTED' AND e.started_at <= now() - interval '5 minutes')
 				  )
-				  AND (r.last_checked_at IS NULL OR r.last_checked_at <= now() - interval '30 seconds')
+				  AND r.updated_at <= now() - interval '30 seconds'
 				ORDER BY d.draft_id, r.handoff_receipt_id
 				FOR UPDATE OF r SKIP LOCKED""")
 			.param(tenantId)
@@ -135,7 +135,8 @@ public class TransferReconciler {
 			return List.of();
 		}
 		UUID[] claimedIds = rows.stream().map(ClaimedRow::receiptId).toArray(UUID[]::new);
-		jdbc.sql("UPDATE venfit.handoff_receipt SET last_checked_at = now(), updated_at = now() WHERE handoff_receipt_id = ANY(?)")
+		// 화면에 보이는 마지막 확인 시각은 조회에 성공했을 때만 쓴다.
+		jdbc.sql("UPDATE venfit.handoff_receipt SET updated_at = now() WHERE handoff_receipt_id = ANY(?)")
 			.param(claimedIds)
 			.update();
 

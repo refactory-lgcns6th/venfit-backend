@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDate;
 import java.util.List;
 
 import com.sun.net.httpserver.HttpServer;
@@ -43,15 +42,11 @@ class ErpClientTests {
 			else if (path.endsWith("/preflight")) {
 				jsonBody = "{\"data\":{\"results\":[{\"supplierCode\":\"V14\",\"eligible\":true},{\"supplierCode\":\"V16\",\"eligible\":false,\"reason\":\"RFQ_NOT_PUBLISHED\"}]}}";
 			}
-			else if (path.endsWith("/completed-receipts")) {
-				jsonBody = "{\"data\":{\"receipts\":[{\"siteCode\":\"IC\",\"orderNo\":\"PO20261201001\",\"lineNo\":\"1\",\"supplierCode\":\"V01\","
-						+ "\"businessRegNo\":\"1234567890\",\"itemCode\":\"ITM-001\",\"completedOn\":\"2026-12-20\"}],\"nextCursor\":\"200\"}}";
-			}
 			else if (path.contains("/suppliers/")) {
 				jsonBody = "{\"data\":{\"supplierCode\":\"V01\",\"registered\":true,\"tradable\":true,\"contactDirectorySupported\":false,\"contacts\":[]}}";
 			}
 			else if (path.endsWith("/messages")) {
-				jsonBody = "{\"data\":{\"messages\":[{\"messageId\":\"1\",\"from\":\"a@b.example\",\"subject\":\"RE\",\"receivedAt\":\"2026-12-26T01:00:00Z\",\"scopeCode\":\"IC\"}],\"nextCursor\":\"1\"}}";
+				jsonBody = "{\"data\":{\"messages\":[{\"messageId\":\"1\",\"from\":\"a@b.example\",\"subject\":\"RE\",\"receivedAt\":\"2026-12-26T01:00:00Z\"}],\"nextCursor\":\"1\"}}";
 			}
 			else if (path.endsWith("/0010001046")) {
 				jsonBody = "{\"data\":{\"prNo\":\"0010001046\",\"lines\":[{\"lineNo\":\"00001\",\"qty\":\"2\",\"desiredDate\":\"2027-01-20\",\"deleted\":true}],"
@@ -92,8 +87,6 @@ class ErpClientTests {
 		assertThat(pr.erpCondition()).isEqualTo(new ErpClient.Condition(false, "NOT_APPROVED"));
 		assertThat(erp.submissions("t", List.of("a", "b")).data().results()).hasSize(1);
 		assertThat(query).isEqualTo("transferKeys=a&transferKeys=b");
-		assertThat(erp.submissions("t", List.of("a"), "IC").data().results()).hasSize(1);
-		assertThat(query).isEqualTo("transferKeys=a&siteCode=IC");
 	}
 
 	@Test
@@ -108,15 +101,6 @@ class ErpClientTests {
 		assertThat(preflight.results()).hasSize(2);
 		assertThat(preflight.results().get(0)).isEqualTo(new ErpClient.PreflightResult("V14", true, null));
 		assertThat(preflight.results().get(1)).isEqualTo(new ErpClient.PreflightResult("V16", false, "RFQ_NOT_PUBLISHED"));
-
-		var receipts = erp.completedReceipts("t", LocalDate.of(2026, 12, 20), "100").data();
-		assertThat(query).isEqualTo("since=2026-12-20&cursor=100");
-		assertThat(receipts.nextCursor()).isEqualTo("200");
-		assertThat(receipts.receipts()).containsExactly(new ErpClient.CompletedReceipt(
-				"IC", "PO20261201001", "1", "V01", "1234567890", "ITM-001", LocalDate.of(2026, 12, 20)));
-
-		var inbox = erp.inbox("t", "purchase", null).data();
-		assertThat(inbox.messages().getFirst().scopeCode()).isEqualTo("IC");
 	}
 
 	@Test

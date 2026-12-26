@@ -400,11 +400,6 @@ class MailSends {
 					vendorStatus(send, "DRAFT_APPROVAL_WAIT");
 				}
 			}
-			else if (send.rfq() && mail != null && mail.rfqNo() != null) {
-				jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = COALESCE(?, erp_rfq_no), updated_at = now() WHERE rfq_vendor_id = ?")
-					.params(mail.rfqNo(), send.rfqVendorId())
-					.update();
-			}
 		});
 	}
 

@@ -15,7 +15,7 @@ import org.springframework.web.service.annotation.GetExchange;
 import org.springframework.web.service.annotation.PostExchange;
 
 /**
- * ERP·메일 어댑터 내부 규격(API 명세서 v0.6의 A-01~07·09~14).
+ * ERP·메일 어댑터 내부 규격(API 명세서 v0.6의 A-01~07·09~13).
  * 쓰기에서 ERP_UNAVAILABLE이나 MAIL_UNAVAILABLE이 나면 처리됐는지 모르는 상태다. 다시 보내지 말고 먼저 조회한다.
  */
 public interface ErpClient {
@@ -64,18 +64,7 @@ public interface ErpClient {
 
 	/** A-09 */
 	@GetExchange("/erp/v1/submissions")
-	Data<Submissions> submissions(@RequestHeader(TOKEN) String token, @RequestParam List<String> transferKeys,
-			@RequestParam(required = false) String siteCode);
-
-	default Data<Submissions> submissions(String token, List<String> transferKeys) {
-		return submissions(token, transferKeys, null);
-	}
-
-	/** A-14 */
-	@GetExchange("/erp/v1/completed-receipts")
-	Data<CompletedReceipts> completedReceipts(@RequestHeader(TOKEN) String token,
-			@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate since,
-			@RequestParam(required = false) String cursor);
+	Data<Submissions> submissions(@RequestHeader(TOKEN) String token, @RequestParam List<String> transferKeys);
 
 	/** A-10 */
 	@PostExchange("/mail/v1/messages")
@@ -180,13 +169,6 @@ public interface ErpClient {
 	record PreflightResult(String supplierCode, boolean eligible, String reason) {
 	}
 
-	record CompletedReceipts(List<CompletedReceipt> receipts, String nextCursor) {
-	}
-
-	record CompletedReceipt(String siteCode, String orderNo, String lineNo, String supplierCode, String businessRegNo, String itemCode,
-			LocalDate completedOn) {
-	}
-
 	/** kind: RFQ | REMINDER | REINQUIRY | NEGOTIATION | NOTICE. 견적요청은 rfq, 후속 메일은 저장된 rfqNo를 전달한다. */
 	record MailSend(String kind, String mailboxId, List<String> to, String subject, String body, List<MailAttachment> attachments, MailRfq rfq,
 			String rfqNo) {
@@ -206,7 +188,7 @@ public interface ErpClient {
 	}
 
 	/** inReplyTo는 A-10이 준 messageId와 같은 값이다. 연결할 메일을 모르면 null */
-	record InboxMail(String messageId, String from, String subject, OffsetDateTime receivedAt, String inReplyTo, String scopeCode) {
+	record InboxMail(String messageId, String from, String subject, OffsetDateTime receivedAt, String inReplyTo) {
 	}
 
 }

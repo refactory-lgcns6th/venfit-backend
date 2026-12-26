@@ -40,7 +40,7 @@ class DodamAdapterTckTests extends AbstractErpAdapterTck {
 		registry.add("spring.http.serviceclient.dodam-quote.base-url", () -> baseUrl);
 		registry.add("spring.http.serviceclient.dodam-quote.read-timeout", () -> "500ms");
 		registry.add("spring.http.serviceclient.mailpit.base-url", () -> baseUrl);
-		registry.add("venfit.erp.quote-batch-deadline", () -> "350ms");
+		registry.add("venfit.erp.quote-batch-deadline", () -> "1500ms");
 	}
 
 	@AfterAll

@@ -1123,12 +1123,21 @@ class TransferReconcileTests {
 		submissionOverrides.put("V16", Map.of("status", "NOT_FOUND"));
 		submissionTokens.clear();
 
-		// 방금 실패해 last_checked_at이 찍힌 행은 30초 동안 배경 폴링이 건너뛴다.
+		// 방금 고친 행은 30초 동안 배경 폴링이 건너뛴다.
 		reconciler.reconcilePending();
 		assertThat(submissionTokens).isEmpty();
 
-		// 1차 폴링: last_checked_at이 NULL이면 선점해 A-09를 1회 부르고 리스를 찍는다.
-		jdbc.sql("UPDATE venfit.handoff_receipt SET last_checked_at = NULL").update();
+		// A-09가 실패하면 마지막 확인 시각을 바꾸지 않는다.
+		String age = "UPDATE venfit.handoff_receipt SET last_checked_at = NULL, updated_at = now() - interval '31 seconds'";
+		jdbc.sql(age).update();
+		failSubmissions = true;
+		reconciler.reconcilePending();
+		assertThat(jdbc.sql("SELECT count(*) FROM venfit.handoff_receipt WHERE last_checked_at IS NOT NULL").query(Integer.class).single()).isZero();
+		failSubmissions = false;
+		submissionTokens.clear();
+
+		// 30초가 지났으면 선점해 A-09를 1회 부른다.
+		jdbc.sql(age).update();
 		reconciler.reconcilePending();
 		assertThat(submissionTokens).hasSize(1);
 
@@ -1137,7 +1146,7 @@ class TransferReconcileTests {
 		assertThat(submissionTokens).hasSize(1);
 
 		// 30초가 지나면 다시 선점해 정상 복구(DONE)한다.
-		jdbc.sql("UPDATE venfit.handoff_receipt SET last_checked_at = now() - interval '31 seconds'").update();
+		jdbc.sql(age).update();
 		submissionOverrides.clear();
 		reconciler.reconcilePending();
 		assertThat(submissionTokens).hasSize(2);

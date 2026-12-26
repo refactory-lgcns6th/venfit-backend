@@ -41,14 +41,19 @@ final class ItemMatch {
 		}
 		List<String> source = tokens(raw);
 		return wanted.stream().flatMap(v -> Stream.of(normalize(v).split("[,;\\n]"))).filter(v -> !tokens(v).isEmpty())
-			.allMatch(v -> written(source, v) || purpose(tokens(v)) && !purpose(source));
+			.allMatch(v -> written(source, v) || purposeOnly(tokens(v)) && source.stream().noneMatch(ItemMatch::purpose));
 	}
 
-	/** "CVD 서셉터용"처럼 쓰는 곳을 적은 값은 견적서에 없을 수 있다. 견적서가 다른 용도를 적었으면 담당자가 본다. */
-	private static boolean purpose(List<String> tokens) {
-		return tokens.stream().anyMatch(t -> t.length() > 1 && t.endsWith("용"));
+	/** "CVD 서셉터용"처럼 쓰는 곳만 적은 값은 견적서에 없을 수 있다. 치수나 재질이 섞였을 수 있는 긴 값은 빼지 않는다. */
+	private static boolean purposeOnly(List<String> tokens) {
+		return tokens.size() <= 2 && tokens.stream().noneMatch(ItemMatch::numeric) && purpose(tokens.getLast());
 	}
 
+	private static boolean purpose(String token) {
+		return token.length() > 1 && token.endsWith("용") && !token.matches(".*(사용|적용|허용|겸용|전용|범용|내용|비용)");
+	}
+
+	// shortcut: "스테인리스 스틸"의 스틸처럼 더 긴 표기의 한 낱말은 가리지 못한다, 품목 표현 사전과 이어지면 그것으로 비교한다
 	/** 띄어쓰기만 다른 것은 같게 보되, M6이 M60에 들어 있는 것처럼 낱말의 일부만 같은 것은 다르다. */
 	private static boolean written(List<String> source, String wanted) {
 		String target = join(wanted == null ? List.of() : tokens(wanted));
@@ -96,25 +101,42 @@ final class ItemMatch {
 
 	/** specs에서 견적서에 적혀 있어야 할 값을 모은다. 글자로 대조할 수 없는 모양이면 false다. */
 	private static boolean collect(Object specs, List<String> wanted) {
-		if (specs == null) {
-			return true;
-		}
-		if (specs instanceof List<?> list) {
-			return list.stream().allMatch(item -> collect(item, wanted));
-		}
-		if (!(specs instanceof Map<?, ?> map) || map.isEmpty()) {
-			return specs instanceof Map<?, ?>;
-		}
-		if (map.containsKey("specList")) {
+		if (specs instanceof Map<?, ?> map && map.containsKey("specList")) {
 			return collect(map.get("specList"), wanted);
 		}
-		List<?> values = Stream.of("value", "minValue", "maxValue", "categorical").map(k -> (Object) map.get(k)).filter(v -> v != null).toList();
-		if (values.isEmpty() || !values.stream().allMatch(v -> v instanceof Number || v instanceof String s && !s.isBlank())) {
+		if (specs == null || specs instanceof Map<?, ?> map && map.isEmpty()) {
+			return true;
+		}
+		if (!(specs instanceof List<?> list)) {
 			return false;
 		}
-		Object unit = map.get("unit");
-		values.forEach(v -> wanted.add(v instanceof Number && unit != null ? v + " " + unit : v.toString()));
-		return true;
+		// 숫자 축이 여럿이면 두께 2mm를 폭 2mm로 읽지 않게 축 이름까지 본다.
+		boolean several = list.stream().filter(item -> item instanceof Map<?, ?> axis && values(axis).stream().anyMatch(ItemMatch::number)).count() > 1;
+		return list.stream().allMatch(item -> item instanceof Map<?, ?> axis && collectAxis(axis, several, wanted));
+	}
+
+	private static boolean collectAxis(Map<?, ?> axis, boolean several, List<String> wanted) {
+		List<String> values = values(axis);
+		String unit = axis.get("unit") == null ? "" : axis.get("unit").toString();
+		Object name = Stream.of("specName", "name", "axis").map(k -> (Object) axis.get(k)).filter(v -> v != null).findFirst().orElse(null);
+		for (String value : values) {
+			// 단위가 없거나 %처럼 낱말로 남지 않는 단위면 무엇의 수인지 알 수 없다.
+			if (tokens(value).isEmpty() || number(value) && (tokens(unit).isEmpty() || several && name == null)) {
+				return false;
+			}
+			wanted.add(!number(value) ? value : (several ? name + " " : "") + value + " " + unit);
+		}
+		return !values.isEmpty();
+	}
+
+	/** 참·거짓처럼 글자로 대조할 수 없는 값은 빈 글자로 둔다. */
+	private static List<String> values(Map<?, ?> axis) {
+		return Stream.of("value", "minValue", "maxValue", "categorical").map(k -> (Object) axis.get(k)).filter(v -> v != null)
+			.map(v -> v instanceof Number || v instanceof String ? v.toString() : "").toList();
+	}
+
+	private static boolean number(String value) {
+		return value.strip().matches("-?\\d+(\\.\\d+)?");
 	}
 
 }

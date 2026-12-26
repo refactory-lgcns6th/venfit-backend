@@ -68,6 +68,10 @@ class ItemMatchTests {
 			-20℃          | 씰 (−20 ℃)          | true
 			SUS304        | 볼트 SUS304L         | false
 			φ6, 20mm      | 핀 φ62, 0mm          | false
+			알루미나 세라믹 φ6 x 120mm CVD 서셉터용 | 핀 스테인리스 φ9 x 200mm | false
+			최대 사용 압력 10bar | 밸브 5bar        | false
+			SUS304 사용    | 볼트 알루미늄          | false
+			M6 볼트용      | 와셔 M8              | false
 			""")
 	void differentSpecsAreNotAccepted(String wanted, String raw, boolean expected) {
 		assertThat(ItemMatch.specified(raw, List.of(Map.of("name", "규격", "value", wanted)))).isEqualTo(expected);
@@ -84,6 +88,18 @@ class ItemMatchTests {
 		assertThat(ItemMatch.specified("볼트 스테인리스 20mm", specs)).isTrue();
 		assertThat(ItemMatch.specified("볼트 재질 알루미늄 길이 20mm", specs)).isFalse();
 		assertThat(ItemMatch.specified("볼트 스테인리스 25mm", specs)).isFalse();
+	}
+
+	/** 숫자 축이 여럿이면 값이 어느 축의 것인지까지 맞아야 한다. */
+	@Test
+	void valuesOfOtherAxesAreNotReused() {
+		var plate = List.of(Map.of("specName", "두께", "unit", "mm", "value", 2), Map.of("specName", "폭", "unit", "mm", "value", "2"));
+		assertThat(ItemMatch.specified("판 두께 2mm 폭 2 mm", plate)).isTrue();
+		assertThat(ItemMatch.specified("판 두께 2mm 폭 30mm", plate)).isFalse();
+		var ring = List.of(Map.of("specName", "내경", "unit", "mm", "value", 10), Map.of("specName", "외경", "unit", "mm", "value", 20));
+		assertThat(ItemMatch.specified("링 내경 20mm 외경 10mm", ring)).isFalse();
+		assertThat(ItemMatch.specified("모터 2극 4대", List.of(Map.of("specName", "극수", "value", 4)))).isFalse();
+		assertThat(ItemMatch.specified("필터 농도 2개", List.of(Map.of("specName", "농도", "unit", "%", "value", 2)))).isFalse();
 	}
 
 	@Test

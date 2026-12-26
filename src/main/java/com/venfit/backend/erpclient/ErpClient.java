@@ -105,7 +105,7 @@ public interface ErpClient {
 	record PrCreate(String requester, List<PrCreateLine> lines) {
 	}
 
-	record PrCreateLine(int lineNo, String itemCode, String itemName, String spec, String qty, String unit, LocalDate desiredDate) {
+	record PrCreateLine(String lineNo, String itemCode, String itemName, String spec, String qty, String unit, LocalDate desiredDate) {
 	}
 
 	record Pr(String prNo, List<PrLine> lines) {

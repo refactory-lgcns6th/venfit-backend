@@ -157,10 +157,13 @@ class MirrorSync {
 
 		Applied applied = applied();
 		Manifest.Dataset vendor = manifest.datasets().get("vendor");
-		if (manifest.bundleVersion() < applied.bundleVersion() || (vendor != null && vendor.latest() < applied.vendorVersion())) {
+		if (vendor == null) {
+			throw SyncException.central("배포 목록에 업체 데이터(vendor)가 없다");
+		}
+		if (manifest.bundleVersion() < applied.bundleVersion() || vendor.latest() < applied.vendorVersion()) {
 			throw SyncException.central("이미 적용한 버전보다 옛 묶음이라 거부한다(적용 " + applied.bundleVersion() + ")");
 		}
-		List<Manifest.Entry> entries = vendor == null ? List.of() : vendor.after(applied.vendorVersion());
+		List<Manifest.Entry> entries = vendor.after(applied.vendorVersion());
 		boolean full = !entries.isEmpty() && entries.getFirst().equals(vendor.full());
 		if (!entries.isEmpty()) {
 			result.put("type", full ? "FULL" : "DELTA");
@@ -174,6 +177,11 @@ class MirrorSync {
 
 		// 표, 적용 버전, 실행 결과를 함께 커밋한다. 하나라도 실패하면 모두 이전 상태로 남는다
 		transaction.executeWithoutResult(status -> {
+			// run()의 잠금은 그 연결만 끊겨도 풀린다. 그 사이 다른 실행이 반영한 새 버전을 옛 버전으로 덮지 않게 여기서 다시 확인한다
+			jdbc.execute("SELECT pg_advisory_xact_lock(hashtext('venfit.mirror-sync.apply'))");
+			if (!applied().equals(applied)) {
+				throw new SyncException(SyncException.Side.LOCAL, "그 사이 다른 동기화가 먼저 반영해 그만둔다");
+			}
 			Map<String, Counts> tables = files.isEmpty() ? Map.of() : jdbc.execute((ConnectionCallback<Map<String, Counts>>) connection -> {
 				try {
 					return new VendorTables(connection, directory).apply(files, full, properties.maxDeletePercent());
@@ -183,7 +191,7 @@ class MirrorSync {
 				}
 			});
 			if (manifest.bundleVersion() > applied.bundleVersion() || !files.isEmpty()) {
-				saveApplied(tenantId, manifest, vendor == null ? applied.vendorVersion() : vendor.latest());
+				saveApplied(tenantId, manifest, vendor.latest());
 			}
 			result.put("status", "DONE");
 			result.put("stages", List.of(stage("DONE", manifest.bundleVersion(), null)));

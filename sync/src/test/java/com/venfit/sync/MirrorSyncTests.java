@@ -14,7 +14,9 @@ import java.security.Signature;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -45,6 +47,8 @@ class MirrorSyncTests {
 
 	private final JdbcTemplate jdbc = new JdbcTemplate(dataSource);
 
+	private volatile Callable<Void> whenDownloading;
+
 	private HttpServer server;
 
 	private KeyPair keys;
@@ -72,7 +76,18 @@ class MirrorSyncTests {
 				+ Base64.getEncoder().encodeToString(keys.getPublic().getEncoded()) + "\n-----END PUBLIC KEY-----\n");
 		server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
 		String url = "http://127.0.0.1:" + server.getAddress().getPort();
+		server.setExecutor(Executors.newCachedThreadPool()); // 파일을 주는 도중에 다른 실행의 요청도 받는다
 		server.createContext("/", exchange -> {
+			var hook = whenDownloading;
+			if (hook != null && exchange.getRequestURI().getPath().equals("/files")) {
+				whenDownloading = null;
+				try {
+					hook.call();
+				}
+				catch (Exception e) {
+					throw new IllegalStateException(e);
+				}
+			}
 			byte[] body = switch (exchange.getRequestURI().getPath()) {
 				case "/manifest" -> ("{\"manifest_url\": \"" + url + "/s3/manifest.json\"}").getBytes();
 				case "/files" -> ("{\"file_url\": \"" + url + "/s3/" + exchange.getRequestURI().getQuery().substring(4) + "\"}").getBytes();
@@ -141,6 +156,37 @@ class MirrorSyncTests {
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM venfit.task_run", Long.class)).isZero();
 	}
 
+	@Test
+	void refusesABundleWithoutVendorData() throws Exception {
+		publishPayload("{\"bundle_version\": 1, \"created_at\": \"2026-12-26T00:00:00Z\", \"schemas\": [], \"datasets\": {}}");
+		assertThat(run("mirror-1")).isFalse();
+		assertThat(last("result ->> 'error'")).contains("vendor");
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM venfit.app_config WHERE config_key LIKE 'mirror/%'", Long.class)).isZero();
+
+		publish(1, Map.of(), null);
+		assertThat(run("mirror-2")).isTrue();
+		publishPayload("{\"bundle_version\": 2, \"created_at\": \"2026-12-26T00:00:00Z\", \"schemas\": [], \"datasets\": {}}");
+		assertThat(run("mirror-3")).isFalse();
+		assertThat(applied()).isEqualTo("1 200");
+	}
+
+	@Test
+	void doesNotOverwriteANewerVersionAppliedMeanwhile() throws Exception {
+		publish(1, Map.of(), null);
+		assertThat(run("mirror-1")).isTrue();
+		publish(2, Map.of("vendor", VendorTablesTests.ROWS + " UNION ALL SELECT 201, 'old', 1"), null);
+		// 버전 2 파일을 받는 사이 잠금 연결이 끊기고 다른 실행이 버전 3을 반영한다
+		whenDownloading = () -> {
+			jdbc.execute("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory'");
+			publish(3, Map.of("vendor", VendorTablesTests.ROWS + " UNION ALL SELECT i, 'new' || i, 1 FROM range(201, 203) t(i)"), null);
+			assertThat(run("mirror-3")).isTrue();
+			return null;
+		};
+		assertThat(run("mirror-2")).isFalse();
+		assertThat(applied()).isEqualTo("3 202");
+		assertThat(jdbc.queryForObject("SELECT result ->> 'error' FROM venfit.task_run WHERE event_id = 'mirror-2'", String.class)).contains("먼저 반영해");
+	}
+
 	private void assertFailed(String job, String error) {
 		assertThat(run(job)).isFalse();
 		assertThat(last("status")).isEqualTo("FAILED");
@@ -176,11 +222,14 @@ class MirrorSyncTests {
 		byte[] tar = Files.readAllBytes(VendorTablesTests.full(directory, changed));
 		String key = "vendor/full-v" + version + ".tar";
 		s3.put(key, tar);
-		byte[] payload = """
+		publishPayload("""
 				{"bundle_version": %4$d, "created_at": "2026-12-26T00:00:00Z", "schemas": [],
 				 "datasets": {"vendor": {"full": {"version": %1$d, "key": "%2$s", "sha256": "%3$s"}, "deltas": []}}}
-				""".formatted(version, key, sha256 != null ? sha256 : HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(tar)), bundleVersion)
-			.getBytes();
+				""".formatted(version, key, sha256 != null ? sha256 : HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(tar)), bundleVersion));
+	}
+
+	private void publishPayload(String json) throws Exception {
+		byte[] payload = json.getBytes();
 		Signature signature = Signature.getInstance("SHA256withECDSA");
 		signature.initSign(keys.getPrivate());
 		signature.update(payload);

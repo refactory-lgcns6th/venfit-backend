@@ -123,6 +123,52 @@ class VendorTablesTests {
 	}
 
 	@Test
+	void refusesToEmptyATableHoweverSmall() throws Exception {
+		// 스펙 스키마가 가리키는 표라 비면 함께 지워진다
+		var empty = Map.of("graph_schema_version", "SELECT 1::BIGINT AS graph_schema_version_id, 'v1' AS version_tag WHERE false");
+		assertThatThrownBy(() -> apply(List.of(full(directory, empty)), true)).hasMessageContaining("graph_schema_version의 1행을 모두");
+		db.rollback();
+		assertThatThrownBy(() -> apply(List.of(delete("financial_record", 1, 200)), false)).hasMessageContaining("financial_record의 200행을 모두");
+		db.rollback();
+		apply(List.of(delete("supply_summary", 1, 200)), false);
+		assertThat(query("SELECT count(*) FROM common_mirror.supply_summary")).isEqualTo("0");
+	}
+
+	@Test
+	void zeroPercentStillAllowsUpToAHundredRows() throws Exception {
+		assertThatThrownBy(() -> new VendorTables(db, directory).apply(List.of(delete("expression", 1, 101)), false, 0))
+			.hasMessageContaining("expression에서 200행 중 101행");
+		db.rollback();
+		// expression을 가리키는 supply_summary 행도 함께 지운다
+		new VendorTables(db, directory).apply(List.of(delete("supply_summary", 1, 200), delete("expression", 1, 100)), false, 0);
+		db.commit();
+		assertThatThrownBy(() -> new VendorTables(db, directory).apply(List.of(delete("expression", 101, 200)), false, 0))
+			.hasMessageContaining("expression의 100행을 모두");
+	}
+
+	@Test
+	void checksEveryVersionEvenWhenALaterOneHidesTheProblem() throws Exception {
+		Path restored = tar(directory, Map.of("expression.upsert.parquet", ROWS + " WHERE i <= 150"));
+		assertThatThrownBy(() -> apply(List.of(delete("expression", 1, 150), restored), false)).hasMessageContaining("expression에서 200행 중 150행");
+		db.rollback();
+
+		String repeated = "SELECT * FROM (VALUES (1::BIGINT, 'a', 1::BIGINT), (1, 'b', 1)) t(id, code, parent)";
+		Path fixed = tar(directory, Map.of("vendor.upsert.parquet", "SELECT 1::BIGINT AS id, 'c' AS code, 1::BIGINT AS parent"));
+		assertRepeated(List.of(tar(directory, Map.of("vendor.upsert.parquet", repeated)), fixed), false);
+		assertRepeated(List.of(full(directory, Map.of("vendor", repeated)), fixed), true);
+	}
+
+	private void assertRepeated(List<Path> files, boolean full) throws SQLException {
+		assertThatThrownBy(() -> apply(files, full))
+			.isInstanceOfSatisfying(SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("23505"));
+		db.rollback();
+	}
+
+	private Path delete(String table, int from, int to) {
+		return tar(directory, Map.of(table + ".delete.parquet", "SELECT i::BIGINT AS id FROM range(%d, %d) t(i)".formatted(from, to + 1)));
+	}
+
+	@Test
 	void refusesUnexpectedFiles() throws Exception {
 		assertThatThrownBy(() -> apply(List.of(tar(directory, Map.of("vendor.parquet", ROWS))), true)).hasMessageContaining("빠진 표");
 		db.rollback();

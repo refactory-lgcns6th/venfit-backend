@@ -33,7 +33,7 @@ class VendorTables {
 			"vendor", "business_registration", "business_status", "source_vendor", "site", "supply_relation", "site_capability", "certification",
 			"financial_record", "expression", "supply_summary");
 
-	/** 이보다 적게 지우면 대량 삭제로 보지 않는다. 작은 표는 몇 줄만 지워도 비율이 크다. */
+	/** 여기까지는 표가 비지 않는 한 대량 삭제로 보지 않는다. 작은 표는 몇 줄만 지워도 비율이 크다. */
 	private static final int SMALL_DELETE = 100;
 
 	record Counts(long insert, long update, long delete) {
@@ -73,18 +73,18 @@ class VendorTables {
 			execute("CREATE TEMP TABLE new_%1$s (LIKE common_mirror.%1$s) ON COMMIT DROP".formatted(table));
 			if (!startsWithFull) {
 				execute("INSERT INTO new_%1$s SELECT * FROM common_mirror.%1$s".formatted(table));
+				addPrimaryKey("new_" + table, table);
 			}
 		}
 		try (Connection duckdb = duckdb()) {
 			for (int i = 0; i < files.size(); i++) {
-				load(duckdb, files.get(i), startsWithFull && i == 0);
+				load(duckdb, files.get(i), startsWithFull && i == 0, maxDeletePercent);
 			}
 		}
 		Map<String, Counts> counts = new LinkedHashMap<>();
 		for (String table : NAMES) {
-			execute("ALTER TABLE new_%s ADD PRIMARY KEY (%s)".formatted(table, keys.get(table))); // 같은 키가 두 번 든 묶음은 여기서 막힌다
 			execute("ANALYZE new_" + table); // 임시 표는 통계가 없어 느린 계획이 나올 수 있다
-			counts.put(table, compare(table, maxDeletePercent));
+			counts.put(table, compare(table));
 		}
 		if (counts.values().stream().anyMatch(c -> c.insert() + c.update() + c.delete() > 0)) {
 			Savepoint before = db.setSavepoint();
@@ -102,7 +102,7 @@ class VendorTables {
 		return counts;
 	}
 
-	private void load(Connection duckdb, Path tar, boolean full) throws SQLException, IOException {
+	private void load(Connection duckdb, Path tar, boolean full, int maxDeletePercent) throws SQLException, IOException {
 		Set<String> allowed = new HashSet<>();
 		for (String table : NAMES) {
 			allowed.addAll(full ? List.of(table + ".parquet") : List.of(table + ".upsert.parquet", table + ".delete.parquet"));
@@ -116,21 +116,47 @@ class VendorTables {
 			String key = keys.get(table);
 			if (full) {
 				copy(duckdb, table + ".parquet", "new_" + table, columns.get(table));
+				addPrimaryKey("new_" + table, table);
+				checkDeletes(table, count("common_mirror." + table), count("common_mirror.%1$s o WHERE NOT EXISTS (SELECT FROM new_%1$s n WHERE n.%2$s = o.%2$s)"
+					.formatted(table, key)), maxDeletePercent);
 				continue;
 			}
+			long before = count("new_" + table);
+			long deleted = 0;
 			if (found.contains(table + ".delete.parquet")) {
 				execute("CREATE TEMP TABLE part ON COMMIT DROP AS SELECT %s FROM common_mirror.%s WHERE false".formatted(key, table));
 				copy(duckdb, table + ".delete.parquet", "part", List.of(key));
-				execute("DELETE FROM new_%1$s n USING part p WHERE n.%2$s = p.%2$s".formatted(table, key));
+				deleted = execute("DELETE FROM new_%1$s n USING part p WHERE n.%2$s = p.%2$s".formatted(table, key));
 				execute("DROP TABLE part");
 			}
 			if (found.contains(table + ".upsert.parquet")) {
 				execute("CREATE TEMP TABLE part (LIKE common_mirror.%s) ON COMMIT DROP".formatted(table));
+				addPrimaryKey("part", table);
 				copy(duckdb, table + ".upsert.parquet", "part", columns.get(table));
 				execute("DELETE FROM new_%1$s n USING part p WHERE n.%2$s = p.%2$s".formatted(table, key));
 				execute("INSERT INTO new_%s SELECT * FROM part".formatted(table));
 				execute("DROP TABLE part");
 			}
+			checkDeletes(table, before, deleted, maxDeletePercent);
+		}
+	}
+
+	/** 같은 키가 두 번 든 파일을 막는다. 합친 뒤에 보면 다음 변경분이 같은 키를 덮어 가려진다. */
+	private void addPrimaryKey(String target, String table) throws SQLException {
+		execute("ALTER TABLE %s ADD PRIMARY KEY (%s)".formatted(target, keys.get(table)));
+	}
+
+	/** 파일마다 바로 앞 버전과 견준다. before와 deleted는 이 파일을 넣기 전 행 수와 지운 행 수. */
+	private void checkDeletes(String table, long before, long deleted, int maxDeletePercent) throws SQLException {
+		// 공급 집계는 고객사가 동의를 철회하면 한꺼번에 빠지는 것이 정상이다
+		if (deleted == 0 || maxDeletePercent >= 100 || table.equals("supply_summary")) {
+			return;
+		}
+		if (count("new_" + table) == 0) {
+			throw SyncException.central("%s의 %d행을 모두 지우는 묶음이라 거부한다".formatted(table, before));
+		}
+		if (deleted > SMALL_DELETE && deleted * 100 > before * maxDeletePercent) {
+			throw SyncException.central("%s에서 %d행 중 %d행을 지우는 묶음이라 거부한다".formatted(table, before, deleted));
 		}
 	}
 
@@ -183,20 +209,15 @@ class VendorTables {
 		Files.delete(parquet);
 	}
 
-	private Counts compare(String table, int maxDeletePercent) throws SQLException {
+	private Counts compare(String table) throws SQLException {
 		String key = keys.get(table);
 		try (Statement statement = db.createStatement(); ResultSet row = statement.executeQuery("""
 				SELECT count(*) FILTER (WHERE o.%2$s IS NULL), count(*) FILTER (WHERE o.%2$s = n.%2$s AND o.* IS DISTINCT FROM n.*),
-				       count(*) FILTER (WHERE n.%2$s IS NULL), count(o.%2$s)
+				       count(*) FILTER (WHERE n.%2$s IS NULL)
 				FROM common_mirror.%1$s o FULL JOIN new_%1$s n ON n.%2$s = o.%2$s
 				""".formatted(table, key))) {
 			row.next();
-			var counts = new Counts(row.getLong(1), row.getLong(2), row.getLong(3));
-			// 공급 집계는 고객사가 동의를 철회하면 한꺼번에 빠지는 것이 정상이다
-			if (!table.equals("supply_summary") && counts.delete() > SMALL_DELETE && counts.delete() * 100 > row.getLong(4) * maxDeletePercent) {
-				throw SyncException.central("%s에서 %d행 중 %d행을 지우는 묶음이라 거부한다".formatted(table, row.getLong(4), counts.delete()));
-			}
-			return counts;
+			return new Counts(row.getLong(1), row.getLong(2), row.getLong(3));
 		}
 	}
 
@@ -259,10 +280,15 @@ class VendorTables {
 		return path.toString().replace('\\', '/').replace("'", "''");
 	}
 
-	private void execute(String sql) throws SQLException {
+	private int execute(String sql) throws SQLException {
 		try (Statement statement = db.createStatement()) {
 			statement.execute(sql);
+			return statement.getUpdateCount();
 		}
+	}
+
+	private long count(String from) throws SQLException {
+		return Long.parseLong(strings("SELECT count(*) FROM " + from).getFirst());
 	}
 
 	private List<String> strings(String sql) throws SQLException {

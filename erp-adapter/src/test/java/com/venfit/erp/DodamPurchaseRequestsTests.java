@@ -63,7 +63,7 @@ class DodamPurchaseRequestsTests {
 
 	enum Scenario {
 		CREATED, MULTILINE, DUPLICATE, DIFFERENT_QTY, CONFLICT_OTHER_SITE, DROPPED, BAD_RESPONSE, SERVER_ERROR,
-		SUBMITTED, APPROVED, CLOSED, CLOSED_OFFSET, DELETED_LINE, NOT_FOUND, LOOKUP_FOUND, LOOKUP_EMPTY, LOOKUP_FAIL
+		SUBMITTED, NO_HISTORY, APPROVED, CLOSED, CLOSED_OFFSET, DELETED_LINE, NOT_FOUND, LOOKUP_FOUND, LOOKUP_EMPTY, LOOKUP_FAIL
 	}
 
 	private static HttpServer erp;
@@ -149,9 +149,10 @@ class DodamPurchaseRequestsTests {
 				};
 				reply(ex, 200, """
 					{"request_no":"%s","approval_state":"%s","closed":%s,
-					"history":[{"seq":1,"action":"submit","happened_at":"%s"}],
+					"history":[%s],
 					"lines":[%s]}
-					""".formatted(PR_NO, state, closed, happenedAt, line));
+					""".formatted(PR_NO, state, closed, scenario == Scenario.NO_HISTORY ? ""
+						: "{\"seq\":1,\"action\":\"submit\",\"happened_at\":\"" + happenedAt + "\"}", line));
 				return;
 			}
 			byte[] bytes = ex.getRequestBody().readAllBytes();
@@ -263,6 +264,11 @@ class DodamPurchaseRequestsTests {
 			.andExpect(jsonPath("$.data.updatedAt").exists())
 			.andExpect(jsonPath("$.data.erpCondition.ready").value(false))
 			.andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"));
+
+		// ERP가 시각을 주지 않으면 만들어 넣지 않는다.
+		scenario = Scenario.NO_HISTORY;
+		detail().andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.updatedAt").value(org.hamcrest.Matchers.nullValue()));
 
 		scenario = Scenario.APPROVED;
 		detail().andExpect(status().isOk())

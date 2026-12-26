@@ -23,6 +23,17 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
+      # 레포가 공개라 DB 설계 SQL은 시크릿에 둔다. 만드는 방법: .github/scripts/db-sql.sh
+      - name: 시험용 DB SQL 풀기
+        env:
+          SQL: ${{ secrets.TEST_DB_SQL }}
+        run: |
+          if [ -z "$SQL" ]; then
+            echo "::warning::TEST_DB_SQL 시크릿이 없어 DB 테이블이 필요한 테스트가 실패합니다."
+            exit 0
+          fi
+          mkdir -p src/test/resources/db/migration
+          printf '%s' "$SQL" | base64 -d | tar -xJ -C src/test/resources/db/migration
       # gradlew나 settings.gradle이 있는 폴더를 모두 돌린다. gradlew를 빠뜨린 프로젝트도 실패로 잡는다. 시험: .github/tests/check.sh
       - name: 모든 Gradle 프로젝트 빌드·테스트
         run: |

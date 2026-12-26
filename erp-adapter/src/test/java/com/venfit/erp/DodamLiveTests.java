@@ -54,7 +54,7 @@ class DodamLiveTests {
 
 	@DynamicPropertySource
 	static void target(DynamicPropertyRegistry registry) {
-		registry.add("venfit.erp.type", () -> "DODAM");
+		registry.add("venfit.erp.connector", () -> "DODAM");
 		registry.add("venfit.erp.site-code", () -> SITE);
 		registry.add("venfit.mail.address", () -> OUR_MAIL);
 		registry.add("spring.http.serviceclient.dodam.base-url", () -> DODAM);

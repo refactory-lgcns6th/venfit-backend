@@ -228,11 +228,11 @@ class QuoteReviewFixesTests {
 			.andExpect(jsonPath("$.data.status").value("INCOMPLETE"))
 			.andExpect(jsonPath("$.data.missingFields[?(@=='itemMatch')]").exists());
 
-		// 3) 요청 품목명이 포함된 원문으로 확인 -> T-16과 같은 규칙으로 일치, VALID
+		// 3) 요청 품목명과 규격이 포함된 원문으로 확인 -> T-16과 같은 규칙으로 일치, VALID
 		mvc.perform(patch("/api/v1/quotes/{id}/fields", q14)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new Quotes.PatchFieldsRequest(List.of(
-						new Quotes.FieldPatch("rawItemText", "BUYER_CONFIRMED", "글라스 리프트 핀 120mm", "원문 확인"))))))
+						new Quotes.FieldPatch("rawItemText", "BUYER_CONFIRMED", "글라스 리프트 핀 (알루미나 세라믹, φ6 x 120mm)", "원문 확인"))))))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.status").value("VALID"));
 
@@ -576,9 +576,9 @@ class QuoteReviewFixesTests {
 		quotes.patchFields(rejected, new Quotes.PatchFieldsRequest(List.of(new Quotes.FieldPatch("rawItemText", "MISMATCH", null, "다른 품목"))));
 		assertThat(confirm(rejected, "rawItemText", "글라스 리프트 핀 (φ9 x 200mm)").missingFields()).containsExactly("itemMatch");
 
-		UUID alias = extractWithItem(setup.v01(), "리프트핀 유리용 글라스", true, null);
+		UUID alias = extractWithItem(setup.v01(), "리프트핀 유리용 글라스 (알루미나 세라믹, φ6 x 120mm)", true, null);
 		assertThat(quoteStatus(alias)).isEqualTo("VALID");
-		assertThat(confirm(alias, "rawItemText", "리프트핀 유리용 글라스").status()).isEqualTo("VALID");
+		assertThat(confirm(alias, "rawItemText", "리프트핀 유리용 글라스 (알루미나 세라믹, φ6 x 120mm)").status()).isEqualTo("VALID");
 
 		// 확인한 뒤 다른 품목명으로 바꾸면 예전 확인은 남지 않는다
 		confirm(alias, "itemMatch", true);
@@ -628,7 +628,7 @@ class QuoteReviewFixesTests {
 	@Test
 	void hugeExponentsAreRefusedAndWholeDecimalDaysAreRead() throws Exception {
 		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
-		UUID quote = extractWithItem(setup.v14(), "글라스 리프트 핀", null, new Field("10.0", "발주 후 10일 이내 입고", "mail:L5"));
+		UUID quote = extractWithItem(setup.v14(), "글라스 리프트 핀 (알루미나 세라믹, φ6 x 120mm)", null, new Field("10.0", "발주 후 10일 이내 입고", "mail:L5"));
 		assertThat(quoteStatus(quote)).isEqualTo("VALID");
 		for (String name : List.of("finalAmount", "unitPrice", "quotedQty", "moq", "leadTimeDays")) {
 			mvc.perform(patch("/api/v1/quotes/{id}/fields", quote).contentType(MediaType.APPLICATION_JSON)

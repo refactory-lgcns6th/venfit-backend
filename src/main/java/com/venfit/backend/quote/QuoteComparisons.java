@@ -11,6 +11,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
@@ -245,8 +247,9 @@ public class QuoteComparisons {
 		if (req != null && req.calendarKey() != null && req.calendarKey().indexOf('\0') >= 0) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.");
 		}
-		String calendarKey = (req != null && req.calendarKey() != null && !req.calendarKey().isBlank())
+		String requestedKey = (req != null && req.calendarKey() != null && !req.calendarKey().isBlank())
 				? req.calendarKey().trim() : QuoteSupport.DEFAULT_CALENDAR_KEY;
+		BusinessCalendar calendar = businessCalendar();
 
 		UUID rfqId = findRfqId(line.lineId());
 		if (rfqId == null) {
@@ -260,11 +263,18 @@ public class QuoteComparisons {
 			if (quote != null && quote.quoteId() != null) {
 				anyQuote = true;
 			}
-			computed.add(computeRow(vendor, quote, assumedOrderDate, calendarKey, line.requestedDeliveryDate()));
+			computed.add(computeRow(vendor, quote, assumedOrderDate, requestedKey, calendar, line.requestedDeliveryDate()));
 		}
 		if (!anyQuote) {
 			throw new ApiException(ErrorCode.NO_VALID_QUOTE, "받은 견적이 없습니다.");
 		}
+
+		// 영업일 계산에 쓴 달력이 있으면 그 키와 버전을 남긴다.
+		String applied = computed.stream()
+			.filter(r -> r.expectedArrivalDate() != null && "BUSINESS_DAYS".equals(r.arrivalBasis().get("kind")))
+			.flatMap(r -> Stream.of(r.arrivalBasis().get("calendarKey").toString().split(",")))
+			.filter(k -> !k.isEmpty()).distinct().sorted().collect(Collectors.joining(","));
+		String calendarKey = applied.isEmpty() ? requestedKey : applied;
 
 		// 기존 최신 READY 비교표와 견적판 묶음·가정 발주일이 같으면 기존 회차를 반환한다.
 		ComparisonHeader existing = jdbc.sql("""
@@ -297,6 +307,7 @@ public class QuoteComparisons {
 				&& sameRows(existing.quoteComparisonId(), computed)) {
 			return loadComparisonResponse(existing, line);
 		}
+		support.requireUnselected(line.lineId(), null);
 
 		jdbc.sql("""
 				UPDATE venfit.quote_comparison
@@ -417,7 +428,7 @@ public class QuoteComparisons {
 	}
 
 	private ComputedRow computeRow(VendorSlot vendor, ActiveQuote q, LocalDate assumedOrderDate,
-			String calendarKey, LocalDate requestedDeliveryDate) {
+			String calendarKey, BusinessCalendar calendar, LocalDate requestedDeliveryDate) {
 		if (q == null && vendor.repliedWithoutQuote()) {
 			return new ComputedRow(vendor.rfqVendorId(), null, "HOLD", REPLIED_WITHOUT_QUOTE,
 					null, null, "UNKNOWN", null, null, null);
@@ -432,7 +443,7 @@ public class QuoteComparisons {
 					null, null, "UNKNOWN", null, null, null);
 		}
 
-		DeliveryCalc delivery = calculateDelivery(q, assumedOrderDate, calendarKey, requestedDeliveryDate);
+		DeliveryCalc delivery = calculateDelivery(q, assumedOrderDate, calendarKey, calendar, requestedDeliveryDate);
 		boolean isLatestValid = "VALID".equals(q.status()) && q.quoteId().equals(vendor.latestQuoteId());
 
 		if (isLatestValid) {
@@ -472,7 +483,7 @@ public class QuoteComparisons {
 	}
 
 	private DeliveryCalc calculateDelivery(ActiveQuote q, LocalDate assumedOrderDate, String calendarKey,
-			LocalDate requestedDeliveryDate) {
+			BusinessCalendar calendar, LocalDate requestedDeliveryDate) {
 		if (q.deliveryDate() != null) {
 			Map<String, Object> basis = Map.of("kind", "FIXED_DATE", "deliveryDate", q.deliveryDate().toString());
 			return new DeliveryCalc("FIXED_DATE", q.deliveryDate(), basis,
@@ -490,13 +501,17 @@ public class QuoteComparisons {
 						meetsRequested(arrival, requestedDeliveryDate), null);
 			}
 			if ("BUSINESS_DAYS".equals(q.leadTimeBasis())) {
-				// shortcut: 휴일 달력이 아직 없어 영업일 납기를 HOLD로 둔다, app_config 휴일 달력 연동 시 영업일 계산으로 교체
+				var arrival = calendar.arrive(assumedOrderDate, q.leadTimeDays());
 				Map<String, Object> basis = new LinkedHashMap<>();
 				basis.put("kind", "BUSINESS_DAYS");
 				basis.put("assumedOrderDate", assumedOrderDate.toString());
 				basis.put("leadTimeDays", q.leadTimeDays());
-				basis.put("calendarKey", calendarKey);
-				return new DeliveryCalc("LEAD_DAYS", null, basis, null, "영업일 휴일 달력 미지원으로 보류");
+				if (arrival == null) {
+					return new DeliveryCalc("LEAD_DAYS", null, basis, null, "영업일 달력이 없어 보류");
+				}
+				basis.put("calendarKey", arrival.calendarKey());
+				return new DeliveryCalc("LEAD_DAYS", arrival.date(), basis,
+						meetsRequested(arrival.date(), requestedDeliveryDate), null);
 			}
 			Map<String, Object> basis = new LinkedHashMap<>();
 			basis.put("kind", "UNKNOWN");
@@ -506,6 +521,13 @@ public class QuoteComparisons {
 			return new DeliveryCalc("UNKNOWN", null, basis, null, "납기 기준(달력일·영업일) 불명");
 		}
 		return new DeliveryCalc("UNKNOWN", null, null, null, null);
+	}
+
+	private BusinessCalendar businessCalendar() {
+		return BusinessCalendar.of(jdbc.sql("SELECT config_key, value::text AS value, version FROM venfit.app_config WHERE tenant_id = ? AND config_key LIKE ?")
+			.params(support.tenantId(), BusinessCalendar.PREFIX + "%")
+			.query((rs, i) -> new BusinessCalendar.Entry(rs.getString("config_key"), support.parseAny(rs.getString("value")), rs.getInt("version")))
+			.list());
 	}
 
 	private static Boolean meetsRequested(LocalDate expectedArrival, LocalDate requestedDeliveryDate) {

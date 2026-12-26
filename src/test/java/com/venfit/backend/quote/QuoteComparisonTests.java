@@ -1,6 +1,7 @@
 package com.venfit.backend.quote;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -16,9 +17,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
 
 import com.venfit.backend.IntegrationTest;
+import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.temp.TempCommon;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -177,7 +181,7 @@ class QuoteComparisonTests {
 			.andExpect(jsonPath("$.data.rows[2].finalAmount").doesNotExist())
 			.andExpect(jsonPath("$.data.rows[2].expectedArrivalDate").value("2027-01-13"));
 
-		// V14에 영업일 납기 회신 -> 휴일 달력 미지원으로 HOLD
+		// V14에 영업일 납기 회신 -> 영업일 달력이 없으면 HOLD
 		UUID bizMail = QuoteFixtures.insertReply(jdbc, setup.v14(), "<biz-days@test>", "sales@v14.example", "RE",
 				"""
 				견적번호: V14-BIZ
@@ -196,6 +200,43 @@ class QuoteComparisonTests {
 			.andExpect(jsonPath("$.data.versionNo").value(2))
 			.andExpect(jsonPath("$.data.rows[0].inclusion").value("HOLD"))
 			.andExpect(jsonPath("$.data.rows[0].expectedArrivalDate").doesNotExist());
+
+		// 달력이 들어오면 휴일을 빼고 계산하고 적용한 달력의 버전을 남긴다
+		jdbc.sql("INSERT INTO venfit.app_config (config_key, tenant_id, value, version) VALUES ('business_calendar/2027', ?, '[{\"date\": \"2027-01-06\", \"name\": \"임시공휴일\"}]', 2)")
+			.param(QuoteFixtures.TENANT)
+			.update();
+		mvc.perform(post("/api/v1/purchase-request-lines/{id}/comparisons", QuoteFixtures.LINE)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"assumedOrderDate\":\"2027-01-01\"}"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.versionNo").value(3))
+			.andExpect(jsonPath("$.data.calendarKey").value("business_calendar/2027:v2"))
+			.andExpect(jsonPath("$.data.rows[0].inclusion").value("INCLUDED"))
+			.andExpect(jsonPath("$.data.rows[0].expectedArrivalDate").value("2027-01-18"));
+	}
+
+	/** 선정했거나 닫힌 품목행은 새 회차를 만들지 않고, 같은 조건의 기존 회차와 조회만 준다. */
+	@Test
+	void selectedOrClosedLineKeepsItsComparisons() throws Exception {
+		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
+		extractFromResource(setup.v14(), "reply_V14.json", OffsetDateTime.now(ZoneOffset.UTC), false);
+		var same = new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null);
+		var other = new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 4), null);
+		var made = comparisons.compareForBuyer(QuoteFixtures.LINE, same);
+		QuoteFixtures.confirmSelection(jdbc, setup.v14());
+		assertThat(comparisons.compareForBuyer(QuoteFixtures.LINE, same).quoteComparisonId()).isEqualTo(made.quoteComparisonId());
+		assertRefused(other, ErrorCode.ALREADY_SELECTED);
+		jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED' WHERE purchase_request_line_id = ?").param(QuoteFixtures.LINE).update();
+		assertRefused(other, ErrorCode.LINE_CLOSED);
+		assertThat(comparisons.latestForTool(QuoteFixtures.LINE, QuoteFixtures.LINE).quoteComparisonId()).isEqualTo(made.quoteComparisonId());
+		assertThat(jdbc.sql("SELECT count(*) FROM venfit.quote_comparison WHERE kind = 'COMPARISON'").query(Integer.class).single()).isEqualTo(1);
+	}
+
+	private void assertRefused(QuoteComparisons.CompareRequest req, ErrorCode code) {
+		for (ThrowingCallable call : List.<ThrowingCallable>of(
+				() -> comparisons.compareForBuyer(QuoteFixtures.LINE, req), () -> comparisons.compareForTool(QuoteFixtures.LINE, req, QuoteFixtures.LINE))) {
+			assertThatThrownBy(call).isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(code));
+		}
 	}
 
 	@Test

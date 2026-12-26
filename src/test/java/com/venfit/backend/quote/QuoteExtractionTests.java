@@ -117,7 +117,48 @@ class QuoteExtractionTests {
 		};
 		assertThat(extractOne(setup.v14(), ITEM + "단가: 98,000원" + DELIVERY)).isEqualTo("INCOMPLETE");
 		assertThat(extractOne(setup.v01(), "품목: 완전히 다른 볼트\n수량: 2 EA\n합계: 196,000원" + DELIVERY)).isEqualTo("INCOMPLETE");
-		assertThat(extractOne(setup.v16(), "품목: 글라스 리프트핀 120mm\n수량: 2 EA\n합계: 196,000원" + DELIVERY)).isEqualTo("VALID");
+		assertThat(extractOne(setup.v16(), "품목: 글라스 리프트핀 (알루미나 세라믹, φ6 x 120mm)\n수량: 2 개\n합계: 196,000원" + DELIVERY)).isEqualTo("VALID");
+	}
+
+	/** 규격이 빠지거나 다르면 담당자가 품목을 확인해야 유효하다. */
+	@ParameterizedTest
+	@ValueSource(strings = { "글라스 리프트 핀", "글라스 리프트 핀 (알루미나 세라믹, φ60 x 120mm)", "MAT-100110 글라스 리프트 핀" })
+	void missingOrDifferentSpecWaitsForTheBuyer(String item) {
+		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
+		assertThat(extractOne(setup.v14(), "품목: " + item + "\n수량: 2 EA\n합계: 196,000원" + DELIVERY)).isEqualTo("INCOMPLETE");
+		var quote = jdbc.sql("SELECT quote_id, missing_fields, item_match ->> 'reason' AS reason FROM venfit.quote").query((rs, i) -> {
+			assertThat(rs.getArray("missing_fields").getArray()).isEqualTo(new String[] { "itemMatch" });
+			assertThat(rs.getString("reason")).contains("규격");
+			return rs.getObject("quote_id", UUID.class);
+		}).single();
+		assertThat(quotes.patchFields(quote, new Quotes.PatchFieldsRequest(java.util.List.of(new Quotes.FieldPatch("itemMatch", "BUYER_CONFIRMED", true, "업체에 확인")))).status())
+			.isEqualTo("VALID");
+	}
+
+	/** 막힌 첨부가 견적서일 수 있으면 본문을 읽지 않고 담당자가 값을 채운다. 서명 그림은 막지 않는다. */
+	@Test
+	void blockedDocumentWaitsForTheBuyer() {
+		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
+		String blocked = "{\"name\":\"%s\",\"scanStatus\":\"BLOCKED\",\"allowed\":false,\"blockedReason\":\"PDF 파일만 사용할 수 있습니다.\"}";
+		UUID mail = QuoteFixtures.insertReply(jdbc, setup.v14(), "<xlsx@test>", "sales@v14.example", "RE", ITEM + "합계: 196,000원" + DELIVERY, "QUOTE",
+				OffsetDateTime.now(ZoneOffset.UTC), false, "[" + blocked.formatted("견적서.xlsx") + "]");
+		UUID quote = quotes.open(mail);
+		quotes.extract(quote, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
+		var shown = quotes.detail(quote);
+		assertThat(shown.convertStatus()).isEqualTo("BLOCKED");
+		assertThat(shown.status()).isEqualTo("INCOMPLETE");
+		assertThat(shown.finalAmount()).isNull();
+		assertThat(shown.missingFields()).containsExactly("itemMatch", "quotedQty", "uom", "finalAmount", "delivery");
+		var filled = java.util.stream.Stream.of(java.util.Map.entry("itemMatch", true), java.util.Map.entry("quotedQty", 2), java.util.Map.entry("uom", "EA"),
+				java.util.Map.entry("finalAmount", 196000), java.util.Map.entry("deliveryDate", "2027-01-20"))
+			.map(e -> new Quotes.FieldPatch(e.getKey(), "BUYER_CONFIRMED", e.getValue(), "엑셀 원문 확인")).toList();
+		assertThat(quotes.patchFields(quote, new Quotes.PatchFieldsRequest(filled)).status()).isEqualTo("VALID");
+
+		UUID signed = QuoteFixtures.insertReply(jdbc, setup.v01(), "<logo@test>", "sales@hangyeol.example", "RE", ITEM + "합계: 196,000원" + DELIVERY, "QUOTE",
+				OffsetDateTime.now(ZoneOffset.UTC), false, "[" + blocked.formatted("image001.PNG") + "]");
+		UUID read = quotes.open(signed);
+		quotes.extract(read, new Quotes.ExtractRequest(null, signed), QuoteFixtures.LINE);
+		assertThat(quoteStatus(read)).isEqualTo("VALID");
 	}
 
 	private String extractOne(UUID vendor, String body) {

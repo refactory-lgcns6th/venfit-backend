@@ -135,30 +135,22 @@ class QuoteSupport {
 
 	/** correctableVendorId가 ERP에 다르게 접수된 업체이면 선정한 뒤에도 연다. 정정해 보낼 견적의 빠진 값을 채워야 전송이 끝난다. */
 	LineInfo lockLineForQuoteChange(UUID lineId, String buyerEmpNo, UUID correctableVendorId) {
-		var row = jdbc.sql("""
-				SELECT l.purchase_request_line_id, l.purchase_request_id, pr.buyer_emp_no,
-				       l.erp_item_code, l.item_name, l.specs::text AS specs,
-				       COALESCE(l.erp_qty, l.requested_qty) AS basis_qty,
-				       COALESCE(l.erp_uom, l.requested_uom) AS basis_uom,
-				       l.requested_delivery_date,
-				       l.closed_at IS NOT NULL AS line_closed,
-				       pr.deleted_at IS NOT NULL AS pr_deleted,
-				       pr.status AS pr_status
+		LineInfo line = lockLine(lineId, buyerEmpNo);
+		requireUnselected(lineId, correctableVendorId);
+		return line;
+	}
+
+	/** 잠근 품목행이 닫히거나 선정을 마쳤으면 새 견적 자료를 만들지 않는다. */
+	void requireUnselected(UUID lineId, UUID correctableVendorId) {
+		boolean closed = jdbc.sql("""
+				SELECT l.closed_at IS NOT NULL OR pr.deleted_at IS NOT NULL OR pr.status IN ('DELETED', 'CANCELLED')
 				FROM venfit.purchase_request_line l
 				JOIN venfit.purchase_request pr ON pr.purchase_request_id = l.purchase_request_id
-				WHERE l.purchase_request_line_id = ? AND l.tenant_id = ? AND pr.buyer_emp_no = ?
-				FOR UPDATE OF l""")
-			.params(lineId, tenantId(), buyerEmpNo)
-			.query((rs, i) -> new LockedLineState(
-					mapLine(rs, i),
-					rs.getBoolean("line_closed"),
-					rs.getBoolean("pr_deleted"),
-					rs.getString("pr_status")))
-			.optional()
-			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "품목행을 찾을 수 없습니다."));
-
-		if (row.lineClosed() || row.prDeleted()
-				|| "DELETED".equals(row.prStatus()) || "CANCELLED".equals(row.prStatus())) {
+				WHERE l.purchase_request_line_id = ? AND l.tenant_id = ?""")
+			.params(lineId, tenantId())
+			.query(Boolean.class)
+			.single();
+		if (closed) {
 			throw new ApiException(ErrorCode.LINE_CLOSED, "닫히거나 삭제된 품목행입니다.");
 		}
 		int confirmed = jdbc.sql("""
@@ -170,7 +162,6 @@ class QuoteSupport {
 		if (confirmed > 0 && !correcting(lineId, correctableVendorId)) {
 			throw new ApiException(ErrorCode.ALREADY_SELECTED, "이미 업체 선정이 완료된 품목행입니다.");
 		}
-		return row.line();
 	}
 
 	/** 아직 끝나지 않은 전송 묶음에서 이 업체의 마지막 접수가 보낸 것과 다른지. */
@@ -296,9 +287,6 @@ class QuoteSupport {
 			BigDecimal basisQty,
 			String basisUom,
 			LocalDate requestedDeliveryDate) {
-	}
-
-	private record LockedLineState(LineInfo line, boolean lineClosed, boolean prDeleted, String prStatus) {
 	}
 
 	public record Mismatch(String name, String mailValue, String mailLocation, String pdfValue, String pdfLocation) {

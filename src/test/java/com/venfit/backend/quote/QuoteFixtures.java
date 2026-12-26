@@ -67,6 +67,17 @@ final class QuoteFixtures {
 		return mailId;
 	}
 
+	/** 선정을 마친 품목행으로 만든다. */
+	static void confirmSelection(JdbcClient jdbc, UUID rfqVendorId) {
+		jdbc.sql("""
+				INSERT INTO venfit.quote_comparison (tenant_id, purchase_request_line_id, version_no, kind, basis_qty, basis_uom, assumed_order_date, calendar_key, status,
+				    selected_rfq_vendor_id, selected_quote_id, selection_reason, selected_by, selected_at)
+				SELECT tenant_id, ?, 99, 'FINAL_REVIEW', 2, 'EA', '2027-01-01', 'KR_DEFAULT:v1', 'CONFIRMED', rfq_vendor_id, latest_quote_id, '시험', 'P20101', now()
+				FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?""")
+			.params(LINE, rfqVendorId)
+			.update();
+	}
+
 	static Map<?, ?> readReplyJson(JsonMapper json, String resourceName) throws Exception {
 		try (InputStream in = QuoteFixtures.class.getResourceAsStream("/quote/" + resourceName)) {
 			if (in == null) {

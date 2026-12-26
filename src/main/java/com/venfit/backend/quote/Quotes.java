@@ -151,7 +151,10 @@ public class Quotes {
 		}
 
 		PdfAttachment pdf = findAllowedPdf(mail.attachments());
-		String convertStatus = pdf.allowed() ? "PENDING" : "CONVERTED";
+		String convertStatus = pdf.allowed() ? "PENDING" : hasBlockedDocument(mail.attachments()) ? "BLOCKED" : "CONVERTED";
+		// 견적서일 수 있는 첨부가 막혔으면 본문만 읽어 유효로 만들지 않는다. 담당자가 원문을 보고 값을 채운다(U-127).
+		boolean blocked = "BLOCKED".equals(convertStatus);
+		String[] missing = blocked ? evaluateValidity(false, null, null, null, null, null, null, null, null, Map.of()).missingFields().toArray(String[]::new) : null;
 		UUID firstQuoteId = null;
 
 		for (UUID rfqVendorId : vendorIds) {
@@ -204,12 +207,12 @@ public class Quotes {
 					INSERT INTO venfit.quote (
 					    tenant_id, rfq_vendor_id, version_no, prev_quote_id, relation,
 					    mail_message_id, raw_doc_id, convert_status,
-					    source_locations, field_status, status, is_latest, late_decision,
+					    source_locations, field_status, status, missing_fields, is_latest, late_decision,
 					    created_at, updated_at
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}'::jsonb, '{}'::jsonb, 'REVIEWING', false, ?, clock_timestamp(), clock_timestamp())
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}'::jsonb, '{}'::jsonb, ?, ?, false, ?, clock_timestamp(), clock_timestamp())
 					RETURNING quote_id""")
 				.params(tenantId, rfqVendorId, nextVersion, prevQuoteId, relation,
-						mailMessageId, pdf.rawDocId(), convertStatus, lateDecision)
+						mailMessageId, pdf.rawDocId(), convertStatus, blocked ? "INCOMPLETE" : "REVIEWING", missing, lateDecision)
 				.query(UUID.class)
 				.single();
 			if (firstQuoteId == null) {
@@ -806,7 +809,7 @@ public class Quotes {
 				|| patches.stream().anyMatch(p -> "rawItemText".equals(p.name()) && !"BUYER_CONFIRMED".equals(p.status()))) {
 			// 추출기가 다른 품목이라고 한 견적은 품목명을 고쳐도 담당자가 itemMatch를 확인해야 일치다.
 			boolean rejected = itemMatch instanceof Map<?, ?> m && Boolean.FALSE.equals(m.get("extractorMatched"));
-			boolean matched = !rejected && !isMismatch(fieldStatus, "itemMatch") && evaluateItemMatch(rawItemText, line.itemName(), line.erpItemCode(), null, null);
+			boolean matched = !rejected && !isMismatch(fieldStatus, "itemMatch") && evaluateItemMatch(rawItemText, line.itemName(), line.erpItemCode(), line.specs(), null, null);
 			Map<String, Object> nextMap = new LinkedHashMap<>();
 			nextMap.put("matched", matched);
 			nextMap.put("status", rawItemText == null ? "UNVERIFIED" : (matched ? "MATCHED" : "UNMATCHED"));
@@ -1339,7 +1342,7 @@ public class Quotes {
 			fieldStatus.put("finalAmount", Map.of("status", "UNVERIFIED", "reason", "SAME_AS_UNIT_PRICE"));
 		}
 
-		boolean itemMatched = evaluateItemMatch(rawItemText, ctx.itemName(), ctx.erpItemCode(), mail, pdf);
+		boolean itemMatched = evaluateItemMatch(rawItemText, ctx.itemName(), ctx.erpItemCode(), ctx.specs(), mail, pdf);
 		Map<String, Object> itemMatchMap = new LinkedHashMap<>();
 		itemMatchMap.put("matched", itemMatched);
 		itemMatchMap.put("status", rawItemText == null ? "UNVERIFIED" : (itemMatched ? "MATCHED" : "UNMATCHED"));
@@ -1353,6 +1356,9 @@ public class Quotes {
 			itemMatchMap.put("extractorMatched", false);
 		}
 		String matchReason = firstNonNull(mail == null ? null : mail.itemMatchReason(), pdf == null ? null : pdf.itemMatchReason());
+		if (rawItemText != null && !itemMatched && !ItemMatch.specified(rawItemText, ctx.specs())) {
+			matchReason = "요청 규격이 견적에 없거나 다릅니다.";
+		}
 		if (matchReason != null) {
 			itemMatchMap.put("reason", matchReason);
 		}
@@ -1589,7 +1595,12 @@ public class Quotes {
 		return quotedQty != null && uom != null
 				&& basisQty != null && basisUom != null
 				&& quotedQty.compareTo(basisQty) == 0
-				&& uom.equalsIgnoreCase(basisUom);
+				&& unit(uom).equals(unit(basisUom));
+	}
+
+	private static String unit(String uom) {
+		String unit = uom.trim().toLowerCase(Locale.ROOT);
+		return "개".equals(unit) ? "ea" : unit;
 	}
 
 	private static boolean isItemMatched(Object itemMatch, Map<String, Object> fieldStatus) {
@@ -1949,7 +1960,7 @@ public class Quotes {
 		}
 	}
 
-	private static boolean evaluateItemMatch(String rawItemText, String itemName, String erpItemCode, Fields mail, Fields pdf) {
+	private static boolean evaluateItemMatch(String rawItemText, String itemName, String erpItemCode, Object specs, Fields mail, Fields pdf) {
 		if (rawItemText == null || rawItemText.isBlank()) {
 			return false;
 		}
@@ -1958,19 +1969,7 @@ public class Quotes {
 		if (Boolean.FALSE.equals(byMail) || Boolean.FALSE.equals(byPdf)) {
 			return false;
 		}
-		String rawNorm = normalizeCompact(rawItemText);
-		if (itemName != null && !itemName.isBlank() && rawNorm.contains(normalizeCompact(itemName))) {
-			return true;
-		}
-		if (erpItemCode != null && !erpItemCode.isBlank() && rawNorm.contains(normalizeCompact(erpItemCode))) {
-			return true;
-		}
-		// 표기가 조금 다른 품목명은 추출기가 같다고 하고 품목명 단어의 절반 이상이 원문에 있을 때만 같은 품목으로 본다.
-		if (itemName == null || itemName.isBlank() || byMail == null && byPdf == null) {
-			return false;
-		}
-		List<String> words = List.of(itemName.trim().split("\\s+"));
-		return words.stream().filter(w -> rawNorm.contains(normalizeCompact(w))).count() * 2 >= words.size();
+		return ItemMatch.named(rawItemText, itemName, erpItemCode, byMail != null || byPdf != null) && ItemMatch.specified(rawItemText, specs);
 	}
 
 	private static void recordMismatch(String name, String mailVal, String mailLoc, String pdfVal, String pdfLoc,
@@ -2009,10 +2008,6 @@ public class Quotes {
 		return s.trim().replaceAll("\\s+", " ");
 	}
 
-	private static String normalizeCompact(String s) {
-		return s.toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
-	}
-
 	@SafeVarargs
 	private static <T> T firstNonNull(T... values) {
 		for (T v : values) {
@@ -2048,6 +2043,14 @@ public class Quotes {
 		return new PdfAttachment(false, null);
 	}
 
+	/** 막힌 첨부가 견적서일 수 있는지. */
+	// shortcut: 서명에 붙는 그림까지 막히지 않게 이름으로 그림을 뺀다, 첨부 검사기가 생기면 그 판단을 쓴다
+	private boolean hasBlockedDocument(String attachmentsJson) {
+		return support.parseAny(attachmentsJson) instanceof List<?> list && list.stream()
+			.anyMatch(item -> item instanceof Map<?, ?> map && "BLOCKED".equals(map.get("scanStatus"))
+					&& !String.valueOf(map.get("name")).toLowerCase(Locale.ROOT).matches(".*\\.(png|jpe?g|gif|bmp|webp|svg)"));
+	}
+
 	private static String firstString(Map<?, ?> map, String... keys) {
 		for (String k : keys) {
 			Object v = map.get(k);
@@ -2063,7 +2066,7 @@ public class Quotes {
 				SELECT q.quote_id, q.rfq_vendor_id, q.mail_message_id, q.status, q.convert_status,
 				       l.purchase_request_id, r.purchase_request_line_id,
 				       m.received_at,
-				       l.item_name, l.erp_item_code,
+				       l.item_name, l.erp_item_code, l.specs::text AS specs,
 				       COALESCE(l.erp_qty, l.requested_qty) AS basis_qty,
 				       COALESCE(l.erp_uom, l.requested_uom) AS basis_uom
 				FROM venfit.quote q
@@ -2084,6 +2087,7 @@ public class Quotes {
 					rs.getObject("received_at", OffsetDateTime.class),
 					rs.getString("item_name"),
 					rs.getString("erp_item_code"),
+					support.parseAny(rs.getString("specs")),
 					rs.getBigDecimal("basis_qty"),
 					rs.getString("basis_uom")))
 			.optional()
@@ -2288,7 +2292,7 @@ public class Quotes {
 
 	private record QuoteContext(UUID quoteId, UUID rfqVendorId, UUID mailMessageId, String status, String convertStatus,
 			UUID purchaseRequestId, UUID lineId, OffsetDateTime receivedAt,
-			String itemName, String erpItemCode, BigDecimal basisQty, String basisUom) {
+			String itemName, String erpItemCode, Object specs, BigDecimal basisQty, String basisUom) {
 	}
 
 	record QuoteRow(

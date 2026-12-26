@@ -100,6 +100,28 @@ class FinalReviewTests {
 			.andExpect(jsonPath("$.data.rows[0].vendorName").value("유니진공"));
 	}
 
+	/** 선정이 끝난 품목행에는 새 검토판을 만들지 않는다. */
+	@Test
+	void selectedLineGetsNoNewReview() throws Exception {
+		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now(ZoneOffset.UTC).minusHours(1));
+		extractFromResource(setup.v14(), "reply_V14.json", OffsetDateTime.now(ZoneOffset.UTC).minusHours(3));
+		UUID basis = comparisons.compareForBuyer(QuoteFixtures.LINE, new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null)).quoteComparisonId();
+		QuoteFixtures.confirmSelection(jdbc, setup.v14());
+		mvc.perform(post("/api/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
+				.header("Idempotency-Key", "00000000000000000000000000000199")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"basisQuoteComparisonId\":\"" + basis + "\"}"))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("ALREADY_SELECTED"));
+		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE)
+				.header("X-Pr-Line-Id", QuoteFixtures.LINE)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"basisQuoteComparisonId\":\"" + basis + "\",\"explanations\":[]}"))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("ALREADY_SELECTED"));
+		assertThat(jdbc.sql("SELECT count(*) FROM venfit.quote_comparison WHERE kind = 'FINAL_REVIEW'").query(Integer.class).single()).isEqualTo(1);
+	}
+
 	@Test
 	void incompleteQuotesHaveNoRankAndCheaperLateVendorRanksBehindOnTime() throws Exception {
 		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now(ZoneOffset.UTC).minusDays(1));

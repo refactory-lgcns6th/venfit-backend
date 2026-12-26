@@ -90,6 +90,7 @@ public class FinalReviews {
 			return loadDetailById(latestReady.quoteComparisonId(), tenantId);
 		}
 
+		support.requireUnselected(lineId, null);
 		UUID reviewId = createReviewRows(line, basis, pref, earlyReason, key, buyer.empNo(), Map.of());
 		return loadDetailById(reviewId, tenantId);
 	}
@@ -220,6 +221,7 @@ public class FinalReviews {
 			if (latestReady.confirmed()) {
 				return new PrepareResponse(latestReady.quoteComparisonId(), latestReady.versionNo());
 			}
+			support.requireUnselected(lineId, null);
 			for (Map.Entry<UUID, ExplanationPayload> e : explanationMap.entrySet()) {
 				List<String> ev = e.getValue().evidenceIds();
 				jdbc.sql("""
@@ -233,6 +235,7 @@ public class FinalReviews {
 			return new PrepareResponse(latestReady.quoteComparisonId(), latestReady.versionNo());
 		}
 
+		support.requireUnselected(lineId, null);
 		requireEarlyReason(basis.quoteComparisonId(), null);
 		UUID reviewId = createReviewRows(line, basis, pref, null, null, "final-review.prepare", explanationMap);
 		int versionNo = jdbc.sql("SELECT version_no FROM venfit.quote_comparison WHERE quote_comparison_id = ?")

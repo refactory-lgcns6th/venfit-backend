@@ -35,6 +35,8 @@ public class FakeAdapter {
 	static final Map<String, String[]> SUPPLIERS = Map.of("0000001014", new String[] { "V14", "sales@v14.example" }, "0000001001",
 			new String[] { "V01", "sales@hangyeol.example" }, "0000001016", new String[] { "V16", "sales@v16.example" });
 
+	private static final String LINES = "{\"lineNo\":\"00001\"},{\"lineNo\":\"00002\"}";
+
 	public final List<Call> calls = new CopyOnWriteArrayList<>();
 	/** 요청 키별로 실제로 나간 메일 번호 */
 	final Map<String, String> sent = new ConcurrentHashMap<>();
@@ -151,9 +153,11 @@ public class FakeAdapter {
 				duringPr.run();
 			}
 			switch (pr) {
-				case "APPROVED" -> data(ex, "{\"prNo\":\"" + last + "\",\"lines\":[],\"erpCondition\":{\"ready\":true}}");
+				case "APPROVED" -> pr(ex, last, LINES, "{\"ready\":true}");
+				case "DELETED" -> pr(ex, last, LINES.replace("\"00001\"", "\"00001\",\"deleted\":true"), "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}");
+				case "NO_LINE" -> pr(ex, last, "", "{\"ready\":true}");
 				case "DOWN" -> error(ex, 503, "ERP_UNAVAILABLE");
-				default -> data(ex, "{\"prNo\":\"" + last + "\",\"lines\":[],\"erpCondition\":{\"ready\":false,\"reason\":\"NOT_APPROVED\"}}");
+				default -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}");
 			}
 		}
 		else if (path.equals("/mail/v1/messages")) {
@@ -177,10 +181,20 @@ public class FakeAdapter {
 		else if (result.equals("DOWN")) {
 			error(ex, 503, "MAIL_UNAVAILABLE");
 		}
+		else if (last.length() == 32 && !dodam) {
+			error(ex, 422, "VALIDATION_FAILED"); // VDF는 요청 키로 메일을 찾지 못한다
+		}
+		else if (last.length() == 32 && !sent.containsKey(last)) {
+			data(ex, "{\"messageId\":\"" + last + "\",\"status\":\"UNKNOWN\"}");
+		}
 		else {
 			String rfqNoField = "SENT".equals(result) && !dodam ? ",\"rfqNo\":\"700000000" + last + "\"" : "";
 			data(ex, "{\"messageId\":\"" + last + "\",\"status\":\"" + result + "\"" + rfqNoField + ",\"sentAt\":\"2026-12-26T01:02:03Z\"}");
 		}
+	}
+
+	private static void pr(HttpExchange ex, String prNo, String lines, String condition) throws IOException {
+		data(ex, "{\"prNo\":\"" + prNo + "\",\"lines\":[" + lines + "],\"erpCondition\":" + condition + "}");
 	}
 
 	private void preflight(HttpExchange ex, String body) throws IOException {

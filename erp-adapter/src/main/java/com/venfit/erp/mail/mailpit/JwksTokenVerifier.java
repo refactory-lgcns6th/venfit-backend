@@ -40,6 +40,7 @@ class JwksTokenVerifier implements MailTokenAuthorizer {
 	private static final Duration FETCH_TIMEOUT = Duration.ofSeconds(5);
 	private static final Duration CACHE_TTL = Duration.ofMinutes(5);
 	private static final Duration UNKNOWN_KID_COOLDOWN = Duration.ofSeconds(30);
+	private static final Duration FAILED_FETCH_COOLDOWN = Duration.ofSeconds(5);
 	private static final long LEEWAY_SECONDS = 30L;
 	private static final String DEFAULT_AUDIENCE = "erp-dodam";
 
@@ -51,10 +52,18 @@ class JwksTokenVerifier implements MailTokenAuthorizer {
 	private final Clock clock;
 	private final Duration unknownKidCooldown;
 
+	private record KeyCache(Map<String, RSAPublicKey> keys, Instant expiresAt) {
+
+		RSAPublicKey find(String kid, Instant now) {
+			return now.isBefore(expiresAt) ? keys.get(kid) : null;
+		}
+
+	}
+
 	private final Object cacheLock = new Object();
-	private Map<String, RSAPublicKey> cachedKeys;
+	private volatile KeyCache cache = new KeyCache(Map.of(), Instant.MIN);
 	private Instant lastFetchAt;
-	private Instant cacheExpiresAt;
+	private boolean lastFetchFailed;
 
 	@Autowired
 	JwksTokenVerifier(ObjectMapper json,
@@ -67,9 +76,9 @@ class JwksTokenVerifier implements MailTokenAuthorizer {
 	JwksTokenVerifier(ObjectMapper json, String issuer, String jwksUri, String expectedAudience,
 			Clock clock, Duration unknownKidCooldown) {
 		this.json = json;
-		this.expectedIssuer = issuer == null || issuer.isBlank() ? null : issuer.trim();
+		Assert.state(issuer != null && !issuer.isBlank(), "ERP_TOKEN_JWKS_URL을 쓰려면 ERP_TOKEN_ISSUER가 필요합니다.");
+		this.expectedIssuer = issuer.trim();
 		String resolvedUri = jwksUri == null || jwksUri.isBlank() ? deriveJwksUri(this.expectedIssuer) : jwksUri.trim();
-		Assert.state(resolvedUri != null && !resolvedUri.isBlank(), "JWKS URI 또는 ERP_TOKEN_ISSUER가 필요합니다.");
 		this.jwksUri = URI.create(resolvedUri);
 		this.expectedAudience = expectedAudience == null || expectedAudience.isBlank() ? DEFAULT_AUDIENCE : expectedAudience.trim();
 		this.http = HttpClient.newBuilder()
@@ -106,32 +115,32 @@ class JwksTokenVerifier implements MailTokenAuthorizer {
 		validateClaims(claims, requireWrite);
 	}
 
+	/** 아는 키는 잠금 없이 준다. 인증 서버가 느려도 이미 아는 키로 온 요청은 기다리지 않는다. */
 	private RSAPublicKey resolveKey(String kid) {
 		Instant now = clock.instant();
-		synchronized (cacheLock) {
-			if (cachedKeys == null || cacheExpiresAt == null || !now.isBefore(cacheExpiresAt)) {
-				refreshKeys(now);
-			}
-			RSAPublicKey key = cachedKeys.get(kid);
-			if (key != null) {
-				return key;
-			}
-			if (lastFetchAt == null || !now.isBefore(lastFetchAt.plus(unknownKidCooldown))) {
-				refreshKeys(now);
-				key = cachedKeys.get(kid);
-				if (key != null) {
-					return key;
-				}
-			}
+		RSAPublicKey key = cache.find(kid, now);
+		if (key != null) {
+			return key;
 		}
-		throw ApiException.authRequired();
+		synchronized (cacheLock) {
+			key = cache.find(kid, now);
+			if (key == null && mayFetch(now)) {
+				lastFetchAt = now;
+				lastFetchFailed = true;
+				cache = new KeyCache(fetchJwks(), now.plus(CACHE_TTL));
+				lastFetchFailed = false;
+				key = cache.find(kid, now);
+			}
+			if (key == null) {
+				throw lastFetchFailed ? jwksUnavailable() : ApiException.authRequired();
+			}
+			return key;
+		}
 	}
 
-	private void refreshKeys(Instant now) {
-		Map<String, RSAPublicKey> loaded = fetchJwks();
-		this.cachedKeys = loaded;
-		this.lastFetchAt = now;
-		this.cacheExpiresAt = now.plus(CACHE_TTL);
+	private boolean mayFetch(Instant now) {
+		return lastFetchAt == null
+			|| !now.isBefore(lastFetchAt.plus(lastFetchFailed ? FAILED_FETCH_COOLDOWN : unknownKidCooldown));
 	}
 
 	private Map<String, RSAPublicKey> fetchJwks() {
@@ -231,7 +240,7 @@ class JwksTokenVerifier implements MailTokenAuthorizer {
 		}
 
 		String iss = claims.path("iss").stringValue(null);
-		if (iss == null || iss.isBlank() || (expectedIssuer != null && !expectedIssuer.equals(iss))) {
+		if (!expectedIssuer.equals(iss)) {
 			throw ApiException.authRequired();
 		}
 
@@ -287,9 +296,6 @@ class JwksTokenVerifier implements MailTokenAuthorizer {
 	}
 
 	private static String deriveJwksUri(String issuer) {
-		if (issuer == null || issuer.isBlank()) {
-			return null;
-		}
 		String base = issuer.endsWith("/") ? issuer.substring(0, issuer.length() - 1) : issuer;
 		return base + "/protocol/openid-connect/certs";
 	}

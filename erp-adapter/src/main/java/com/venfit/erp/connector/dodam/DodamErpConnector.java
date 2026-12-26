@@ -87,15 +87,19 @@ class DodamErpConnector implements ErpConnector {
 	private final DodamConfig config;
 	private final ObjectMapper json;
 	private final Duration quoteBatchDeadline;
+	private final Duration quoteCallLimit;
 
 	DodamErpConnector(DodamApi dodam, DodamQuoteApi quoteApi, DodamConfig config, ObjectMapper json,
-			@Value("${venfit.erp.quote-batch-deadline:20s}") Duration quoteBatchDeadline) {
+			@Value("${venfit.erp.quote-batch-deadline:20s}") Duration quoteBatchDeadline,
+			@Value("${spring.http.serviceclient.dodam-quote.connect-timeout}") Duration connectTimeout,
+			@Value("${spring.http.serviceclient.dodam-quote.read-timeout}") Duration readTimeout) {
 		Assert.state(quoteBatchDeadline != null && quoteBatchDeadline.toNanos() > 0, "quote-batch-deadline은 양수여야 합니다.");
 		this.dodam = dodam;
 		this.quoteApi = quoteApi;
 		this.config = config;
 		this.json = json;
 		this.quoteBatchDeadline = quoteBatchDeadline;
+		this.quoteCallLimit = connectTimeout.plus(readTimeout);
 	}
 
 	@Override
@@ -331,7 +335,8 @@ class DodamErpConnector implements ErpConnector {
 		long deadlineNanos = System.nanoTime() + quoteBatchDeadline.toNanos();
 		var results = new ArrayList<Submission>(quotes.size());
 		for (int index = 0; index < quotes.size(); index++) {
-			if (System.nanoTime() - deadlineNanos >= 0) {
+			// 시작한 건이 끝까지 기다려도 배치 시간을 넘지 않을 때만 보낸다.
+			if (index > 0 && deadlineNanos - System.nanoTime() < quoteCallLimit.toNanos()) {
 				quotes.subList(index, quotes.size())
 					.forEach(quote -> results.add(quote.failed("BATCH_DEADLINE_EXCEEDED")));
 				break;
@@ -446,9 +451,6 @@ class DodamErpConnector implements ErpConnector {
 					bizNoByVendor.get(vendorCode), itemCode, completedOn));
 			}
 		}
-		completed.sort(Comparator.comparing(CompletedReceipt::completedOn)
-			.thenComparing(CompletedReceipt::orderNo)
-			.thenComparing(CompletedReceipt::lineNo));
 		return paginateReceipts(completed, cursor, RECEIPT_PAGE_SIZE);
 	}
 
@@ -605,7 +607,7 @@ class DodamErpConnector implements ErpConnector {
 		item.put("offered_qty_milli", toMilli(quote.qty(), 1_000_000_000L));
 		item.put("quoted_total_minor", toKrwMinor(quote.finalAmount(), Long.MAX_VALUE));
 		if (!absent(quote.unitPrice())) {
-			item.put("unit_price_minor", toKrwMinor(quote.unitPrice(), Long.MAX_VALUE));
+			item.put("unit_price_minor", toKrwMinor(quote.unitPrice(), 1_000_000_000L));
 		}
 		if (quote.deliveryDate() != null) {
 			item.put("delivery_on", quote.deliveryDate().toString());

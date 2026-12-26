@@ -75,14 +75,13 @@ class AdapterUnitTests {
 			new CompletedReceipt("IC", "PO3", "1", "V01", "1234567890", "ITM-3", LocalDate.of(2026, 12, 3)));
 		var page1 = ContractValues.paginateReceipts(receipts, null, 2);
 		assertEquals(2, page1.receipts().size());
-		assertEquals("2", page1.nextCursor());
-		var page2 = ContractValues.paginateReceipts(receipts, "2", 2);
-		assertEquals(1, page2.receipts().size());
+		// 앞쪽 행이 사라져도 다음 쪽은 마지막으로 받은 행 뒤에서 이어진다.
+		var page2 = ContractValues.paginateReceipts(receipts.subList(1, 3), page1.nextCursor(), 2);
+		assertEquals(List.of(receipts.get(2)), page2.receipts());
 		assertEquals(null, page2.nextCursor());
-		var pastEnd = ContractValues.paginateReceipts(receipts, "10", 2);
-		assertTrue(pastEnd.receipts().isEmpty());
-		assertEquals(null, pastEnd.nextCursor());
-		assertThrows(ApiException.class, () -> ContractValues.paginateReceipts(receipts, "abc", 2));
+		for (String bad : List.of("2", "abc", "***", "bad-cursor")) {
+			assertThrows(ApiException.class, () -> ContractValues.paginateReceipts(receipts, bad, 2));
+		}
 	}
 
 	private static ErpConnector stubErp(String id, String defaultMail) {

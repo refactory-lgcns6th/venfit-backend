@@ -63,7 +63,7 @@ class NegotiationSupport {
 		return jdbc.sql("""
 				SELECT q.quote_id, q.final_amount, q.unit_price, q.quoted_qty, q.uom, q.delivery_date, q.lead_time_days, q.payment_terms
 				FROM venfit.rfq_vendor v JOIN venfit.quote q ON q.quote_id = v.latest_quote_id
-				WHERE v.rfq_vendor_id = ? AND q.status = 'VALID' AND q.is_latest AND """ + QuoteComparisons.LATEST_SETTLED)
+				WHERE v.rfq_vendor_id = ? AND q.status = 'VALID' AND q.is_latest AND\s""" + QuoteComparisons.LATEST_SETTLED)
 			.param(rfqVendorId)
 			.query(Quote.class)
 			.optional();

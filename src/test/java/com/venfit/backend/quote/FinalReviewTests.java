@@ -233,7 +233,7 @@ class FinalReviewTests {
 				.header("Idempotency-Key", "00000000000000000000000000000129")
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"basisQuoteComparisonId\":\"" + comp1.quoteComparisonId() + "\"}"))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("REASON_REQUIRED"));
 
 		// 협상 중인 업체가 있으면 409 NEGOTIATION_NOT_CLOSED
@@ -321,7 +321,7 @@ class FinalReviewTests {
 		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(badNumReq)))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 
 		// 비교표에 없는 날짜(2027-01-09) -> 422 VALIDATION_FAILED
@@ -330,7 +330,7 @@ class FinalReviewTests {
 		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/final-reviews", QuoteFixtures.LINE).header("X-Pr-Line-Id", QuoteFixtures.LINE)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(badDateReq)))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 	}
 

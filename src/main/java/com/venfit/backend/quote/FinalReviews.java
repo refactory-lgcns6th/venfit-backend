@@ -331,7 +331,7 @@ public class FinalReviews {
 				JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
 				WHERE qcr.quote_comparison_id = ?
 				  AND (qcr.inclusion = 'NO_REPLY' OR qcr.inclusion_reason = ?)
-				  AND CASE WHEN """ + RfqTargets.CONFIRMED + """
+				  AND CASE WHEN\s""" + RfqTargets.CONFIRMED + """
 				           THEN v.reply_deadline ELSE r.reply_deadline END > now()""")
 			.params(basisComparisonId, QuoteComparisons.REPLIED_WITHOUT_QUOTE)
 			.query(Integer.class)

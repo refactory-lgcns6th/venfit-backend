@@ -24,7 +24,13 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+	testImplementation 'com.tngtech.archunit:archunit:1.5.1'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// 컴파일 경고를 오류로 본다. serial은 직렬화를 쓰지 않아, try는 MDC.putCloseable을 잘못 잡아 뺀다
+tasks.withType(JavaCompile).configureEach {
+	options.compilerArgs += ['-Xlint:all,-serial,-try', '-Werror']
 }
 
 tasks.named('test') {

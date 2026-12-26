@@ -316,7 +316,7 @@ class QuoteFieldPatchTests {
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new Quotes.PatchFieldsRequest(List.of(
 						new Quotes.FieldPatch("finalAmount", "BUYER_CONFIRMED", badAmount, "근거"))))))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 	}
 
@@ -332,7 +332,7 @@ class QuoteFieldPatchTests {
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new Quotes.PatchFieldsRequest(List.of(
 						new Quotes.FieldPatch("paymentTerms", "MISMATCH", null, "근거"))))))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 
 		UUID m14a = QuoteFixtures.insertReplyFromResource(jdbc, json, setup.v14(), "reply_V14.json", "QUOTE",
@@ -350,7 +350,7 @@ class QuoteFieldPatchTests {
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new Quotes.PatchFieldsRequest(List.of(
 						new Quotes.FieldPatch("paymentTerms", "MISMATCH", null, "근거"))))))
-			.andExpect(status().isUnprocessableEntity())
+			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 
 		// 근거 누락(MISMATCH·BUYER_CONFIRMED) 및 BUYER_CONFIRMED 값 누락 -> 422 EVIDENCE_REQUIRED
@@ -361,7 +361,7 @@ class QuoteFieldPatchTests {
 			mvc.perform(patch("/api/v1/quotes/{id}/fields", q14b)
 					.contentType(MediaType.APPLICATION_JSON)
 					.content(json.writeValueAsString(new Quotes.PatchFieldsRequest(List.of(bad)))))
-				.andExpect(status().isUnprocessableEntity())
+				.andExpect(status().isUnprocessableContent())
 				.andExpect(jsonPath("$.error.code").value("EVIDENCE_REQUIRED"));
 		}
 
@@ -377,7 +377,7 @@ class QuoteFieldPatchTests {
 			mvc.perform(patch("/api/v1/quotes/{id}/fields", q14b)
 					.contentType(MediaType.APPLICATION_JSON)
 					.content(json.writeValueAsString(body)))
-				.andExpect(status().isUnprocessableEntity())
+				.andExpect(status().isUnprocessableContent())
 				.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 		}
 

@@ -985,7 +985,7 @@ public class TransferDrafts {
 				       m.received_at
 				FROM venfit.rfq_vendor rv
 				LEFT JOIN common_mirror.vendor v ON v.vendor_id = rv.vendor_id
-				LEFT JOIN venfit.quote q ON q.quote_id = rv.latest_quote_id AND """ + QuoteComparisons.LATEST_SETTLED + """
+				LEFT JOIN venfit.quote q ON q.quote_id = rv.latest_quote_id AND\s""" + QuoteComparisons.LATEST_SETTLED + """
 				LEFT JOIN venfit.mail_message m ON m.mail_message_id = q.mail_message_id
 				WHERE rv.rfq_id = ? AND rv.tenant_id = ? AND rv.status <> 'REMOVED'
 				ORDER BY rv.selected_at ASC, rv.rfq_vendor_id ASC""")

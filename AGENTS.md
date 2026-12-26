@@ -4,9 +4,9 @@
 
 ## 이 레포
 
-업무 서비스(Spring Boot). 인증·권한, 업무 API·승인 게이트, 에이전트 도구 API, 이벤트 처리, 동기화, 웹 탐색을 맡음. 에이전트와 DB·ERP·메일 사이의 유일한 문이며, ERP는 직접 부르지 않고 ERP 어댑터(`erp` 레포)의 내부 규격 API만 부름.
+업무 서비스(Spring Boot). 인증·권한, 업무 API·승인 게이트, 에이전트 도구 API, 이벤트 처리, 동기화, 웹 탐색을 맡음. 에이전트와 DB·ERP·메일 사이의 유일한 문이며, ERP는 직접 부르지 않고 ERP 어댑터(`erp-adapter/`, 별도 배포 단위)의 내부 규격 API만 부름.
 
-- 검사: 고친 Gradle 프로젝트 폴더에서 `./gradlew build`. PR에서는 `check`가 모든 Gradle 프로젝트에 같은 명령을 돌림. 지금 CI는 DB를 띄우지 않음. DB가 필요한 테스트를 CI에서 돌리는 방법은 공통 개발 환경(#5)에서 정함.
+- 검사: 고친 Gradle 프로젝트 폴더에서 `./gradlew build`. PR에서는 `check`가 모든 Gradle 프로젝트에 같은 명령을 돌림. 컴파일 경고는 오류로 처리하고, 금지 import는 `ArchitectureTests`가 확인함. 새 Gradle 프로젝트에도 두 가지를 넣음. 지금 CI는 DB를 띄우지 않음. DB가 필요한 테스트를 CI에서 돌리는 방법은 공통 개발 환경(#5)에서 정함.
 
 ## 작업 순서
 

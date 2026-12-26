@@ -1,4 +1,4 @@
-package com.venfit.erp.vdf;
+package com.venfit.erp.connector.vdf;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -28,7 +28,7 @@ final class InboundMime {
 	static byte[] render(JsonNode source) {
 		try {
 			var message = new MimeMessage(SESSION);
-			String sender = header(MailController.field(source, "sender"));
+			String sender = header(VdfMailConnector.field(source, "sender"));
 			String senderName = source.path("sender_name").stringValue(null);
 			var from = new InternetAddress(sender, true);
 			from.validate();
@@ -36,11 +36,11 @@ final class InboundMime {
 				from.setPersonal(header(senderName), UTF8);
 			}
 			message.setFrom(from);
-			message.setSubject(header(MailController.field(source, "subject")), UTF8);
-			message.setSentDate(Date.from(VdfValues.instant(MailController.field(source, "received_at"))));
+			message.setSubject(header(VdfMailConnector.field(source, "subject")), UTF8);
+			message.setSentDate(Date.from(VdfValues.instant(VdfMailConnector.field(source, "received_at"))));
 			copyHeader(message, source, "in_reply_to", "In-Reply-To");
 			copyHeader(message, source, "references", "References");
-			String body = MailController.field(source, "body");
+			String body = VdfMailConnector.field(source, "body");
 			JsonNode files = source.path("attachments");
 			if (files.isEmpty()) {
 				message.setText(body, UTF8);
@@ -63,7 +63,7 @@ final class InboundMime {
 			return bytes.toByteArray();
 		}
 		catch (MessagingException | IOException | IllegalArgumentException e) {
-			throw MailController.unavailable();
+			throw VdfMailConnector.unavailable();
 		}
 	}
 
@@ -71,13 +71,13 @@ final class InboundMime {
 		// VDF의 옛 메일은 첨부 이름만 있고 형식과 내용이 없다. 빈 첨부로 넘겨 회신 수집이 멈추지 않게 한다.
 		String mime = header(file.path("mime_type").stringValue("application/octet-stream"));
 		if (!mime.matches("[\\w.+-]+/[\\w.+-]+")) {
-			throw MailController.unavailable();
+			throw VdfMailConnector.unavailable();
 		}
 		byte[] content = Base64.getDecoder().decode(file.path("content_base64").stringValue(""));
 		var part = new MimeBodyPart();
 		part.setDataHandler(new DataHandler(new ByteArrayDataSource(content, mime)));
 		part.setDisposition(MimeBodyPart.ATTACHMENT);
-		part.setFileName(header(MailController.field(file, "filename")));
+		part.setFileName(header(VdfMailConnector.field(file, "filename")));
 		return part;
 	}
 

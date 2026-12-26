@@ -291,19 +291,33 @@ class MailTests {
 	}
 
 	@Test
-	void refreshesOnlyMailThatHasAlreadyBeenDispatched() throws Exception {
+	void statusIsReadOnlyAndReturnsRfqNoWhenSent() throws Exception {
 		mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
-			.andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("QUEUED"));
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("QUEUED"))
+			.andExpect(jsonPath("$.data.rfqNo").doesNotExist());
 		assertEquals(List.of(), posts);
 		documentState = "unknown";
 		attempts = 1;
 		mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
-			.andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SENT"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("UNKNOWN"))
 			.andExpect(jsonPath("$.data.rfqNo").doesNotExist());
-		assertEquals(List.of(DISPATCH), posts);
-		assertEquals(KEY, json.readTree(payloads.getLast()).path("approval_key").stringValue());
-		assertEquals(3, json.readTree(payloads.getLast()).path("revision").intValue());
+		assertEquals(List.of(), posts);
+		documentState = "accepted";
+		mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("SENT"))
+			.andExpect(jsonPath("$.data.rfqNo").value("7000000107"));
+		assertEquals(List.of(), posts);
 		mvc.perform(get("/mail/v1/messages/8").header("X-ERP-Access-Token", TOKEN)).andExpect(status().isNotFound());
+		mvc.perform(get("/mail/v1/mailboxes/bad mailbox/messages").header("X-ERP-Access-Token", TOKEN))
+			.andExpect(status().isUnprocessableContent())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+		send(POST.replace("\"mailboxId\":\"test\"", "\"mailboxId\":null"))
+			.andExpect(status().isUnprocessableContent())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+		assertEquals(List.of(), posts);
 	}
 
 	@Test

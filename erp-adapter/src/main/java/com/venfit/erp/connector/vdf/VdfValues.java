@@ -1,4 +1,4 @@
-package com.venfit.erp.vdf;
+package com.venfit.erp.connector.vdf;
 
 import java.math.BigDecimal;
 import java.time.DateTimeException;
@@ -14,13 +14,6 @@ import com.venfit.erp.ApiException;
 final class VdfValues {
 
 	private VdfValues() {
-	}
-
-	static String bearer(String token) {
-		if (token == null || token.isBlank()) {
-			throw ApiException.authRequired();
-		}
-		return "Bearer " + token;
 	}
 
 	static String equal(String field, String value) {

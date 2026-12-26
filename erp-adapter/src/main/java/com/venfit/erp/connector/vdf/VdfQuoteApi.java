@@ -1,4 +1,4 @@
-package com.venfit.erp.vdf;
+package com.venfit.erp.connector.vdf;
 
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;

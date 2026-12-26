@@ -275,6 +275,34 @@ class DodamQuotationTests {
 			.andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
 	}
 
+	@Test
+	void allowsLargeUnitPriceAndPreflightsBatchInMemory() throws Exception {
+		String highPrice = LINE.formatted("V100", "V100", "3000000000", ",\"unitPrice\":\"1500000000.00\"");
+		send(highPrice).andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.results[0].status").value("RECEIVED"));
+		assertEquals(1_500_000_000L, json.readTree(payloads.getFirst()).path("lines").path(0).path("unit_price_minor").longValue());
+
+		reset();
+		String preflightBody = """
+			{"prNo":"QP20261225001","quotes":[
+				{"supplierCode":"V100","lineNo":"1","rfqNo":null},
+				{"supplierCode":"V200","lineNo":"1","rfqNo":"RFQ-1"}
+			]}
+			""";
+		mvc.perform(post("/erp/v1/quotations/preflight").header("X-ERP-Access-Token", TOKEN)
+				.contentType("application/json").content(preflightBody))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.results.length()").value(2))
+			.andExpect(jsonPath("$.data.results[0].supplierCode").value("V100"))
+			.andExpect(jsonPath("$.data.results[0].eligible").value(true))
+			.andExpect(jsonPath("$.data.results[0].reason").doesNotExist())
+			.andExpect(jsonPath("$.data.results[1].supplierCode").value("V200"))
+			.andExpect(jsonPath("$.data.results[1].eligible").value(true))
+			.andExpect(jsonPath("$.data.results[1].reason").doesNotExist());
+		assertEquals(List.of(), payloads);
+		assertEquals(List.of(), getPaths);
+	}
+
 	private static String line(String supplier) {
 		return LINE.formatted(supplier, supplier, AMOUNT, "");
 	}

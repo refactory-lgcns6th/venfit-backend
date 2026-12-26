@@ -1,11 +1,11 @@
-package com.venfit.erp.vdf;
+package com.venfit.erp.connector.vdf;
 
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.service.registry.ImportHttpServices;
 
 @Configuration
-@ConditionalOnProperty(name = "venfit.erp.type", havingValue = "VDF")
+@ConditionalOnExpression("'VDF'.equals('${venfit.erp.connector:}') || 'VDF_MAIL'.equals('${venfit.mail.connector:}')")
 @ImportHttpServices(group = "vdf", types = VdfApi.class)
 @ImportHttpServices(group = "vdf-quote", types = VdfQuoteApi.class)
 class VdfConfig {

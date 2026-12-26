@@ -1,5 +1,7 @@
-package com.venfit.erp.dodam;
+package com.venfit.erp.mail.mailpit;
 
+import static com.venfit.erp.port.ContractValues.header;
+import static com.venfit.erp.port.ContractValues.required;
 
 import java.io.EOFException;
 import java.net.SocketException;
@@ -8,7 +10,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -20,9 +25,14 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.erp.ApiException;
-import com.venfit.erp.Data;
+import com.venfit.erp.port.ErpModels.Inbox;
+import com.venfit.erp.port.ErpModels.InboxMail;
+import com.venfit.erp.port.ErpModels.MailAttachment;
+import com.venfit.erp.port.ErpModels.MailResult;
+import com.venfit.erp.port.ErpModels.MailSend;
+import com.venfit.erp.port.MailConnector;
+import com.venfit.erp.port.MailTokenAuthorizer;
 import jakarta.activation.DataHandler;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
@@ -33,27 +43,19 @@ import jakarta.mail.internet.MimeBodyPart;
 import jakarta.mail.internet.MimeMessage;
 import jakarta.mail.internet.MimeMultipart;
 import jakarta.mail.util.ByteArrayDataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.mail.MailAuthenticationException;
 import org.springframework.mail.MailException;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClientException;
 import tools.jackson.databind.JsonNode;
 
-@RestController
-@ConditionalOnProperty(name = "venfit.erp.type", havingValue = "DODAM")
-class DodamMailController {
+@Component
+@ConditionalOnExpression("'MAILPIT'.equals('${venfit.mail.connector:}') || ('${venfit.mail.connector:}'.isEmpty() && 'DODAM'.equals('${venfit.erp.connector:}'))")
+class MailpitMailConnector implements MailConnector {
 
 	static final String MAIL_DOMAIN = "mail.dodam.example";
 	private static final int PAGE_SIZE = 200;
@@ -66,26 +68,31 @@ class DodamMailController {
 
 	private final JavaMailSender mailSender;
 	private final MailpitApi mailpit;
-	private final DodamApi dodam;
-	private final DodamConfig config;
+	private final MailpitConfig config;
+	private final MailTokenAuthorizer authorizer;
 	// shortcut: 프로세스 안의 잠금만 쓴다, 어댑터를 2대 이상 띄우면 분산 잠금(Valkey)으로 바꾼다
 	private final Object[] keyLocks = new Object[64];
 
-	DodamMailController(JavaMailSender mailSender, MailpitApi mailpit, DodamApi dodam, DodamConfig config) {
+	MailpitMailConnector(JavaMailSender mailSender, MailpitApi mailpit, MailpitConfig config,
+			MailTokenAuthorizer authorizer) {
 		this.mailSender = mailSender;
 		this.mailpit = mailpit;
-		this.dodam = dodam;
 		this.config = config;
+		this.authorizer = authorizer;
 		for (int i = 0; i < keyLocks.length; i++) {
 			keyLocks[i] = new Object();
 		}
 	}
 
-	@PostMapping("/mail/v1/messages")
-	Data<MailResult> send(@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
-			@RequestHeader(value = "Idempotency-Key", required = false) String key, @RequestBody MailSend request) {
-		requireValid(token);
-		Prepared mail = validateSend(request, key);
+	@Override
+	public String id() {
+		return "MAILPIT";
+	}
+
+	@Override
+	public MailResult send(String token, String key, MailSend request) {
+		authorizer.verify(token, true);
+		Prepared mail = validateSend(request);
 		String bareId = key + "@" + MAIL_DOMAIN;
 		synchronized (lockFor(key)) {
 			JsonNode existing = findByMessageId(bareId);
@@ -93,7 +100,7 @@ class DodamMailController {
 				if (!matchesExisting(existing, mail)) {
 					throw new ApiException(409, "IDEMPOTENCY_CONFLICT", "같은 요청 키로 다른 내용이 등록되어 있습니다.");
 				}
-				return new Data<>(new MailResult(key, "SENT", null, null));
+				return new MailResult(key, "SENT", null, null);
 			}
 			MimeMessage mime;
 			try {
@@ -103,37 +110,35 @@ class DodamMailController {
 				throw ApiException.validation();
 			}
 			catch (MessagingException e) {
-				return new Data<>(new MailResult(key, "FAILED", null, null)); // 아직 보내지 않았다
+				return new MailResult(key, "FAILED", null, null); // 아직 보내지 않았다
 			}
 			try {
 				mailSender.send(mime);
-				return new Data<>(new MailResult(key, "SENT", null, null));
+				return new MailResult(key, "SENT", null, null);
 			}
 			catch (MailException e) {
-				return new Data<>(new MailResult(key, classifySmtpFailure(e), null, null));
+				return new MailResult(key, classifySmtpFailure(e), null, null);
 			}
 		}
 	}
 
-	@GetMapping("/mail/v1/messages/{messageId}")
-	Data<MailResult> status(@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
-			@PathVariable String messageId) {
-		requireValid(token);
+	@Override
+	public MailResult status(String token, String messageId) {
+		authorizer.verify(token, false);
 		if (!messageId.matches("[0-9a-fA-F]{32}")) {
 			throw ApiException.validation();
 		}
 		JsonNode found = findByMessageId(messageId + "@" + MAIL_DOMAIN);
 		if (found == null) {
-			return new Data<>(new MailResult(messageId, "UNKNOWN", null, null));
+			return new MailResult(messageId, "UNKNOWN", null, null);
 		}
 		Instant sentAt = parseMailInstant(found.path("Created"));
-		return new Data<>(new MailResult(messageId, "SENT", null, sentAt));
+		return new MailResult(messageId, "SENT", null, sentAt);
 	}
 
-	@GetMapping("/mail/v1/mailboxes/{mailboxId}/messages")
-	Data<Inbox> inbox(@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
-			@RequestParam(required = false) String since) {
-		requireValid(token);
+	@Override
+	public Inbox inbox(String token, String mailboxId, String since) {
+		authorizer.verify(token, false);
 		if (since != null && !since.matches("[A-Za-z0-9_-]{1,64}")) {
 			throw ApiException.validation();
 		}
@@ -169,13 +174,12 @@ class DodamMailController {
 			String subject = row.path("Subject").isString() ? row.path("Subject").stringValue() : "";
 			messages.add(new InboxMail(id, from, subject, receivedAt, resolveInReplyTo(headers)));
 		}
-		return new Data<>(new Inbox(messages, lastCursor));
+		return new Inbox(messages, lastCursor);
 	}
 
-	@GetMapping(value = "/mail/v1/messages/{messageId}/raw", produces = "message/rfc822")
-	ResponseEntity<byte[]> raw(@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
-			@PathVariable String messageId) {
-		requireValid(token);
+	@Override
+	public byte[] raw(String token, String messageId) {
+		authorizer.verify(token, false);
 		if (!messageId.matches("[A-Za-z0-9_-]{1,64}")) {
 			throw ApiException.validation();
 		}
@@ -191,23 +195,10 @@ class DodamMailController {
 			if (raw == null) {
 				throw unavailable();
 			}
-			return ResponseEntity.ok().contentType(MediaType.parseMediaType("message/rfc822")).body(raw);
+			return raw;
 		}
 		catch (HttpClientErrorException.NotFound e) {
 			throw notFound();
-		}
-		catch (RestClientException e) {
-			throw unavailable();
-		}
-	}
-
-	/** Mailpit은 토큰을 보지 않으므로 도담 gateway에 가벼운 조회를 보내 토큰이 유효한지 확인한다. 401·403은 그대로 올라간다. */
-	private void requireValid(String token) {
-		try {
-			dodam.listApprovalRequests(config.siteCode(), DodamValues.bearer(token), "venfit-token-check");
-		}
-		catch (HttpClientErrorException.Unauthorized | HttpClientErrorException.Forbidden e) {
-			throw e;
 		}
 		catch (RestClientException e) {
 			throw unavailable();
@@ -269,17 +260,25 @@ class DodamMailController {
 		return newestFirst.reversed();
 	}
 
-	/** 그사이 지워진 메일만 null이다. Mailpit은 저장소를 못 읽을 때도 404를 주므로 목록에서도 없어졌는지 본다. 나머지 실패는 멈춰야 커서가 회신을 건너뛰지 않는다(OPS-02). */
+	/** 그사이 지워진 메일만 null이다. 404여도 단건 조회가 살아 있으면 일시 오류로 본다(OPS-02). */
 	private JsonNode readHeadersOrNull(String id) {
 		JsonNode headers;
 		try {
 			headers = mailpit.headers(id);
 		}
 		catch (HttpClientErrorException.NotFound e) {
-			if (readAllOldestFirst().stream().anyMatch(row -> id.equals(row.path("ID").stringValue("")))) {
+			try {
+				if (mailpit.message(id) != null) {
+					throw unavailable();
+				}
+				return null;
+			}
+			catch (HttpClientErrorException.NotFound deleted) {
+				return null;
+			}
+			catch (RestClientException checkFailed) {
 				throw unavailable();
 			}
-			return null;
 		}
 		catch (RestClientException e) {
 			throw unavailable();
@@ -489,10 +488,14 @@ class DodamMailController {
 		if (value == null || !value.isString() || value.stringValue().isBlank()) {
 			throw unavailable();
 		}
+		String iso = value.stringValue().replace(' ', 'T');
 		try {
-			return DodamValues.instant(value.stringValue(), config.timeZone());
+			if (iso.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+")) {
+				return LocalDateTime.parse(iso).atZone(config.timeZone()).toInstant();
+			}
+			return OffsetDateTime.parse(iso).toInstant();
 		}
-		catch (ApiException e) {
+		catch (DateTimeException e) {
 			throw unavailable();
 		}
 	}
@@ -501,19 +504,19 @@ class DodamMailController {
 		return keyLocks[Math.floorMod(key.toLowerCase(Locale.ROOT).hashCode(), keyLocks.length)];
 	}
 
-	private static Prepared validateSend(MailSend request, String key) {
-		if (key == null || !key.matches("[0-9a-fA-F]{32}") || request.kind() == null || !KINDS.contains(request.kind())
+	private static Prepared validateSend(MailSend request) {
+		if (request.kind() == null || !KINDS.contains(request.kind())
 				|| request.to() == null || request.to().size() != 1) {
 			throw ApiException.validation();
 		}
 		String recipient = request.to().getFirst();
-		if (recipient == null || !recipient.matches(DodamConfig.EMAIL_PATTERN)) {
+		if (recipient == null || !recipient.matches(MailpitConfig.EMAIL_PATTERN)) {
 			throw ApiException.validation();
 		}
 		String subject = normalizeSubject(header(request.subject()));
 		String body = required(request.body());
 		List<PreparedAttachment> attachments = request.attachments() == null ? List.of()
-			: request.attachments().stream().map(DodamMailController::validateAttachment).toList();
+			: request.attachments().stream().map(MailpitMailConnector::validateAttachment).toList();
 		return new Prepared(recipient, subject, body, attachments);
 	}
 
@@ -561,20 +564,6 @@ class DodamMailController {
 		return trimmed;
 	}
 
-	private static String header(String value) {
-		if (required(value).indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
-			throw ApiException.validation();
-		}
-		return value;
-	}
-
-	private static String required(String value) {
-		if (value == null || value.isBlank()) {
-			throw ApiException.validation();
-		}
-		return value;
-	}
-
 	private static ApiException notFound() {
 		return new ApiException(404, "NOT_FOUND", "메일을 찾을 수 없습니다.");
 	}
@@ -583,27 +572,10 @@ class DodamMailController {
 		return new ApiException(503, "MAIL_UNAVAILABLE", "메일 응답을 확인하지 못했습니다.");
 	}
 
-	record MailSend(String kind, String mailboxId, List<String> to, String subject, String body,
-			List<MailAttachment> attachments, Object rfq, String rfqNo) {
+	private record Prepared(String recipient, String subject, String body, List<PreparedAttachment> attachments) {
 	}
 
-	record MailAttachment(String name, String mimeType, String contentBase64) {
-	}
-
-	record Prepared(String recipient, String subject, String body, List<PreparedAttachment> attachments) {
-	}
-
-	record PreparedAttachment(String name, String mimeType, byte[] content) {
-	}
-
-	@JsonInclude(JsonInclude.Include.NON_NULL)
-	record MailResult(String messageId, String status, String rfqNo, Instant sentAt) {
-	}
-
-	record Inbox(List<InboxMail> messages, String nextCursor) {
-	}
-
-	record InboxMail(String messageId, String from, String subject, Instant receivedAt, String inReplyTo) {
+	private record PreparedAttachment(String name, String mimeType, byte[] content) {
 	}
 
 }

@@ -22,7 +22,7 @@
    docker compose exec postgres psql -U venfit -c "SHOW server_version;"
    ```
 
-4. **업무 표 넣기**: 저장소가 공개라 DB v5.6 설계 SQL은 올리지 않는다. 따로 받은 고객사용 02·03·04를 아래 이름으로 `src/test/resources/db/migration/`에 넣고, 파일 안의 `BEGIN;`과 `COMMIT;` 줄을 지운다. `.gitignore`에 있어 커밋되지 않는다. 이 SQL이 없으면 5번의 DB 시험과 6번이 실패한다.
+4. **업무 표 넣기**: 저장소가 공개라 DB v5.6 설계 SQL은 올리지 않는다. `bash .github/scripts/db-sql.sh <DB 설계 폴더>`를 실행하면 아래 작업을 한 번에 한다(Windows는 Git Bash). 직접 하려면 따로 받은 고객사용 02·03·04를 아래 이름으로 `src/test/resources/db/migration/`에 넣고, 파일 안의 `BEGIN;`과 `COMMIT;` 줄을 지운다. `.gitignore`에 있어 커밋되지 않는다. 이 SQL이 없으면 5번의 DB 시험과 6번이 실패한다.
    - 02 → `V202612250001__temp_mirror_v56.sql`
    - 03 → `V202612250002__temp_business_v56.sql`
    - 04 → `V202612250003__temp_login_v56.sql`

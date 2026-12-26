@@ -252,6 +252,16 @@ class MailSendTests extends RfqApiTest {
 	}
 
 	@Test
+	void aVendorWithoutARegistrationNumberHasNoAllowedRecipient() {
+		Draft draft = draft();
+		jdbc.sql("DELETE FROM common_mirror.business_registration WHERE vendor_id = 1014").update();
+		var refused = approve(draft, key());
+		assertThat(refused.status()).isEqualTo(422);
+		assertThat(refused.code()).isEqualTo("RECIPIENT_NOT_ALLOWED");
+		assertThat(ADAPTER.sends()).isEmpty();
+	}
+
+	@Test
 	void nothingIsSavedBeforeEveryCheckPasses() {
 		Draft draft = draft();
 		ADAPTER.pr = "WAIT";

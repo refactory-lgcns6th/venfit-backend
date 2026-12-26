@@ -35,6 +35,7 @@ class DodamMailTests extends RfqApiTest {
 
 	@Test
 	void sendsToTheAddressTheBuyerApprovedWithoutAnRfqNumber() {
+		jdbc.sql("DELETE FROM venfit.tenant_code_map").update();
 		Draft draft = addressed();
 		var sent = approve(draft, key()).data();
 		assertThat(sent.path("status").asString()).isEqualTo("SUCCEEDED");
@@ -42,6 +43,7 @@ class DodamMailTests extends RfqApiTest {
 		assertThat(mail.path("to").get(0).asString()).isEqualTo("buyer@vendor.example");
 		assertThat(mail.path("rfq").isObject()).isFalse();
 		assertThat(count("rfq_vendor WHERE status = 'REPLY_WAIT' AND erp_rfq_no IS NULL")).isEqualTo(1);
+		assertThat(count("tenant_code_map WHERE status = 'CONFIRMED' AND vendor_id = 1014 AND confirmed_by = 'SYSTEM'")).isEqualTo(1);
 		// 번호를 채우려고 다시 부르지 않는다.
 		assertThat(reconcile(sent.path("executionId").asString()).data().path("status").asString()).isEqualTo("SUCCEEDED");
 		assertThat(ADAPTER.sends()).hasSize(1);

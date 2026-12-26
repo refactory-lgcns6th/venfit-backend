@@ -263,6 +263,7 @@ class MailSends {
 			if (!List.of(RecipientCheck.MATCHED, RecipientCheck.NOT_APPLICABLE).contains(suppliers.check(supplier, to))) {
 				throw MailDrafts.notAllowed();
 			}
+			suppliers.register(rfqVendorId, supplier);
 			if (!"RFQ_MAIL".equals(kind)) {
 				if (!suppliers.dodam() && jdbc.sql("SELECT count(erp_rfq_no) FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?").param(rfqVendorId).query(Integer.class).single() == 0) {
 					throw new ApiException(ErrorCode.ERP_NOT_READY, "ERP 견적요청 번호를 아직 확인하지 못했습니다.");

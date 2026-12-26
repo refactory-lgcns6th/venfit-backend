@@ -63,6 +63,25 @@ public class RfqSuppliers {
 		}
 	}
 
+	/** ERP에서 확인한 거래처 코드를 대응표에 남긴다. 등록번호의 업체가 견적요청 업체이면 확정하고, 아니면 담당자가 확인할 후보로 둔다(U-132). 담당자가 정한 대응은 바꾸지 않는다. */
+	void register(UUID rfqVendorId, Supplier supplier) {
+		if (!supplier.registered() || supplier.supplierCode() == null) {
+			return;
+		}
+		jdbc.sql("""
+				INSERT INTO venfit.tenant_code_map (tenant_id, map_kind, source_key, source_text, vendor_id, status, confirmed_by, confirmed_at)
+				SELECT v.tenant_id, 'ERP_VENDOR_CODE', ?, m.vendor_name, b.vendor_id, CASE WHEN b.vendor_id IS NULL THEN 'CANDIDATE' ELSE 'CONFIRMED' END,
+				       CASE WHEN b.vendor_id IS NOT NULL THEN 'SYSTEM' END, CASE WHEN b.vendor_id IS NOT NULL THEN now() END
+				FROM venfit.rfq_vendor v LEFT JOIN common_mirror.vendor m ON m.vendor_id = v.vendor_id
+				LEFT JOIN common_mirror.business_registration b ON b.vendor_id = v.vendor_id AND b.registration_no = ?
+				WHERE v.rfq_vendor_id = ?
+				ON CONFLICT (tenant_id, map_kind, source_scope, source_key) DO UPDATE
+				SET vendor_id = EXCLUDED.vendor_id, status = EXCLUDED.status, confirmed_by = EXCLUDED.confirmed_by, confirmed_at = EXCLUDED.confirmed_at, updated_at = now()
+				WHERE tenant_code_map.status IN ('CANDIDATE', 'NOT_FOUND') AND tenant_code_map.deleted_at IS NULL AND EXCLUDED.status = 'CONFIRMED'""")
+			.params(supplier.supplierCode(), bizNo(rfqVendorId), rfqVendorId)
+			.update();
+	}
+
 	RecipientCheck check(Supplier supplier, List<String> to) {
 		if (dodam()) {
 			return RecipientCheck.NOT_APPLICABLE;

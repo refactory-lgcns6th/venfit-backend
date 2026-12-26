@@ -328,4 +328,36 @@ class MailSendTests extends RfqApiTest {
 		return data.path("executionId").asString();
 	}
 
+	/** 메일을 보낼 때 확인한 ERP 거래처 코드가 대응표에 남아 선정한 업체의 견적을 ERP로 보낼 수 있다. */
+	@Test
+	void keepsTheSupplierCodeFoundInTheErp() {
+		String map = "SELECT source_key || '/' || status || '/' || COALESCE(vendor_id::text, '-') || '/' || COALESCE(confirmed_by, '-') FROM venfit.tenant_code_map WHERE source_key = 'V14'";
+		jdbc.sql("DELETE FROM venfit.tenant_code_map").update();
+		var ids = request(1014L);
+		assertThat(approve(draft(ids.getFirst(), "견적 요청"), key()).status()).isEqualTo(202);
+		assertThat(value(map)).isEqualTo("V14/CONFIRMED/1014/SYSTEM");
+		assertThat(value("SELECT source_text FROM venfit.tenant_code_map")).isEqualTo("유니진공");
+	}
+
+	/** 담당자가 정한 대응은 그대로 두고, 등록번호로 업체를 정하지 못하면 후보로만 남긴다. */
+	@Test
+	void leavesUnclearSupplierCodesToTheBuyer() {
+		String map = "SELECT source_key || '/' || status || '/' || COALESCE(vendor_id::text, '-') || '/' || COALESCE(confirmed_by, '-') FROM venfit.tenant_code_map WHERE source_key = 'V14'";
+		Draft draft = draft();
+		jdbc.sql("UPDATE venfit.tenant_code_map SET vendor_id = 1001, confirmed_by = 'P20101' WHERE source_key = 'V14'").update();
+		ADAPTER.pr = "WAIT";
+		approve(draft, key());
+		assertThat(value(map)).isEqualTo("V14/CONFIRMED/1001/P20101");
+
+		jdbc.sql("DELETE FROM venfit.tenant_code_map").update();
+		// 평가할 때 본 등록번호가 다른 업체의 것이 된 경우
+		jdbc.sql("UPDATE venfit.rfq_vendor SET eval_candidate_id = (SELECT eval_candidate_id FROM venfit.eval_candidate WHERE vendor_id = 1014)").update();
+		jdbc.sql("UPDATE common_mirror.business_registration SET vendor_id = 1001 WHERE registration_no = '0000001014'").update();
+		approve(draft, key());
+		assertThat(value(map)).isEqualTo("V14/CANDIDATE/-/-");
+		jdbc.sql("UPDATE common_mirror.business_registration SET vendor_id = 1014 WHERE registration_no = '0000001014'").update();
+		approve(draft, key());
+		assertThat(value(map)).isEqualTo("V14/CONFIRMED/1014/SYSTEM");
+	}
+
 }

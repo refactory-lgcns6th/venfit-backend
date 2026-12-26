@@ -8,10 +8,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 
 import com.venfit.backend.IntegrationTest;
 import com.venfit.backend.common.ApiException;
@@ -21,10 +24,13 @@ import com.venfit.backend.temp.TempCommon;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
 @IntegrationTest
@@ -131,6 +137,38 @@ class CodeMappingTests {
 		mvc.perform(get("/api/v1/erp-code-mappings")).andExpect(status().isForbidden());
 		TempCommon.user = new CurrentUser("A00001", Set.of(Role.ADMIN));
 		mvc.perform(get("/api/v1/erp-code-mappings")).andExpect(status().isForbidden());
+	}
+
+	/** 개발 DB 시드에도 같은 이름의 업체가 있어 시험이 넣은 번호만 본다. */
+	@ParameterizedTest
+	@Transactional
+	@CsvSource({ "SMC, '1201,1202'", "smc, '1201,1202'", "ＳＭＣ, '1201,1202'", "(주)티테크, '1203,1204,1205,1206,1207,1208'", "(주) 티테크, '1203,1204,1205,1206,1207,1208'",
+			"（주）티테크, '1203,1204,1205,1206,1207,1208'", "티\u3000테크, '1203,1204,1205,1206,1207,1208'", "㈜티테크, '1203,1204,1205,1206,1207,1208'",
+			"티테크(유), '1203,1204,1205,1206,1207,1208'", "(주), ''" })
+	void u132FindsVendorsWrittenDifferently(String sourceText, String expected) throws Exception {
+		vendors(1201, "SMC", "smc", "(주) 티테크", "(주)티테크", "（주）티테크", "티\u3000테크", "㈜티테크", "(유)티테크", "㈜");
+		assertThat(candidates(sourceText).stream().filter(id -> id > 1200).map(String::valueOf).collect(Collectors.joining(","))).isEqualTo(expected);
+	}
+
+	@Test
+	@Transactional
+	void u132ShowsTheFirstTenVendorsInOrder() throws Exception {
+		vendors(1201, Collections.nCopies(12, "한도시험업체").toArray(String[]::new));
+		assertThat(candidates("한도시험업체")).containsExactlyElementsOf(LongStream.rangeClosed(1201, 1210).boxed().toList());
+		assertThat(jdbc.sql("SELECT status FROM venfit.tenant_code_map WHERE source_key = 'V77'").query(String.class).single()).isEqualTo("CANDIDATE");
+	}
+
+	private void vendors(long firstId, String... names) {
+		for (int i = 0; i < names.length; i++) {
+			jdbc.sql("INSERT INTO common_mirror.vendor VALUES (?, ?, 900000001)").params(firstId + i, names[i]).update();
+		}
+	}
+
+	private List<Long> candidates(String sourceText) throws Exception {
+		jdbc.sql("INSERT INTO venfit.tenant_code_map (tenant_id, map_kind, source_key, source_text, status) VALUES (?, 'ERP_VENDOR_CODE', 'V77', ?, 'CANDIDATE')")
+			.params(HandoffFixtures.TENANT, sourceText).update();
+		String body = mvc.perform(get("/api/v1/erp-code-mappings")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+		return json.readTree(body).path("data").path(0).path("candidates").valueStream().map(c -> c.path("vendorId").asLong()).toList();
 	}
 
 	@Test

@@ -7,12 +7,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Page;
+import com.venfit.backend.negotiation.NegotiationMailChecks;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -24,7 +25,6 @@ public class CodeMappings {
 
 	private static final Set<String> MAP_KINDS = Set.of("ERP_ITEM_CODE", "ERP_VENDOR_CODE");
 	private static final Set<String> STATUSES = Set.of("CANDIDATE", "CONFIRMED", "NOT_FOUND", "RELEASED");
-	private static final Pattern VENDOR_NAME_NOISE = Pattern.compile("(\\s|㈜|\\(주\\)|주식회사)+");
 
 	private final JdbcClient jdbc;
 	private final HandoffSupport support;
@@ -80,10 +80,11 @@ public class CodeMappings {
 				.list();
 
 			Page<MapRow> paged = Page.of(rows, pageSize, MapRow::id);
+			Map<String, List<CandidateItem>> vendors = paged.data().stream().anyMatch(r -> "ERP_VENDOR_CODE".equals(r.mapKind())) ? vendorsByName() : Map.of();
 			List<CodeMappingItem> items = paged.data().stream()
 				.map(r -> new CodeMappingItem(
 						r.id(), r.mapKind(), r.sourceKey(), r.sourceText(), r.status(),
-						findCandidates(r.mapKind(), r.sourceText()),
+						findCandidates(r.mapKind(), r.sourceText(), vendors),
 						r.confirmedBy(), r.confirmedAt()))
 				.toList();
 			return new Page<>(items, paged.meta());
@@ -167,29 +168,22 @@ public class CodeMappings {
 		return new ConfirmResponse(row.id(), "CONFIRMED", empNo, now);
 	}
 
-	private List<CandidateItem> findCandidates(String mapKind, String sourceText) {
+	// shortcut: 업체를 모두 읽어 비교한다, 업체가 크게 늘면 정규화한 이름 열로 바꾼다
+	private Map<String, List<CandidateItem>> vendorsByName() {
+		return jdbc.sql("SELECT vendor_id, vendor_name FROM common_mirror.vendor ORDER BY vendor_id")
+			.query((rs, i) -> new CandidateItem(rs.getLong("vendor_id"), null, rs.getString("vendor_name"), null, null))
+			.list()
+			.stream()
+			.collect(Collectors.groupingBy(v -> NegotiationMailChecks.company(v.name())));
+	}
+
+	private List<CandidateItem> findCandidates(String mapKind, String sourceText, Map<String, List<CandidateItem>> vendors) {
 		if (sourceText == null || sourceText.isBlank()) {
 			return List.of();
 		}
 		if ("ERP_VENDOR_CODE".equals(mapKind)) {
-			String normalized = normalizeVendorName(sourceText);
-			if (normalized.isEmpty()) {
-				return List.of();
-			}
-			return jdbc.sql("""
-					SELECT vendor_id, vendor_name
-					FROM common_mirror.vendor
-					WHERE regexp_replace(vendor_name, '(\\s|㈜|\\(주\\)|주식회사)+', '', 'g') = ?
-					ORDER BY vendor_id ASC
-					LIMIT 10""")
-				.param(normalized)
-				.query((rs, i) -> new CandidateItem(
-						rs.getLong("vendor_id"),
-						null,
-						rs.getString("vendor_name"),
-						null,
-						null))
-				.list();
+			String name = NegotiationMailChecks.company(sourceText);
+			return name.isEmpty() ? List.of() : vendors.getOrDefault(name, List.of()).stream().limit(10).toList();
 		}
 		return jdbc.sql("""
 				SELECT term_id, raw_text, context::text AS context
@@ -204,10 +198,6 @@ public class CodeMappings {
 						support.parseMap(rs.getString("context")));
 			})
 			.list();
-	}
-
-	static String normalizeVendorName(String name) {
-		return name == null ? "" : VENDOR_NAME_NOISE.matcher(name).replaceAll("");
 	}
 
 	public record CodeMappingItem(

@@ -92,6 +92,15 @@ class HandoffController {
 		return new Data<>(handoffs.reconcileForUser(draftId));
 	}
 
+	@PostMapping("/erp-transfers/{draftId}/receipts/{handoffReceiptId}/resolve")
+	Data<Handoffs.ManualResolveResponse> resolveUnknown(
+			@PathVariable UUID draftId,
+			@PathVariable UUID handoffReceiptId,
+			@RequestHeader("Idempotency-Key") String idempotencyKey,
+			@RequestBody Handoffs.ManualResolveRequest body) {
+		return new Data<>(handoffs.resolveUnknown(draftId, handoffReceiptId, RfqLines.key(idempotencyKey), body));
+	}
+
 	@PostMapping("/erp-transfers/{draftId}/revoke")
 	Data<Handoffs.RevokeResponse> revoke(
 			@PathVariable UUID draftId,

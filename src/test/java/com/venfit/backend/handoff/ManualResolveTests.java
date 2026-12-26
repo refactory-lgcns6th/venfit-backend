@@ -1,0 +1,743 @@
+package com.venfit.backend.handoff;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.sun.net.httpserver.HttpServer;
+import com.venfit.backend.IntegrationTest;
+import com.venfit.backend.common.CurrentUser;
+import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.temp.TempCommon;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+@IntegrationTest
+class ManualResolveTests {
+
+	static final String SEND_KEY = "11111111111111111111111111111111";
+	static final String RESOLVE_KEY_1 = "22222222222222222222222222222221";
+	static final String RESOLVE_KEY_2 = "22222222222222222222222222222222";
+	static final String RESOLVE_KEY_3 = "22222222222222222222222222222223";
+	static final String RESOLVE_KEY_4 = "22222222222222222222222222222224";
+
+	static HttpServer server;
+	static volatile boolean dropOnSend;
+	static volatile boolean failSubmissions;
+	static volatile Runnable onSubmissionsLookup;
+	static final List<String> submissionTokens = new CopyOnWriteArrayList<>();
+	static final Map<String, Map<String, Object>> submissionOverrides = new ConcurrentHashMap<>();
+	static final Map<String, Map<String, Object>> lastSentByKey = new ConcurrentHashMap<>();
+
+	@DynamicPropertySource
+	static void adapter(DynamicPropertyRegistry registry) throws Exception {
+		JsonMapper mapper = JsonMapper.builder().build();
+		server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		server.createContext("/erp/v1/suppliers", ex -> {
+			String q = ex.getRequestURI().getRawQuery();
+			String code = q != null && q.startsWith("supplierCode=") ? q.substring("supplierCode=".length()) : "";
+			byte[] bytes = ("{\"data\":{\"supplierCode\":\"" + code
+					+ "\",\"registered\":true,\"tradable\":true,\"contactDirectorySupported\":true,\"contacts\":[]}}")
+				.getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			ex.getResponseBody().write(bytes);
+			ex.close();
+		});
+		server.createContext("/erp/v1/quotations/preflight", ex -> {
+			String reqBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+			JsonNode root = mapper.readTree(reqBody);
+			List<Map<String, Object>> results = new ArrayList<>();
+			for (JsonNode q : root.path("quotes")) {
+				results.add(Map.of("supplierCode", q.path("supplierCode").asString(), "eligible", true));
+			}
+			byte[] bytes = mapper.writeValueAsBytes(Map.of("data", Map.of("results", results)));
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			ex.getResponseBody().write(bytes);
+			ex.close();
+		});
+		server.createContext("/erp/v1/purchase-requests/", ex -> {
+			byte[] bytes = "{\"data\":{\"prNo\":\"0010001046\",\"status\":\"Approved\",\"erpCondition\":{\"ready\":true}}}"
+				.getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			ex.getResponseBody().write(bytes);
+			ex.close();
+		});
+		server.createContext("/erp/v1/quotations", ex -> {
+			String reqBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+			JsonNode root = mapper.readTree(reqBody);
+			int seq = 107;
+			List<Map<String, Object>> results = new ArrayList<>();
+			for (JsonNode q : root.path("quotes")) {
+				String key = q.path("transferKey").asString();
+				String supplier = q.path("supplierCode").asString();
+				Map<String, Object> content = new LinkedHashMap<>();
+				content.put("transferKey", key);
+				content.put("supplierCode", supplier);
+				content.put("rfqNo", q.path("rfqNo").asString());
+				content.put("quotedOn", q.path("quotedOn").asString());
+				content.put("lineNo", q.path("lineNo").asString());
+				content.put("uom", q.path("uom").asString());
+				content.put("qty", q.path("qty").asString());
+				content.put("finalAmount", q.path("finalAmount").asString());
+				content.put("leadTimeDays", q.path("leadTimeDays").asInt());
+				lastSentByKey.put(key, content);
+				results.add(Map.of("transferKey", key, "supplierCode", supplier, "status", "RECEIVED",
+						"receiptNo", "8000000" + (seq++), "revision", 1));
+			}
+			if (dropOnSend) {
+				ex.close();
+				return;
+			}
+			byte[] bytes = mapper.writeValueAsBytes(Map.of("data", Map.of("results", results)));
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			ex.getResponseBody().write(bytes);
+			ex.close();
+		});
+		server.createContext("/erp/v1/submissions", ex -> {
+			Runnable hook = onSubmissionsLookup;
+			if (hook != null) {
+				onSubmissionsLookup = null;
+				hook.run();
+			}
+			String token = ex.getRequestHeaders().getFirst("X-ERP-Access-Token");
+			if (token != null) {
+				submissionTokens.add(token);
+			}
+			if (failSubmissions) {
+				byte[] err = "{\"error\":{\"code\":\"ERP_UNAVAILABLE\",\"message\":\"장애\",\"details\":[],\"traceId\":\"\"}}"
+					.getBytes(StandardCharsets.UTF_8);
+				ex.getResponseHeaders().add("Content-Type", "application/json");
+				ex.sendResponseHeaders(503, err.length);
+				ex.getResponseBody().write(err);
+				ex.close();
+				return;
+			}
+			String rawQuery = ex.getRequestURI().getRawQuery();
+			List<String> keys = new ArrayList<>();
+			if (rawQuery != null) {
+				for (String part : rawQuery.split("&")) {
+					if (part.startsWith("transferKeys=")) {
+						for (String k : part.substring("transferKeys=".length()).split(",")) {
+							if (!k.isBlank()) {
+								keys.add(k);
+							}
+						}
+					}
+				}
+			}
+			List<Map<String, Object>> results = new ArrayList<>();
+			int seq = 201;
+			for (String k : keys) {
+				Map<String, Object> sent = lastSentByKey.get(k);
+				String supplier = sent == null ? "V14" : sent.get("supplierCode").toString();
+				Map<String, Object> override = submissionOverrides.get(supplier);
+				if (override != null) {
+					Map<String, Object> item = new LinkedHashMap<>(override);
+					item.put("transferKey", k);
+					item.put("supplierCode", supplier);
+					if ("RECEIVED".equals(item.get("status")) && !item.containsKey("content") && sent != null) {
+						item.put("content", sent);
+					}
+					results.add(item);
+				}
+				else if (sent != null) {
+					results.add(Map.of(
+							"transferKey", k,
+							"supplierCode", supplier,
+							"status", "RECEIVED",
+							"receiptNo", "8000000" + (seq++),
+							"revision", 1,
+							"content", sent));
+				}
+			}
+			byte[] bytes = mapper.writeValueAsBytes(Map.of("data", Map.of("results", results)));
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			ex.getResponseBody().write(bytes);
+			ex.close();
+		});
+		server.start();
+		registry.add("spring.http.serviceclient.erp.base-url", () -> "http://127.0.0.1:" + server.getAddress().getPort());
+	}
+
+	@AfterAll
+	static void stop() {
+		server.stop(0);
+	}
+
+	@Autowired
+	TransferDrafts transferDrafts;
+	@Autowired
+	Handoffs handoffs;
+	@Autowired
+	JdbcClient jdbc;
+	@Autowired
+	MockMvc mvc;
+	@Autowired
+	JsonMapper json;
+
+	@BeforeEach
+	void reset() {
+		dropOnSend = false;
+		failSubmissions = false;
+		onSubmissionsLookup = null;
+		submissionTokens.clear();
+		submissionOverrides.clear();
+		lastSentByKey.clear();
+		TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
+	}
+
+	@AfterEach
+	void restore() {
+		TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
+	}
+
+	private record UnknownSetup(HandoffFixtures.ReadySetup fixtures, TransferDrafts.TransferDraftResponse draft,
+			UUID v14ReceiptId, UUID v01ReceiptId, UUID v16ReceiptId) {
+	}
+
+	/** V14·V01은 RECEIVED(matched=true), V16만 UNKNOWN(PARTIAL) 상태를 만든다. */
+	private UnknownSetup setupPartialWithV16Unknown() {
+		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+		dropOnSend = true;
+		submissionOverrides.put("V16", Map.of("status", "NOT_FOUND"));
+		var out = handoffs.selectAndApprove(HandoffFixtures.LINE, SEND_KEY,
+				new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv14(), "최저가",
+						draft.draftId(), draft.versionNo(), draft.payloadHash()));
+		assertThat(out.status()).isEqualTo("PARTIAL");
+		submissionTokens.clear();
+		return new UnknownSetup(setup, draft,
+				receiptIdOf(setup.rv14()), receiptIdOf(setup.rv01()), receiptIdOf(setup.rv16()));
+	}
+
+	/** 3개 업체 모두 UNKNOWN(EXECUTING) 상태를 만든다. */
+	private UnknownSetup setupAllThreeUnknown() {
+		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+		dropOnSend = true;
+		failSubmissions = true;
+		var out = handoffs.selectAndApprove(HandoffFixtures.LINE, SEND_KEY,
+				new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv14(), "최저가",
+						draft.draftId(), draft.versionNo(), draft.payloadHash()));
+		assertThat(out.status()).isEqualTo("EXECUTING");
+		submissionTokens.clear();
+		return new UnknownSetup(setup, draft,
+				receiptIdOf(setup.rv14()), receiptIdOf(setup.rv01()), receiptIdOf(setup.rv16()));
+	}
+
+	private UUID receiptIdOf(UUID rfqVendorId) {
+		return jdbc.sql("SELECT handoff_receipt_id FROM venfit.handoff_receipt WHERE rfq_vendor_id = ?")
+			.param(rfqVendorId).query(UUID.class).single();
+	}
+
+	@Test
+	void confirmedReceivedWhenA09NotFoundTransitionsToReceivedAndRecordsAudit() throws Exception {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		String note = "ERP 화면에서 접수번호 8000000999 및 금액과 납기를 직접 확인함";
+
+		Logger handoffLogger = (Logger) LoggerFactory.getLogger("com.venfit.backend.handoff");
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		handoffLogger.addAppender(appender);
+		try {
+			mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v16ReceiptId())
+					.header("Idempotency-Key", RESOLVE_KEY_1)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(json.writeValueAsString(new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000999", null, note))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.draftId").value(s.draft().draftId().toString()))
+				.andExpect(jsonPath("$.data.handoffReceiptId").value(s.v16ReceiptId().toString()))
+				.andExpect(jsonPath("$.data.receiptStatus").value("RECEIVED"))
+				.andExpect(jsonPath("$.data.receiptNo").value("8000000999"))
+				.andExpect(jsonPath("$.data.erpRevision").value(1))
+				.andExpect(jsonPath("$.data.matched").value(true))
+				.andExpect(jsonPath("$.data.draftStatus").value("DONE"))
+				.andExpect(jsonPath("$.data.erpLookupStatus").value("NOT_FOUND"))
+				.andExpect(jsonPath("$.data.resolvedBy").value("P20101"))
+				.andExpect(jsonPath("$.data.resolvedAt").isNotEmpty());
+
+			assertThat(submissionTokens).hasSize(1);
+			assertThat(submissionTokens).allSatisfy(tok -> assertThat(tok).doesNotContain("-write"));
+
+			var draftRow = jdbc.sql("SELECT status, completed_at FROM venfit.draft WHERE draft_id = ?")
+				.param(s.draft().draftId()).query().singleRow();
+			assertThat(draftRow.get("status")).isEqualTo("DONE");
+			assertThat(draftRow.get("completed_at")).isNotNull();
+
+			String execStatus = jdbc.sql("SELECT status FROM venfit.execution").query(String.class).single();
+			assertThat(execStatus).isEqualTo("SUCCEEDED");
+
+			var audit = jdbc.sql("""
+					SELECT kind, actor_kind, actor, from_status, to_status, detail::text AS detail
+					FROM venfit.work_record
+					WHERE target_type = 'HANDOFF_RECEIPT' AND target_id = ?""")
+				.param(s.v16ReceiptId()).query().singleRow();
+			assertThat(audit.get("kind")).isEqualTo("STATUS_CHANGED");
+			assertThat(audit.get("actor_kind")).isEqualTo("USER");
+			assertThat(audit.get("actor")).isEqualTo("P20101");
+			assertThat(audit.get("from_status")).isEqualTo("UNKNOWN");
+			assertThat(audit.get("to_status")).isEqualTo("RECEIVED");
+			JsonNode detail = json.readTree(audit.get("detail").toString());
+			assertThat(detail.path("action").asString()).isEqualTo("MANUAL_RESOLVE_RECEIVED");
+			assertThat(detail.path("actor").asString()).isEqualTo("P20101");
+			assertThat(detail.path("idempotency_key").asString()).isEqualTo(RESOLVE_KEY_1);
+			assertThat(detail.path("payload_hash").asString()).isNotBlank();
+			assertThat(detail.path("receipt_no").asString()).isEqualTo("8000000999");
+			assertThat(detail.path("evidence_note").asString()).isEqualTo(note);
+			assertThat(detail.path("erp_lookup_status").asString()).isEqualTo("NOT_FOUND");
+
+			for (ILoggingEvent ev : appender.list) {
+				assertThat(ev.getFormattedMessage()).doesNotContain(note).doesNotContain("token-");
+			}
+		}
+		finally {
+			handoffLogger.detachAppender(appender);
+		}
+	}
+
+	@Test
+	void confirmedReceivedWhenA09UnavailableProceedsWithOperatorValues() throws Exception {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		failSubmissions = true;
+
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v16ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest(
+						"CONFIRMED_RECEIVED", "8000000777", 2, "ERP 장애 중 담당자가 ERP 화면에서 직접 접수번호 확인"))))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.receiptStatus").value("RECEIVED"))
+			.andExpect(jsonPath("$.data.receiptNo").value("8000000777"))
+			.andExpect(jsonPath("$.data.erpRevision").value(2))
+			.andExpect(jsonPath("$.data.matched").value(true))
+			.andExpect(jsonPath("$.data.draftStatus").value("DONE"))
+			.andExpect(jsonPath("$.data.erpLookupStatus").value("UNAVAILABLE"));
+
+		String detailJson = jdbc.sql("""
+				SELECT detail::text FROM venfit.work_record
+				WHERE target_type = 'HANDOFF_RECEIPT' AND target_id = ?""")
+			.param(s.v16ReceiptId()).query(String.class).single();
+		assertThat(json.readTree(detailJson).path("erp_lookup_status").asString()).isEqualTo("UNAVAILABLE");
+	}
+
+	@Test
+	void confirmedReceivedWhenA09ReceivedAdoptsAuthoritativeReceiptAndContentMatch() throws Exception {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		submissionOverrides.put("V16", Map.of("status", "RECEIVED", "receiptNo", "8000000888", "revision", 3));
+
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v16ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest(
+						"CONFIRMED_RECEIVED", "MANUAL-IGNORED", 1, "ERP 화면 확인 후 수동 해소 요청함 (재대조 우선)"))))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.receiptStatus").value("RECEIVED"))
+			.andExpect(jsonPath("$.data.receiptNo").value("8000000888"))
+			.andExpect(jsonPath("$.data.erpRevision").value(3))
+			.andExpect(jsonPath("$.data.matched").value(true))
+			.andExpect(jsonPath("$.data.draftStatus").value("DONE"))
+			.andExpect(jsonPath("$.data.erpLookupStatus").value("RECEIVED"));
+	}
+
+	@Test
+	void confirmedReceivedWhenA09ReceivedWithMismatchedContentSetsMatchedFalseAndCorrectionWait() throws Exception {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		Map<String, Object> badContent = new LinkedHashMap<>();
+		badContent.put("supplierCode", "V16");
+		badContent.put("rfqNo", "7000000109");
+		badContent.put("lineNo", "00001");
+		badContent.put("uom", "EA");
+		badContent.put("qty", "2.000");
+		badContent.put("finalAmount", "999999.00");
+		badContent.put("leadTimeDays", 12);
+		submissionOverrides.put("V16", Map.of("status", "RECEIVED", "receiptNo", "8000000889", "revision", 2, "content", badContent));
+
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v16ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest(
+						"CONFIRMED_RECEIVED", "MANUAL-999", 1, "ERP 화면에서 접수 확인했으나 실제 금액은 재대조 결과 반영"))))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.receiptStatus").value("RECEIVED"))
+			.andExpect(jsonPath("$.data.receiptNo").value("8000000889"))
+			.andExpect(jsonPath("$.data.erpRevision").value(2))
+			.andExpect(jsonPath("$.data.matched").value(false))
+			.andExpect(jsonPath("$.data.draftStatus").value("CORRECTION_WAIT"))
+			.andExpect(jsonPath("$.data.erpLookupStatus").value("RECEIVED"));
+	}
+
+	@Test
+	void confirmedReceivedWhenA09RejectedThrows409WithReasonAndKeepsUnknown() throws Exception {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		submissionOverrides.put("V16", Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_BLOCKED"));
+
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v16ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest(
+						"CONFIRMED_RECEIVED", "8000000999", 1, "담당자 오판으로 접수 확인 시도했으나 실제 ERP 거절"))))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("ALREADY_COMPLETED"))
+			.andExpect(jsonPath("$.error.details[0]").value("SUPPLIER_BLOCKED"));
+
+		String receiptStatus = jdbc.sql("SELECT status FROM venfit.handoff_receipt WHERE handoff_receipt_id = ?")
+			.param(s.v16ReceiptId()).query(String.class).single();
+		assertThat(receiptStatus).isEqualTo("UNKNOWN");
+
+		int auditCount = jdbc.sql("SELECT count(*) FROM venfit.work_record WHERE target_type = 'HANDOFF_RECEIPT' AND target_id = ?")
+			.param(s.v16ReceiptId()).query(Integer.class).single();
+		assertThat(auditCount).isZero();
+	}
+
+	@Test
+	void confirmedNotReceivedUnblocksPatchU129AndReapproveU131() throws Exception {
+		UnknownSetup s = setupPartialWithV16Unknown();
+
+		// UNKNOWN 상태에서는 U-129(PATCH)가 409 TRANSFER_IN_PROGRESS로 막힌다.
+		mvc.perform(patch("/api/v1/erp-transfers/{draftId}", s.draft().draftId())
+				.header("If-Match", s.draft().payloadHash())
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"excluded\":[]}"))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("TRANSFER_IN_PROGRESS"));
+
+		// CONFIRMED_NOT_RECEIVED로 수동 해소 -> A-09 호출 없음(SKIPPED), FAILED + CORRECTION_WAIT
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v16ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest(
+						"CONFIRMED_NOT_RECEIVED", null, null, "ERP 견적 목록 전수 조회 결과 V16 미접수 확인 완료"))))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.receiptStatus").value("FAILED"))
+			.andExpect(jsonPath("$.data.receiptNo").isEmpty())
+			.andExpect(jsonPath("$.data.erpRevision").isEmpty())
+			.andExpect(jsonPath("$.data.matched").isEmpty())
+			.andExpect(jsonPath("$.data.draftStatus").value("CORRECTION_WAIT"))
+			.andExpect(jsonPath("$.data.erpLookupStatus").value("SKIPPED"))
+			.andExpect(jsonPath("$.data.resolvedBy").value("P20101"));
+
+		assertThat(submissionTokens).isEmpty();
+		String rejectReason = jdbc.sql("SELECT reject_reason FROM venfit.handoff_receipt WHERE handoff_receipt_id = ?")
+			.param(s.v16ReceiptId()).query(String.class).single();
+		assertThat(rejectReason).isEqualTo("MANUAL_CONFIRMED_NOT_RECEIVED");
+
+		// U-129(PATCH)가 즉시 풀려 V16만 담은 v2(APPROVAL_WAIT) 생성 가능
+		String v2Body = mvc.perform(patch("/api/v1/erp-transfers/{draftId}", s.draft().draftId())
+				.header("If-Match", s.draft().payloadHash())
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"excluded\":[]}"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.versionNo").value(2))
+			.andExpect(jsonPath("$.data.targets.length()").value(1))
+			.andReturn().getResponse().getContentAsString();
+		String hashV2 = json.readTree(v2Body).path("data").path("payloadHash").asString();
+
+		// U-131(reapprove)도 즉시 풀려 재전송 후 DONE 도달
+		dropOnSend = false;
+		submissionOverrides.clear();
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/approve", s.draft().draftId())
+				.header("Idempotency-Key", "33333333333333333333333333333333")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ReapproveRequest(2, hashV2))))
+			.andExpect(status().isAccepted())
+			.andExpect(jsonPath("$.data.status").value("DONE"));
+	}
+
+	@Test
+	void confirmedNotReceivedUnblocksRevokeU099() throws Exception {
+		UnknownSetup s = setupAllThreeUnknown();
+
+		// UNKNOWN 상태에서는 U-099(revoke)가 409 TRANSFER_IN_PROGRESS로 막힌다.
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/revoke", s.draft().draftId())
+				.header("Idempotency-Key", "44444444444444444444444444444441")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"reason\":\"전송 철회 요청\"}"))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("TRANSFER_IN_PROGRESS"));
+
+		// 3건 모두 CONFIRMED_NOT_RECEIVED 해소 -> execution=FAILED, draft=CORRECTION_WAIT
+		var req = new Handoffs.ManualResolveRequest("CONFIRMED_NOT_RECEIVED", null, null, "ERP 전송 실패 확인 및 미접수 확정 완료");
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(req)))
+			.andExpect(status().isOk());
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v01ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_2)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(req)))
+			.andExpect(status().isOk());
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v16ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_3)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(req)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.draftStatus").value("CORRECTION_WAIT"));
+
+		assertThat(jdbc.sql("SELECT status FROM venfit.execution").query(String.class).single()).isEqualTo("FAILED");
+
+		// U-099(revoke)가 즉시 풀려 WITHDRAWN 성공
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/revoke", s.draft().draftId())
+				.header("Idempotency-Key", "44444444444444444444444444444442")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"reason\":\"전송 미접수 확정 후 승인 철회\"}"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.decision").value("WITHDRAWN"));
+	}
+
+	@Test
+	void idempotencyReplayReturnsPreviousResponseAndDifferentBodyReturns409Conflict() throws Exception {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		var req = new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000999", 1, "ERP 화면에서 접수번호와 금액 일치 확인 완료");
+
+		String firstBody = mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v16ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(req)))
+			.andExpect(status().isOk())
+			.andReturn().getResponse().getContentAsString();
+		JsonNode firstData = json.readTree(firstBody).path("data");
+		assertThat(submissionTokens).hasSize(1);
+
+		// 같은 키 + 같은 본문 -> A-09 재호출 없이 200 동일 응답 재생
+		String replayBody = mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v16ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(req)))
+			.andExpect(status().isOk())
+			.andReturn().getResponse().getContentAsString();
+		JsonNode replayData = json.readTree(replayBody).path("data");
+		assertThat(replayData).isEqualTo(firstData);
+		assertThat(submissionTokens).hasSize(1);
+
+		// 같은 키 + 다른 본문 -> 409 IDEMPOTENCY_CONFLICT
+		var differentBody = new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000000", 1, "ERP 화면에서 접수번호와 금액 일치 확인 완료");
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v16ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(differentBody)))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("IDEMPOTENCY_CONFLICT"));
+
+		// 같은 키를 다른 접수행에 재사용 -> 409 IDEMPOTENCY_CONFLICT
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(req)))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("IDEMPOTENCY_CONFLICT"));
+	}
+
+	@Test
+	void nonUnknownAndConcurrentRaceReturn409AlreadyCompletedWithoutOverwrite() throws Exception {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		var req = new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000999", 1, "ERP 화면에서 접수번호와 금액 일치 확인 완료");
+
+		// 이미 RECEIVED 상태인 V14 행 -> 409 ALREADY_COMPLETED
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(req)))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("ALREADY_COMPLETED"));
+
+		// A-09 조회 도중 배경 대사가 먼저 UNKNOWN -> RECEIVED로 확정한 경합 상황 재현 -> WHERE status = 'UNKNOWN' 펜싱으로 409 차단
+		onSubmissionsLookup = () -> jdbc.sql("""
+				UPDATE venfit.handoff_receipt
+				SET status = 'RECEIVED', receipt_no = 'ERP-WIN-01', erp_revision = 1, matched = true, updated_at = now()
+				WHERE handoff_receipt_id = ?""")
+			.param(s.v16ReceiptId()).update();
+
+		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v16ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_2)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(req)))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("ALREADY_COMPLETED"));
+
+		// 먼저 확정된 ERP-WIN-01이 덮어쓰이지 않았다.
+		String savedReceiptNo = jdbc.sql("SELECT receipt_no FROM venfit.handoff_receipt WHERE handoff_receipt_id = ?")
+			.param(s.v16ReceiptId()).query(String.class).single();
+		assertThat(savedReceiptNo).isEqualTo("ERP-WIN-01");
+	}
+
+	@Test
+	void concurrentSameKeyResolvesOnceAndReplaysCleanly() {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		var req = new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000999", 1, "동시 요청에서도 한 번만 기록되고 같은 결과를 돌려준다");
+
+		CompletableFuture<Handoffs.ManualResolveResponse> c1 = CompletableFuture.supplyAsync(
+				() -> handoffs.resolveUnknown(s.draft().draftId(), s.v16ReceiptId(), RESOLVE_KEY_1, req));
+		CompletableFuture<Handoffs.ManualResolveResponse> c2 = CompletableFuture.supplyAsync(
+				() -> handoffs.resolveUnknown(s.draft().draftId(), s.v16ReceiptId(), RESOLVE_KEY_1, req));
+
+		var r1 = c1.join();
+		var r2 = c2.join();
+		assertThat(r1.receiptNo()).isEqualTo("8000000999");
+		assertThat(r2).isEqualTo(r1);
+
+		int auditCount = jdbc.sql("SELECT count(*) FROM venfit.work_record WHERE target_type = 'HANDOFF_RECEIPT' AND target_id = ?")
+			.param(s.v16ReceiptId()).query(Integer.class).single();
+		assertThat(auditCount).isEqualTo(1);
+	}
+
+	@Test
+	void validationAndAuthorizationAndNotFoundChecks() throws Exception {
+		UnknownSetup s = setupAllThreeUnknown();
+		String url = "/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve";
+
+		// 1) evidenceNote 누락·공백·10자 미만 -> 422 EVIDENCE_REQUIRED
+		for (String badNote : List.of("", "         ", "짧은근거9자입니다")) {
+			mvc.perform(post(url, s.draft().draftId(), s.v14ReceiptId())
+					.header("Idempotency-Key", RESOLVE_KEY_1)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(json.writeValueAsString(new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000101", 1, badNote))))
+				.andExpect(status().isUnprocessableContent())
+				.andExpect(jsonPath("$.error.code").value("EVIDENCE_REQUIRED"));
+		}
+
+		// 2) evidenceNote 500자 초과 -> 422 VALIDATION_FAILED
+		mvc.perform(post(url, s.draft().draftId(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000101", 1, "가".repeat(501)))))
+			.andExpect(status().isUnprocessableContent())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+
+		// 3) CONFIRMED_RECEIVED에 receiptNo 누락·64자 초과·revision<=0 -> 422 VALIDATION_FAILED
+		mvc.perform(post(url, s.draft().draftId(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", null, 1, "충분히 긴 확인 근거 문구입니다"))))
+			.andExpect(status().isUnprocessableContent())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+
+		mvc.perform(post(url, s.draft().draftId(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "R".repeat(65), 1, "충분히 긴 확인 근거 문구입니다"))))
+			.andExpect(status().isUnprocessableContent())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+
+		mvc.perform(post(url, s.draft().draftId(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000101", 0, "충분히 긴 확인 근거 문구입니다"))))
+			.andExpect(status().isUnprocessableContent())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+
+		// 4) CONFIRMED_NOT_RECEIVED에 receiptNo 또는 revision 지정 -> 422 VALIDATION_FAILED
+		mvc.perform(post(url, s.draft().draftId(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest("CONFIRMED_NOT_RECEIVED", "8000000101", null, "충분히 긴 확인 근거 문구입니다"))))
+			.andExpect(status().isUnprocessableContent())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+
+		// 5) 잘못된 resolution, 누락된 Idempotency-Key -> 422 VALIDATION_FAILED
+		mvc.perform(post(url, s.draft().draftId(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest("INVALID", "8000000101", 1, "충분히 긴 확인 근거 문구입니다"))))
+			.andExpect(status().isUnprocessableContent())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+
+		mvc.perform(post(url, s.draft().draftId(), s.v14ReceiptId())
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest("CONFIRMED_NOT_RECEIVED", null, null, "충분히 긴 확인 근거 문구입니다"))))
+			.andExpect(status().isUnprocessableContent())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+
+		// 6) 없는 draftId 또는 다른 묶음의 receiptId -> 404 NOT_FOUND
+		var validNotReceived = new Handoffs.ManualResolveRequest("CONFIRMED_NOT_RECEIVED", null, null, "ERP 견적 목록에서 미접수 확인 완료");
+		mvc.perform(post(url, UUID.randomUUID(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(validNotReceived)))
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
+
+		mvc.perform(post(url, s.draft().draftId(), UUID.randomUUID())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(validNotReceived)))
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
+
+		// 7) 권한: REQUESTER -> 403 FORBIDDEN, 담당 아닌 BUYER -> 404 NOT_FOUND
+		TempCommon.user = new CurrentUser("M20101", Set.of(Role.REQUESTER));
+		mvc.perform(post(url, s.draft().draftId(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(validNotReceived)))
+			.andExpect(status().isForbidden())
+			.andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+
+		TempCommon.user = new CurrentUser("P99999", Set.of(Role.BUYER));
+		mvc.perform(post(url, s.draft().draftId(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(validNotReceived)))
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
+
+		// 8) ADMIN·OPERATOR·담당 BUYER 모두 정상 허용
+		TempCommon.user = new CurrentUser("A00001", Set.of(Role.ADMIN));
+		mvc.perform(post(url, s.draft().draftId(), s.v14ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_2)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(validNotReceived)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.resolvedBy").value("A00001"));
+
+		TempCommon.user = new CurrentUser("OP0001", Set.of(Role.OPERATOR));
+		mvc.perform(post(url, s.draft().draftId(), s.v01ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_3)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(validNotReceived)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.resolvedBy").value("OP0001"));
+
+		TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
+		mvc.perform(post(url, s.draft().draftId(), s.v16ReceiptId())
+				.header("Idempotency-Key", RESOLVE_KEY_4)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(validNotReceived)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.resolvedBy").value("P20101"));
+	}
+
+}

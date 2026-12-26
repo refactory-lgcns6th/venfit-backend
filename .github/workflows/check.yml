@@ -18,17 +18,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        if: hashFiles('**/settings.gradle*') != ''
+        if: hashFiles('**/gradlew', '**/settings.gradle*') != ''
         with:
           distribution: temurin
           java-version: 21
           cache: gradle
-      # settings.gradle이 있는 폴더를 모두 돌린다. gradlew를 빠뜨린 프로젝트도 실패로 잡는다. 시험: .github/tests/check.sh
+      # gradlew나 settings.gradle이 있는 폴더를 모두 돌린다. gradlew를 빠뜨린 프로젝트도 실패로 잡는다. 시험: .github/tests/check.sh
       - name: 모든 Gradle 프로젝트 빌드·테스트
         run: |
           failed=
-          for settings in $(git ls-files 'settings.gradle*' '*/settings.gradle*'); do
-            dir=$(dirname "$settings")
+          for dir in $(git ls-files gradlew '*/gradlew' 'settings.gradle*' '*/settings.gradle*' | xargs -rn1 dirname | sort -u); do
             echo "::group::$dir"
             (cd "$dir" && ./gradlew build --console=plain) || failed="$failed $dir"
             echo "::endgroup::"

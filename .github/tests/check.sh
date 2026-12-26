@@ -7,7 +7,7 @@ sed -n '/name: 모든 Gradle 프로젝트/,$p' "$yml" | sed '1,/run: |/d; s/^   
 expect() { # 기대 종료 코드, 실행돼야 할 프로젝트 수, 폴더:gradlew 종료 코드(없으면 -)...
   want=$1 runs=$2; shift 2; rm -rf "$tmp/repo"; git init -q "$tmp/repo"; cd "$tmp/repo"
   for p in "$@"; do
-    mkdir -p "${p%:*}"; touch "${p%:*}/settings.gradle"
+    mkdir -p "${p%:*}"; [ "${p%:*}" = nosettings ] || touch "${p%:*}/settings.gradle"
     [ "${p#*:}" = - ] || { printf '#!/bin/bash\necho ran\nexit %s\n' "${p#*:}" > "${p%:*}/gradlew"; chmod +x "${p%:*}/gradlew"; }
   done
   git add -A; code=0; out=$(bash -e "$tmp/check.sh" 2>&1) || code=$?
@@ -17,4 +17,5 @@ expect 0 0
 expect 0 2 .:0 a:0
 expect 1 3 .:0 a:1 b:0
 expect 1 1 a:- b:0
-echo "4가지 모두 통과"
+expect 1 2 a:0 nosettings:1
+echo "5가지 모두 통과"

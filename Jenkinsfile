@@ -1,0 +1,76 @@
+// 백엔드 이미지를 검사하고 만들어 ECR에 올린다. 파드 틀(venfit-build, venfit-push)과 단계 설명은
+// venfit-infra-customer의 docs/ci-build.md에 있다. 단위·통합 시험은 DB가 필요해 GitHub 검사(check)에서 돌린다.
+pipeline {
+  agent none
+  options { skipDefaultCheckout() }
+  // 내부 ALB라 GitHub 웹훅을 받을 수 없어 바뀐 것이 있는지 5분마다 본다
+  triggers { pollSCM('H/5 * * * *') }
+  environment {
+    // ECR_REGISTRY(<계정 ID>.dkr.ecr.ap-northeast-2.amazonaws.com)와 SBOM_BUCKET은 Jenkins 전역 환경 변수로 받는다
+    REGION = 'ap-northeast-2'
+    APP    = 'backend'
+  }
+  stages {
+    stage('검사·빌드') {
+      agent { label 'venfit-build' } // AWS 권한 없음
+      steps {
+        script {
+          if (!env.ECR_REGISTRY || !env.SBOM_BUCKET) { error 'Jenkins 전역 환경 변수 ECR_REGISTRY, SBOM_BUCKET을 넣어 주세요' }
+          def scmVars = checkout scm
+          env.BRANCH = scmVars.GIT_BRANCH
+          // ECR 태그는 덮어쓸 수 없어 빌드마다 새로 붙인다
+          env.IMAGE = "${env.ECR_REGISTRY}/venfit-customer-a/${env.APP}:${env.BUILD_NUMBER}-${scmVars.GIT_COMMIT.take(7)}"
+        }
+        container('semgrep') {
+          // 이 변수가 있으면 코드가 /src에 있다고 보고 멈춘다. Jenkins는 작업 폴더에 받는다
+          sh 'env -u SEMGREP_IN_DOCKER semgrep scan --config p/default --error --severity ERROR --metrics=off'
+        }
+        container('trivy') {
+          sh 'trivy fs --scanners secret,misconfig --severity HIGH,CRITICAL --exit-code 1 .'
+        }
+        container('buildkit') {
+          sh '''
+            buildctl build --frontend dockerfile.v0 \
+              --local context=. --local dockerfile=. \
+              --output type=docker,name="$IMAGE",dest=image.tar
+          '''
+        }
+        container('trivy') { // 수정판이 있는 HIGH·CRITICAL이면 멈춘다
+          sh '''
+            trivy image --input image.tar --format cyclonedx --output sbom.cdx.json
+            trivy image --input image.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+          '''
+        }
+        archiveArtifacts 'sbom.cdx.json'
+        stash name: 'image', includes: 'image.tar,sbom.cdx.json'
+      }
+    }
+    stage('푸시') {
+      when {
+        beforeAgent true
+        expression { env.BRANCH in ['main', 'origin/main'] }
+      }
+      agent { label 'venfit-push' } // ECR 푸시와 SBOM 쓰기 권한은 이 파드에만 있다
+      steps {
+        unstash 'image'
+        container('aws') {
+          sh '''
+            set +x
+            pw=$(aws ecr get-login-password --region "$REGION")
+            auth=$(printf 'AWS:%s' "$pw" | base64 | tr -d '\\n')
+            printf '{"auths":{"%s":{"auth":"%s"}}}' "$ECR_REGISTRY" "$auth" > /docker-config/config.json
+          '''
+        }
+        container('skopeo') {
+          sh 'skopeo copy --authfile /docker-config/config.json --digestfile digest.txt docker-archive:image.tar "docker://$IMAGE"'
+        }
+        container('aws') {
+          sh 'aws s3 cp sbom.cdx.json "s3://$SBOM_BUCKET/$APP/$(cut -d: -f2 digest.txt).cdx.json"'
+        }
+        // 배포 저장소에 쓸 자격 증명이 정해질 때까지는 사람이 이 값으로 venfit-deploy PR을 연다
+        archiveArtifacts 'digest.txt'
+        echo "venfit-deploy apps/backend/kustomization.yaml의 digest: ${readFile('digest.txt').trim()}"
+      }
+    }
+  }
+}

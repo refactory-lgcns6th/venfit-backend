@@ -22,19 +22,26 @@
    docker compose exec postgres psql -U venfit -c "SHOW server_version;"
    ```
 
-4. **빌드와 시험**: 시험은 `venfit_test`에 붙으므로 DB가 떠 있어야 한다.
+4. **업무 표 넣기**: 저장소가 공개라 DB v5.6 설계 SQL은 올리지 않는다. 따로 받은 고객사용 02·03·04를 아래 이름으로 `src/test/resources/db/migration/`에 넣고, 파일 안의 `BEGIN;`과 `COMMIT;` 줄을 지운다. `.gitignore`에 있어 커밋되지 않는다. 이 SQL이 없으면 5번의 DB 시험과 6번이 실패한다.
+   - 02 → `V202612250001__temp_mirror_v56.sql`
+   - 03 → `V202612250002__temp_business_v56.sql`
+   - 04 → `V202612250003__temp_login_v56.sql`
+
+5. **빌드와 시험**: 시험은 `venfit_test`에 붙으므로 DB가 떠 있어야 한다. `SPRING_DATASOURCE_URL` 환경 변수를 만들어 두었다면 먼저 지운다. 남아 있으면 시험이 그 DB의 데이터를 바꾼다.
 
    ```sh
    ./gradlew clean build
    ```
 
-5. **앱 실행**: `local` 프로필로 8080에 뜬다. IDE에서 바로 실행할 때는 프로필을 `local`로, 작업 폴더를 레포 루트로 정한다.
+6. **앱 실행**: 로그인 같은 공통 코드가 아직 없어 임시 사용자로 띄운다. DB는 시험과 같은 `venfit_test`이고 8080에 뜬다.
 
    ```sh
-   ./gradlew bootRun
+   ./gradlew bootTestRun
    ```
 
-6. **상태 확인**
+   공통 코드와 업무 표가 `src/main`에 들어오면 `./gradlew bootRun`으로 띄운다. `local` 프로필로 개발용 `venfit`에 붙는다.
+
+7. **상태 확인**
 
    ```sh
    curl -i http://localhost:8080/healthz
@@ -46,14 +53,14 @@
    | `/healthz` | 앱이 살아 있는지 | 200 |
    | `/readyz` | 요청을 받을 수 있는지(DB 포함) | 5초쯤 뒤 503, DB가 돌아오면 다시 200 |
 
-7. **DB 종료**: `docker compose down`. 데이터는 볼륨에 남는다. 데이터까지 지우고 처음부터 시작하려면 `docker compose down -v`.
+8. **DB 종료**: `docker compose down`. 데이터는 볼륨에 남는다. 데이터까지 지우고 처음부터 시작하려면 `docker compose down -v`.
 
 ## 설정
 
 | 어디서 | 설정 파일 | DB 접속 정보 |
 |---|---|---|
-| 노트북(`bootRun`) | `application.properties` + `application-local.properties` | 레포 루트의 `.env`(`DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`). Compose와 앱이 같은 파일을 읽으므로 따로 내보낼 필요가 없다. 같은 이름의 환경 변수가 있으면 그 값이 우선이다 |
-| 시험 | `application.properties` + `src/test/resources/config/application.properties` | `.env`와 같고 DB만 `venfit_test`. `.env`가 없으면 `.env.example` 값. GitHub 검사(`check`)에서는 Gradle이 시험 전에 DB를 띄운다 |
+| 노트북(`bootRun`, 공통 코드가 온 뒤) | `application.properties` + `application-local.properties` | 레포 루트의 `.env`(`DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`). Compose와 앱이 같은 파일을 읽으므로 따로 내보낼 필요가 없다. 같은 이름의 환경 변수가 있으면 그 값이 우선이다 |
+| 시험, `bootTestRun` | `application.properties` + `src/test/resources/config/application.properties` | `.env`와 같고 DB만 `venfit_test`. `.env`가 없으면 `.env.example` 값. GitHub 검사(`check`)에서는 Gradle이 시험 전에 DB를 띄운다 |
 | 배포 | `application.properties` | 환경 변수 `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` |
 
 `.env`의 DB 이름·계정·비밀번호는 볼륨을 처음 만들 때만 쓰인다. 나중에 바꾸면 `docker compose down -v` 뒤 다시 시작한다(로컬 데이터가 지워진다).

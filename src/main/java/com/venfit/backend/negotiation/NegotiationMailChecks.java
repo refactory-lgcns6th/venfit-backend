@@ -22,14 +22,14 @@ public class NegotiationMailChecks implements NegotiationMailRules {
 
 	/** 같은 줄의 띄어쓰기. */
 	private static final String GAP = "[^\\S\\r\\n]*";
-	private static final String RATE = "(?:10\\s*%|\\(\\s*10\\s*%\\s*\\))";
+	private static final String RATE = "(?:10" + GAP + "%|\\(" + GAP + "10" + GAP + "%" + GAP + "\\))";
 	private static final String END = "(?:[\\r\\n.,;:!?)\\]/]|\\z)";
 
 	/** 업체 VAT와 헷갈리는 세금 표현. 글은 {@link #normal}을 거친 것이다. 뒤가 여기 적은 말로 이어질 때만 세금이고 나머지는 업체 이름으로 본다. */
-	private static final Pattern TAX = Pattern.compile("부가(?:가치)?세\\s*\\(\\s*vat\\s*\\)|(?<![a-z0-9])vat\\s*(?:"
-			+ "(?:[은는이가을를]\\s*)?(?:" + RATE + "\\s*)?(?:별도|포함|미포함|불포함|제외)"
+	private static final Pattern TAX = Pattern.compile("부가(?:가치)?세" + GAP + "\\(" + GAP + "vat" + GAP + "\\)|(?<![a-z0-9])vat" + GAP + "(?:"
+			+ "(?:[은는이가을를]" + GAP + ")?(?:" + RATE + GAP + ")?(?:별도|포함|미포함|불포함|제외)"
 			+ "(?=" + GAP + "(?:" + END + "|입니다|이며|이고)|[한된]?" + GAP + "(?:금액|가격|단가|견적|총액|합계|기준|조건))"
-			+ "|" + RATE + "(?=" + GAP + "(?:" + END + "|적용|부과|로\\s*계산)))");
+			+ "|" + RATE + "(?=" + GAP + "(?:" + END + "|적용|부과|로" + GAP + "계산)))");
 
 	private final NegotiationSupport support;
 	private final JdbcClient jdbc;

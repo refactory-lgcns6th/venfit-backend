@@ -111,7 +111,8 @@ class NegotiationMailTests extends NegotiationApiTest {
 			"유니진공, VAT, 'VAT를 제외하고 나머지 두 공급처에 견적을 요청했습니다', false", "유니진공, VAT, 'VAT 제외하면 가장 빠릅니다', false", "유니진공, VAT, 'VAT 제외한\n업체', false", "유니진공, VAT, 'VAT 10% 적용', true",
 			"유니진공, VAT, 'VAT 10% 부과', true", "유니진공, VAT, 'VAT 10%로 계산했습니다', true", "유니진공, VAT, 'VAT 미포함이고 배송 포함입니다.', true", "유니진공, VAT, 'VAT 제외한 단가', true",
 			"유니진공, 100, '(주)100 납기', false", "유니진공, 100, '㈜100의 납기', false", "유니진공, 100, '100 견적보다', false", "유니진공, 100, '100의 견적보다', false",
-			"유니진공, 100, '수량: 100\n회사명: 유니진공', true", "유니진공, 100, '품번 AB100 업체 보유 재고', true", "유니진공, 100, '유니진공(주) 100개', true" })
+			"유니진공, 100, '수량: 100\n회사명: 유니진공', true", "유니진공, 100, '품번 AB100 업체 보유 재고', true", "유니진공, 100, '유니진공(주) 100개', true",
+			"유니진공, VAT, '납품업체: VAT\n10% 적용', false", "유니진공, VAT, '납품업체: VAT\n별도 문의', false", "유니진공, VAT, '납품업체: VAT\n별도', false" })
 	void vendorNamesAreToldApartFromOrdinaryWords(String mine, String other, String body, boolean allowed) {
 		jdbc.sql("UPDATE common_mirror.vendor SET vendor_name = CASE vendor_id WHEN 1014 THEN ? ELSE ? END WHERE vendor_id IN (1014, 1001)").params(mine, other).update();
 		var written = writeMail(target(196000), body);

@@ -7,7 +7,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties("venfit.sync")
 public record SyncProperties(URI apiUrl, String customerId, String customerKey, String manifestAlg, String manifestKeyId, Path publicKeyFile,
-		int maxDeletePercent, String jobName) {
+		int maxDeletePercent, String jobName, boolean pendingOnly) {
 
 	public SyncProperties {
 		if (!"https".equals(apiUrl.getScheme()) && !"127.0.0.1".equals(apiUrl.getHost())) {

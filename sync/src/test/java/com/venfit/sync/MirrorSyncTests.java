@@ -41,6 +41,7 @@ class MirrorSyncTests {
 	private static final String LAST = "SELECT %s FROM venfit.task_run ORDER BY started_at DESC NULLS LAST LIMIT 1";
 
 	private final Map<String, byte[]> s3 = new ConcurrentHashMap<>();
+	private final java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
 
 	private final DriverManagerDataSource dataSource = new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
 			POSTGRES.getPassword());
@@ -66,8 +67,9 @@ class MirrorSyncTests {
 				CREATE TABLE venfit.app_config (config_key text PRIMARY KEY, tenant_id uuid NOT NULL, value jsonb NOT NULL,
 				    version integer NOT NULL DEFAULT 1, updated_by text, updated_at timestamptz NOT NULL DEFAULT now());
 				CREATE TABLE venfit.task_run (task_run_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid NOT NULL, start_kind text NOT NULL,
-				    event_id text NOT NULL, task text NOT NULL, status text NOT NULL, actor text, trace_id text, result jsonb,
-				    attempt_count integer NOT NULL DEFAULT 0, started_at timestamptz, ended_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now(),
+				    event_id text NOT NULL, task text NOT NULL, status text NOT NULL, actor text, trace_id text, payload jsonb, result jsonb,
+				    attempt_count integer NOT NULL DEFAULT 0, started_at timestamptz, ended_at timestamptz,
+				    created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
 				    UNIQUE (tenant_id, event_id, task));
 				INSERT INTO venfit.app_config (config_key, tenant_id, value) SELECT 'tenant', id, jsonb_build_object('tenant_id', id) FROM gen_random_uuid() id;
 				""");
@@ -78,6 +80,7 @@ class MirrorSyncTests {
 		String url = "http://127.0.0.1:" + server.getAddress().getPort();
 		server.setExecutor(Executors.newCachedThreadPool()); // 파일을 주는 도중에 다른 실행의 요청도 받는다
 		server.createContext("/", exchange -> {
+			requests.incrementAndGet();
 			var hook = whenDownloading;
 			if (hook != null && exchange.getRequestURI().getPath().equals("/files")) {
 				whenDownloading = null;
@@ -238,9 +241,130 @@ class MirrorSyncTests {
 		return jdbc.queryForObject(LAST.formatted(column), String.class);
 	}
 
+	private String enqueue(String key) {
+		return jdbc.queryForObject("""
+				INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, actor, status)
+				SELECT tenant_id, 'USER_ACTION', ?, 'MIRROR_SYNC', 'operator', 'PENDING'
+				FROM venfit.app_config WHERE config_key = 'tenant' RETURNING task_run_id::text
+				""", String.class, key);
+	}
+
+	@Test
+	void scheduledJobUsesPendingRequestInsteadOfCreatingAnotherRow() throws Exception {
+		String id = enqueue("request-key");
+		publish(1, Map.of(), null);
+		whenDownloading = () -> {
+			assertThat(last("status")).isEqualTo("RUNNING");
+			assertThat(last("trace_id")).isNotBlank();
+			return null;
+		};
+		assertThat(run("hourly")).isTrue();
+		assertThat(last("task_run_id::text")).isEqualTo(id);
+		assertThat(last("event_id || ' ' || actor || ' ' || start_kind || ' ' || status || ' ' || attempt_count"))
+			.isEqualTo("request-key operator USER_ACTION DONE 1");
+		assertThat(applied()).isEqualTo("1 200");
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM venfit.task_run", Integer.class)).isOne();
+		int calls = requests.get();
+		assertThat(run("hourly")).isTrue();
+		assertThat(requests.get()).isEqualTo(calls);
+		assertThat(jdbc.queryForObject("SELECT attempt_count FROM venfit.task_run", Integer.class)).isOne();
+	}
+
+	@Test
+	void pollClosesInterruptedRequestEvenWithoutPendingWork() throws Exception {
+		String id = enqueue("interrupted");
+		jdbc.update("UPDATE venfit.task_run SET status = 'RUNNING', started_at = now(), attempt_count = 1");
+		assertThat(run("poll", true)).isTrue();
+		assertThat(requests.get()).isZero();
+		assertThat(last("task_run_id::text")).isEqualTo(id);
+		assertThat(last("status")).isEqualTo("FAILED");
+		assertThat(last("ended_at")).isNotNull();
+		assertThat(last("result ->> 'failedSide'")).isEqualTo("LOCAL");
+		String next = enqueue("next");
+		publish(1, Map.of(), null);
+		assertThat(run("poll-2", true)).isTrue();
+		assertThat(last("task_run_id::text")).isEqualTo(next);
+		assertThat(last("status")).isEqualTo("DONE");
+	}
+
+	@Test
+	void interruptedWorkerCannotCommitAfterPollClosedItsRun() throws Exception {
+		enqueue("interrupted");
+		publish(1, Map.of(), null);
+		whenDownloading = () -> {
+			jdbc.execute("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory'");
+			assertThat(run("poll-2", true)).isTrue();
+			assertThat(last("status")).isEqualTo("FAILED");
+			return null;
+		};
+		assertThat(run("poll", true)).isFalse();
+		assertThat(last("status")).isEqualTo("FAILED");
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM venfit.app_config WHERE config_key = 'mirror/applied/aurora'", Integer.class)).isZero();
+	}
+
+	@Test
+	void scheduledRetryKeepsManualRowAndLeavesNewRequestPending() throws Exception {
+		String id = enqueue("first");
+		publish(1, Map.of(), "0".repeat(64));
+		assertThat(run("hourly")).isFalse();
+		assertThat(last("status")).isEqualTo("FAILED");
+		enqueue("next");
+		publish(1, Map.of(), null);
+		assertThat(run("hourly")).isTrue();
+		assertThat(last("task_run_id::text")).isEqualTo(id);
+		assertThat(last("event_id || ' ' || status || ' ' || attempt_count")).isEqualTo("first DONE 2");
+		assertThat(jdbc.queryForObject("SELECT status FROM venfit.task_run WHERE event_id = 'next'", String.class)).isEqualTo("PENDING");
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM venfit.task_run", Integer.class)).isEqualTo(2);
+	}
+
+	@Test
+	void completedScheduledJobDoesNotClaimANewerRequestOnRetry() throws Exception {
+		publish(1, Map.of(), null);
+		assertThat(run("hourly")).isTrue();
+		enqueue("next");
+		int calls = requests.get();
+		assertThat(run("hourly")).isTrue();
+		assertThat(requests.get()).isEqualTo(calls);
+		assertThat(jdbc.queryForObject("SELECT status FROM venfit.task_run WHERE event_id = 'next'", String.class)).isEqualTo("PENDING");
+	}
+
+	@Test
+	void pendingOnlySkipsOtherTenantsAndTasksWithoutCallingCentral() {
+		jdbc.update("""
+				INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status)
+				SELECT tenant_id, 'USER_ACTION', 'other', 'CHAT', 'PENDING' FROM venfit.app_config
+				UNION ALL SELECT gen_random_uuid(), 'USER_ACTION', 'other', 'MIRROR_SYNC', 'PENDING'
+				""");
+		assertThat(run("poll", true)).isTrue();
+		assertThat(requests.get()).isZero();
+		assertThat(jdbc.queryForList("SELECT status FROM venfit.task_run", String.class)).containsExactly("PENDING", "PENDING");
+	}
+
+	@Test
+	void busyWorkerLeavesRequestForNextPollAndFailureUsesOriginalRow() throws Exception {
+		String id = enqueue("request-key");
+		try (var other = dataSource.getConnection(); var statement = other.createStatement()) {
+			statement.execute("SELECT pg_advisory_lock(hashtext('venfit.mirror-sync'))");
+			assertThat(run("poll", true)).isTrue();
+			assertThat(last("status")).isEqualTo("PENDING");
+		}
+		publish(1, Map.of(), "0".repeat(64));
+		assertThat(run("poll-2", true)).isFalse();
+		assertThat(last("task_run_id::text")).isEqualTo(id);
+		assertThat(last("status")).isEqualTo("FAILED");
+		int calls = requests.get();
+		assertThat(calls).isPositive();
+		assertThat(run("poll-3", true)).isTrue();
+		assertThat(requests.get()).isEqualTo(calls);
+	}
+
 	private boolean run(String job) {
+		return run(job, false);
+	}
+
+	private boolean run(String job, boolean pendingOnly) {
 		var properties = new SyncProperties(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "customer-a", "test-key",
-				"ECDSA_SHA_256", "key-1", directory.resolve("key.pem"), 30, job);
+				"ECDSA_SHA_256", "key-1", directory.resolve("key.pem"), 30, job, pendingOnly);
 		return new MirrorSync(new CentralApi(properties), properties, dataSource, jdbc,
 				new TransactionTemplate(new DataSourceTransactionManager(dataSource)))
 			.run();

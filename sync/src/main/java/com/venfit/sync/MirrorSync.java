@@ -89,18 +89,42 @@ class MirrorSync {
 		}
 	}
 
-	private boolean record(String traceId) {
+	private UUID start(UUID tenantId, String traceId) {
+		// U-102의 RfqLines.serialize("mirror-sync.start")와 같은 키. 다운로드 전에 트랜잭션을 끝낸다.
+		jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", Object.class, tenantId + "/mirror-sync.start");
 		// 잠금을 얻었으므로 RUNNING으로 남은 것은 도중에 죽은 실행이다
 		jdbc.update("""
 				UPDATE venfit.task_run SET status = 'FAILED', ended_at = now(), updated_at = now(),
 				       result = COALESCE(result, '{}') || '{"status": "FAILED", "error": "실행이 도중에 끊겼다", "failedSide": "LOCAL"}'
-				WHERE task = 'MIRROR_SYNC' AND status = 'RUNNING'
-				""");
-		UUID tenantId = jdbc.query("SELECT (value ->> 'tenant_id')::uuid FROM venfit.app_config WHERE config_key = 'tenant'",
-				rows -> rows.next() ? rows.getObject(1, UUID.class) : null);
-		if (tenantId == null) {
-			log.error("app_config에 tenant 설정이 없다");
-			return false;
+				WHERE tenant_id = ? AND task = 'MIRROR_SYNC' AND status = 'RUNNING'
+				""", tenantId);
+		// 정기 Job의 재시도는 새 대기 요청보다 먼저 자기 행을 찾는다. 수동 요청의 event_id는 요청 키로 유지한다.
+		String job = properties.pendingOnly() || properties.jobName().isBlank() ? null : properties.jobName();
+		record Candidate(UUID id, String kind, String status) {
+		}
+		Candidate candidate = jdbc.query("""
+				SELECT task_run_id, start_kind, status FROM venfit.task_run
+				WHERE tenant_id = ? AND task = 'MIRROR_SYNC'
+				  AND (status = 'PENDING' OR (start_kind = 'SCHEDULE' AND event_id = ?)
+				       OR (start_kind = 'USER_ACTION' AND payload ->> 'jobName' = ?))
+				ORDER BY status = 'PENDING', created_at, task_run_id LIMIT 1 FOR UPDATE
+				""", rows -> rows.next() ? new Candidate(rows.getObject(1, UUID.class), rows.getString(2), rows.getString(3)) : null,
+				tenantId, job, job);
+		if (candidate != null && !"SCHEDULE".equals(candidate.kind())) {
+			if (!"PENDING".equals(candidate.status()) && !"FAILED".equals(candidate.status())) {
+				return null;
+			}
+			jdbc.update("""
+					UPDATE venfit.task_run SET status = 'RUNNING', trace_id = ?, attempt_count = attempt_count + 1,
+					       payload = CASE WHEN ?::text IS NULL THEN payload
+					                      ELSE coalesce(payload, '{}') || jsonb_build_object('jobName', ?::text) END,
+					       started_at = now(), updated_at = now(), ended_at = NULL, result = NULL
+					WHERE task_run_id = ?
+					""", traceId, job, job, candidate.id());
+			return candidate.id();
+		}
+		if (properties.pendingOnly()) {
+			return null;
 		}
 		// CronJob이 만든 Job 이름은 일정 이름과 실행 예정 시각이다. 같은 Job의 재시도는 같은 행에 횟수만 늘린다
 		String eventId = properties.jobName().isBlank() ? "manual-" + traceId : properties.jobName();
@@ -109,14 +133,24 @@ class MirrorSync {
 				VALUES (?, 'SCHEDULE', ?, 'MIRROR_SYNC', 'RUNNING', 'mirror', ?, 1, now())
 				ON CONFLICT (tenant_id, event_id, task) DO UPDATE SET status = 'RUNNING', result = NULL, ended_at = NULL,
 				    trace_id = excluded.trace_id, attempt_count = task_run.attempt_count + 1, started_at = now(), updated_at = now()
-				    WHERE task_run.status <> 'DONE'
+				    WHERE task_run.start_kind = 'SCHEDULE' AND task_run.status <> 'DONE'
 				RETURNING task_run_id
 				""", UUID.class, tenantId, eventId, traceId);
-		if (started.isEmpty()) {
-			log.info("이미 끝난 실행이다: {}", eventId);
+		return started.isEmpty() ? null : started.getFirst();
+	}
+
+	private boolean record(String traceId) {
+		UUID tenantId = jdbc.query("SELECT (value ->> 'tenant_id')::uuid FROM venfit.app_config WHERE config_key = 'tenant'",
+				rows -> rows.next() ? rows.getObject(1, UUID.class) : null);
+		if (tenantId == null) {
+			log.error("app_config에 tenant 설정이 없다");
+			return false;
+		}
+		UUID taskRunId = transaction.execute(status -> start(tenantId, traceId));
+		if (taskRunId == null) {
+			log.info("처리할 동기화가 없다");
 			return true;
 		}
-		UUID taskRunId = started.getFirst();
 
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("signatureValid", false);
@@ -198,7 +232,7 @@ class MirrorSync {
 			result.put("applied", tables.values().stream().reduce(new Counts(0, 0, 0), Counts::plus));
 			result.put("tables", tables);
 			if (!finish(taskRunId, traceId, "DONE", result)) {
-				throw new SyncException(SyncException.Side.LOCAL, "같은 Job의 재시도가 이 실행을 이어받아 그만둔다");
+				throw new SyncException(SyncException.Side.LOCAL, "다른 실행이 이 작업을 정리하거나 이어받아 그만둔다");
 			}
 		});
 	}
@@ -225,10 +259,11 @@ class MirrorSync {
 	/** 같은 Job의 재시도는 같은 행을 이어받으며 trace_id를 바꾼다. 이어받은 뒤에는 앞 실행이 기록을 덮지 않고 false를 돌려준다. */
 	private boolean finish(UUID taskRunId, String traceId, String status, Map<String, Object> result) {
 		// now()는 트랜잭션을 시작한 시각이라 표를 바꾸는 데 걸린 시간이 빠진다
+		// 잠금 연결이 끊겨 FAILED로 정리된 실행은 실패 사유만 보완할 수 있다. DONE으로 바꾸면 안 된다.
 		return jdbc.update("""
 				UPDATE venfit.task_run SET status = ?, result = ?::jsonb, ended_at = clock_timestamp(), updated_at = clock_timestamp()
-				WHERE task_run_id = ? AND trace_id = ?
-				""", status, JSON.writeValueAsString(result), taskRunId, traceId) == 1;
+				WHERE task_run_id = ? AND trace_id = ? AND status IN ('RUNNING', ?)
+				""", status, JSON.writeValueAsString(result), taskRunId, traceId, status) == 1;
 	}
 
 	/** appliedVersion은 실제로 반영을 마친 마지막 묶음이다. 한 번도 성공하지 못했으면 뺀다(E-12). */

@@ -33,7 +33,12 @@
 | `MANIFEST_KEY_ID`, `MANIFEST_ALG` | 서명 키와 방식(`bundle-verify`). 방식의 기본값은 `ECDSA_SHA_256` |
 | `BUNDLE_PUBLIC_KEY_FILE` | 서명을 확인할 공개 키(PEM) 파일 |
 | `MIRROR_MAX_DELETE_PERCENT` | 대량 삭제 기준(%). 기본값 30 |
-| `JOB_NAME` | CronJob이 만든 Job 이름. `task_run.event_id`가 되고, 같은 Job의 재시도는 같은 행에 남는다. 손으로 돌리면 비운다 |
+| `JOB_NAME` | 정기 실행을 새로 등록할 때 쓰는 Job 이름. 같은 Job의 재시도는 같은 행에 남는다. 손으로 돌리면 비운다 |
+| `MIRROR_PENDING_ONLY` | 기본값 `false`. 수동 요청을 자주 확인하는 CronJob에만 `true`로 준다. 대기 요청이 없으면 중앙에 접속하거나 실행을 등록하지 않고 종료한다 |
+
+두 일정 모두 같은 잠금을 잡고 중단된 실행을 실패로 정리한 뒤 U-102로 등록한 고객사의 `MIRROR_SYNC` 대기 요청을 한 건 처리한다. 요청의 실행 ID, 요청자, 멱등성 키는 유지한다.
+정기 Job이 수동 요청을 처리하면 `task_run.payload.jobName`에 Job 이름을 남긴다. 같은 정기 Job의 재시도는 새 요청보다 기존 행을 우선하고, 이미 성공했으면 종료한다.
+잠금을 얻지 못한 실행은 대기 요청을 그대로 둔다. 기본 일정은 대기 요청이 없으면 기존처럼 정기 동기화를 실행한다.
 
 DB에는 `common_mirror`와 `venfit` 스키마, `app_config`의 `tenant` 설정이 먼저 있어야 한다.
 

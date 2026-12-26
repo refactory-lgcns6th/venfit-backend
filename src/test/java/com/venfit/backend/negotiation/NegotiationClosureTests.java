@@ -88,6 +88,19 @@ class NegotiationClosureTests extends NegotiationApiTest {
 		assertThat(status(vendor)).isEqualTo("QUOTED");
 	}
 
+	/** 도담은 찾지 못한 메일도 요청 키를 번호로 돌려준다. 결과를 확인해 봤다고 협상이 막히지 않는다. */
+	@Test
+	void aLookupThatFindsNothingDoesNotKeepTheNegotiationWaiting() {
+		String target = target(196000);
+		ADAPTER.send = "LOST";
+		var sent = approve(mail(writeMail(target, "납기를 7일로 앞당길 수 있는지 알려 주세요.")), key()).data();
+		ADAPTER.dodam = true;
+		ADAPTER.contactDirectorySupported = false;
+		assertThat(reconcile(sent.path("executionId").asString()).data().path("status").asString()).isEqualTo("UNKNOWN");
+		write("/api/v1/mail-approvals/" + sent.path("approvalId").asString() + "/revoke", null, Map.of("reason", "보내지 않음"));
+		assertThat(close(vendor, key()).status()).isEqualTo(200);
+	}
+
 	@Test
 	void refusesWrongRequests() {
 		assertThat(close(vendor, key()).code()).isEqualTo("VENDOR_NOT_ELIGIBLE");

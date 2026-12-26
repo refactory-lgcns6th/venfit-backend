@@ -464,6 +464,10 @@ class MailSends {
 	private MailResult find(String readToken, boolean buyer, Send send) {
 		try {
 			MailResult mail = erp.mail(readToken, send.externalRef() == null ? send.requestKey() : send.externalRef()).data();
+			// 도담은 찾지 못해도 요청 키를 메일 번호로 돌려준다. 저장하면 번호를 아는 메일로 보여 협상이 끝나지 않는다.
+			if (send.externalRef() == null && mail != null && "UNKNOWN".equals(mail.status())) {
+				return null;
+			}
 			// QUEUED만 아직 나가지 않은 것이 확인된 메일이다. 나머지는 다시 부르지 않는다.
 			if (mail == null || !"QUEUED".equals(mail.status()) || !buyer || !stillApproved(send)) {
 				return mail;

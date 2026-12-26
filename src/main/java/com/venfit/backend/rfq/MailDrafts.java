@@ -339,7 +339,7 @@ public class MailDrafts {
 			.single();
 	}
 
-	/** 결과가 나올 때까지 협상을 바꾸거나 끝낼 수 없는 메일이 있는지. 철회를 요청했고 메일 번호도 없으면 다시 보내지도 확인하지도 못하므로 기다리지 않는다. 방금 보내기 시작한 것은 곧 결과가 나오므로 기다린다. */
+	/** 결과가 나올 때까지 협상을 바꾸거나 끝낼 수 없는 메일이 있는지. 철회를 요청했고 메일 번호도 없으면 다시 보내지 않고 결과도 알 수 없으므로 기다리지 않는다. 방금 보내기 시작한 것은 곧 결과가 나오므로 기다린다. */
 	public boolean sending(UUID rfqVendorId, String... kinds) {
 		return jdbc.sql("""
 				SELECT EXISTS (SELECT 1 FROM venfit.execution e JOIN venfit.draft_version n ON n.draft_version_id = e.target_id

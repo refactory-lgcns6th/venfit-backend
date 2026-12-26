@@ -49,9 +49,9 @@ public class FakeAdapter {
 	volatile boolean registered;
 	volatile boolean tradable;
 	volatile String otherEmail;
-	volatile boolean contactDirectorySupported;
+	public volatile boolean contactDirectorySupported;
 	/** 연락처 디렉토리 미지원·rfqNo 미발행 어댑터 동작 흉내 */
-	volatile boolean dodam;
+	public volatile boolean dodam;
 	volatile String pr;
 	volatile String failRaw;
 	volatile boolean inboxDown;

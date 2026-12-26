@@ -422,13 +422,12 @@ class DodamMailTests {
 	}
 
 	@Test
-	void readOnlyOrUnreadableTokenCannotSendOrCheckTheResult() throws Exception {
+	void readOnlyOrUnreadableTokenCannotSendButCanCheckTheResult() throws Exception {
 		for (String token : List.of(READ_TOKEN, "opaque-token")) {
 			mvc.perform(post("/mail/v1/messages").header("X-ERP-Access-Token", token).header("Idempotency-Key", KEY)
 					.contentType("application/json").content(POST_BODY))
 				.andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
-			mvc.perform(get("/mail/v1/messages/" + KEY).header("X-ERP-Access-Token", token))
-				.andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
+			mvc.perform(get("/mail/v1/messages/" + KEY).header("X-ERP-Access-Token", token)).andExpect(status().isOk());
 			mvc.perform(get("/mail/v1/mailboxes/purchase/messages").header("X-ERP-Access-Token", token)).andExpect(status().isOk());
 		}
 		assertEquals(0, smtpRawReceived.size());

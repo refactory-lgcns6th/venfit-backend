@@ -102,17 +102,27 @@ class NegotiationMailTests extends NegotiationApiTest {
 			"(주)유니 LS, LS, 유 니LS 담당자님께, true", "(주)유니 LS, LS, 유니LS 담당자님께 LS 견적, false",
 			"유니진공, VAT, '부가가치세(VAT)', true", "유니진공, VAT, 'VAT(10%) 별도', true", "유니진공, VAT, 'VAT 10% 별도', true", "유니진공, VAT, 'VAT가 포함된 금액', true",
 			"유니진공, VAT, 'VAT 포함 금액입니다', true", "유니진공, VAT, '금액(VAT 10%) 기준', true", "유니진공, VAT, 'VAT 10%\n감사합니다.', true", "유니진공, VAT, 'VAT 별도\n업체명: 유니진공', true",
-			"유니진공, VAT, 'VAT 별도 사양입니다.', true", "유니진공, VAT, 'VAT 제외한 업체', false", "유니진공, VAT, 'VAT를 제외한 다른 업체', false", "유니진공, VAT, 'VAT 제외한 다른\n업체', false",
+			"유니진공, VAT, 'VAT 별도 사양입니다.', false", "유니진공, VAT, 'VAT 제외한 업체', false", "유니진공, VAT, 'VAT를 제외한 다른 업체', false", "유니진공, VAT, 'VAT 제외한 다른\n업체', false",
 			"유니진공, VAT, 'VAT 포함 업체 3곳', false", "유니진공, VAT, 'VAT 포함 3사', false", "유니진공, VAT, 'VAT가 포함된 업체들', false", "유니진공, VAT, 'VAT 10% 저렴', false",
 			"유니진공, VAT, 'VAT(10%) 저렴', false", "유니진공, VAT, 'VAT보다 10%', false", "유니진공, 100, '100사의 견적', false", "유니진공, 100, '100 업체', false",
 			"유니진공, 100, '100 회사', false", "유니진공, 100, '100원', true", "유니진공, 100, '1100사', true", "유니진공, 100, '100사이즈', true",
 			"유니진공, LS, 'LSCo., Ltd. 견적보다', false", "유니진공, LS, 'LSInc. 견적', false", "유니진공, LS, 'LSCorp 견적', false", "유니진공, LS, 'LSCoLtd 견적', false",
-			"유니진공, LS, 'LScope 규격', true" })
+			"유니진공, LS, 'LScope 규격', true",
+			"유니진공, VAT, 'VAT를 제외하고 나머지 두 공급처에 견적을 요청했습니다', false", "유니진공, VAT, 'VAT 제외하면 가장 빠릅니다', false", "유니진공, VAT, 'VAT 제외한\n업체', false", "유니진공, VAT, 'VAT 10% 적용', true",
+			"유니진공, VAT, 'VAT 10% 부과', true", "유니진공, VAT, 'VAT 10%로 계산했습니다', true", "유니진공, VAT, 'VAT 미포함이고 배송 포함입니다.', true", "유니진공, VAT, 'VAT 제외한 단가', true",
+			"유니진공, 100, '(주)100 납기', false", "유니진공, 100, '㈜100의 납기', false", "유니진공, 100, '100 견적보다', false", "유니진공, 100, '100의 견적보다', false",
+			"유니진공, 100, '수량: 100\n회사명: 유니진공', true", "유니진공, 100, '품번 AB100 업체 보유 재고', true", "유니진공, 100, '유니진공(주) 100개', true" })
 	void vendorNamesAreToldApartFromOrdinaryWords(String mine, String other, String body, boolean allowed) {
 		jdbc.sql("UPDATE common_mirror.vendor SET vendor_name = CASE vendor_id WHEN 1014 THEN ? ELSE ? END WHERE vendor_id IN (1014, 1001)").params(mine, other).update();
 		var written = writeMail(target(196000), body);
 		assertThat(written.status()).isEqualTo(allowed ? 200 : 422);
 		assertThat(written.code()).isEqualTo(allowed ? "" : "VALIDATION_FAILED");
+	}
+
+	@Test
+	void aLongRepeatedSuffixIsHandled() {
+		jdbc.sql("UPDATE common_mirror.vendor SET vendor_name = 'LS' WHERE vendor_id = 1001").update();
+		assertThat(writeMail(target(196000), "LS" + "co".repeat(8000)).status()).isEqualTo(200);
 	}
 
 	@ParameterizedTest

@@ -20,18 +20,16 @@ import org.springframework.stereotype.Component;
 @Component
 public class NegotiationMailChecks implements NegotiationMailRules {
 
-	/** 회사를 뜻하는 '사'. '사이즈', '사양' 같은 낱말은 뺀다. */
-	private static final String SA = "사(?![이양용항각진람업례전후출은급유])";
-	private static final String COMPANY = "(?:업체|회사|기업|곳|(?:타|각|개|경쟁|협력|공급|제조)" + SA + "|(?<![가-힣])" + SA + ")";
+	/** 같은 줄의 띄어쓰기. */
+	private static final String GAP = "[^\\S\\r\\n]*";
+	private static final String RATE = "(?:10\\s*%|\\(\\s*10\\s*%\\s*\\))";
+	private static final String END = "(?:[\\r\\n.,;:!?)\\]/]|\\z)";
 
-	/**
-	 * 업체 VAT와 헷갈리는 세금 표현. 글은 {@link #normal}을 거친 것이다. 'VAT 제외한 업체'처럼 뒤에 회사를 뜻하는 말이 오면 업체 이름으로 본다.
-	 * 세율만 있으면 거기서 끝날 때만 세금으로 본다.
-	 */
-	private static final Pattern TAX = Pattern.compile("부가(?:가치)?세\\s*\\(\\s*vat\\s*\\)"
-			+ "|(?<![a-z0-9])vat\\s*(?:[은는이가을를]\\s*)?(?:(?:10\\s*%|\\(\\s*10\\s*%\\s*\\))\\s*)?(?:별도|포함|미포함|불포함|제외)"
-			+ "(?!(?:한|된|하는|되는|할|될|인)[^.,;:!?)]{0,15}" + COMPANY + "|[^\\r\\n.,;:!?)]{0,15}" + COMPANY + ")"
-			+ "|(?<![a-z0-9])vat\\s*(?:10\\s*%|\\(\\s*10\\s*%\\s*\\))(?=[^\\S\\r\\n]*(?:[\\r\\n.,;:!?)\\]/]|\\z))");
+	/** 업체 VAT와 헷갈리는 세금 표현. 글은 {@link #normal}을 거친 것이다. 뒤가 여기 적은 말로 이어질 때만 세금이고 나머지는 업체 이름으로 본다. */
+	private static final Pattern TAX = Pattern.compile("부가(?:가치)?세\\s*\\(\\s*vat\\s*\\)|(?<![a-z0-9])vat\\s*(?:"
+			+ "(?:[은는이가을를]\\s*)?(?:" + RATE + "\\s*)?(?:별도|포함|미포함|불포함|제외)"
+			+ "(?=" + GAP + "(?:" + END + "|입니다|이며|이고)|[한된]?" + GAP + "(?:금액|가격|단가|견적|총액|합계|기준|조건))"
+			+ "|" + RATE + "(?=" + GAP + "(?:" + END + "|적용|부과|로\\s*계산)))");
 
 	private final NegotiationSupport support;
 	private final JdbcClient jdbc;
@@ -90,13 +88,15 @@ public class NegotiationMailChecks implements NegotiationMailRules {
 		});
 	}
 
-	/** 글자 사이를 띄어 쓴 이름도 찾는다. 영문·숫자로 시작하거나 끝나면 다른 낱말의 일부는 빼되 붙여 쓴 법인 접미사는 넘긴다. 숫자뿐인 이름은 수량·금액과 헷갈려 회사를 뜻하는 말이 이어질 때만 찾는다. */
+	/** 글자 사이를 띄어 쓴 이름도 찾는다. 영문·숫자로 시작하거나 끝나면 다른 낱말의 일부는 빼되 붙여 쓴 법인 접미사는 넘긴다. 숫자뿐인 이름은 수량·금액과 헷갈려 법인 표기나 회사를 뜻하는 말이 붙을 때만 찾는다. */
 	private static Pattern written(String name) {
 		String letters = name.codePoints().mapToObj(c -> Pattern.quote(Character.toString(c))).collect(Collectors.joining("\\s*"));
 		if (name.matches("\\d+")) {
-			return Pattern.compile("(?<!\\d)" + letters + "\\s*(?:업체|회사|" + SA + ")");
+			return Pattern.compile("(?<![a-z0-9])(?:(?<=\\(주\\)|주식회사|\\(유\\)|유한회사)" + letters + "(?![,.]?\\d)|"
+					// '사이즈', '사양' 같은 낱말은 회사가 아니다.
+					+ letters + GAP + "(?:업체|회사|사(?![이양용항각진람업례전후출은급유])|(?:의" + GAP + ")?견적" + GAP + "보다))");
 		}
-		return Pattern.compile((name.matches("[a-z0-9].*") ? "(?<![a-z0-9])" : "") + letters + (name.matches(".*[a-z0-9]") ? "(?:(?:co|corp|inc|ltd)+)?(?![a-z0-9])" : ""));
+		return Pattern.compile((name.matches("[a-z0-9].*") ? "(?<![a-z0-9])" : "") + letters + (name.matches(".*[a-z0-9]") ? "(?:co|corp|inc|ltd){0,2}(?![a-z0-9])" : ""));
 	}
 
 	private boolean quotesOther(UUID rfqVendorId, BigDecimal target, String text) {

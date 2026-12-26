@@ -1,0 +1,90 @@
+package com.venfit.backend.rfq;
+
+
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import com.venfit.backend.common.Access;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+/** U-051 견적요청 상세와 업체별 상태. U-050 전의 회신 기한은 기본값이라 보여 주지 않는다. */
+@Service
+class RfqQueries {
+
+	private final RfqLines lines;
+	private final Access access;
+	private final JdbcClient jdbc;
+	private final JsonMapper json;
+
+	RfqQueries(RfqLines lines, Access access, JdbcClient jdbc, JsonMapper json) {
+		this.lines = lines;
+		this.access = access;
+		this.jdbc = jdbc;
+		this.json = json;
+	}
+
+	record RfqView(UUID rfqId, UUID purchaseRequestLineId, String erpPrNo, String rfqType, JsonNode conditions, OffsetDateTime replyDeadline, String status,
+			JsonNode snapshot, List<VendorView> vendors) {
+	}
+
+	record VendorView(UUID rfqVendorId, long vendorId, String vendorName, String status, OffsetDateTime replyDeadline, boolean needsBuyerReply,
+			String exclusionReason, Map<String, Integer> sentCounts, List<DraftSummary> drafts) {
+	}
+
+	record DraftSummary(UUID draftId, String kind, String status, OffsetDateTime sentAt) {
+	}
+
+	private record Row(UUID rfqId, UUID purchaseRequestLineId, String rfqType, String snapshot, OffsetDateTime replyDeadline, String status) {
+	}
+
+	@Transactional(readOnly = true)
+	RfqView rfq(UUID rfqId) {
+		lines.buyer();
+		Row rfq = jdbc.sql("SELECT rfq_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, status FROM venfit.rfq WHERE rfq_id = ? AND tenant_id = ?")
+			.params(rfqId, access.tenantId())
+			.query(Row.class)
+			.optional()
+			.orElseThrow(RfqLines::notFound);
+		var line = lines.owned(rfq.purchaseRequestLineId());
+		ObjectNode snapshot = (ObjectNode) json.readTree(rfq.snapshot());
+		JsonNode conditions = snapshot.remove("conditions");
+		var vendors = vendors(rfqId);
+		return new RfqView(rfqId, rfq.purchaseRequestLineId(), line.erpPrNo(), rfq.rfqType(), conditions,
+				vendors.stream().anyMatch(v -> v.replyDeadline() != null) ? rfq.replyDeadline() : null, rfq.status(), snapshot, vendors);
+	}
+
+	private List<VendorView> vendors(UUID rfqId) {
+		return jdbc.sql("""
+				SELECT v.rfq_vendor_id, v.vendor_id, c.vendor_name, v.status, CASE WHEN """ + RfqTargets.CONFIRMED + """
+				        THEN v.reply_deadline END AS reply_deadline, v.needs_buyer_reply, v.exclusion_reason,
+				       (SELECT count(*) FROM venfit.mail_message m WHERE m.rfq_vendor_id = v.rfq_vendor_id AND m.direction = 'OUT' AND m.mail_kind = 'REMINDER') AS reminder,
+				       (SELECT count(*) FROM venfit.mail_message m WHERE m.rfq_vendor_id = v.rfq_vendor_id AND m.direction = 'OUT' AND m.mail_kind = 'REINQUIRY') AS reinquiry,
+				       (SELECT count(*) FROM venfit.mail_message m WHERE m.rfq_vendor_id = v.rfq_vendor_id AND m.direction = 'OUT' AND m.mail_kind = 'NEGOTIATION') AS negotiation
+				FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id LEFT JOIN common_mirror.vendor c ON c.vendor_id = v.vendor_id
+				WHERE v.rfq_id = ? ORDER BY v.selected_at, v.vendor_id""")
+			.param(rfqId)
+			.query((rs, i) -> {
+				UUID id = rs.getObject("rfq_vendor_id", UUID.class);
+				return new VendorView(id, rs.getLong("vendor_id"), rs.getString("vendor_name"), rs.getString("status"),
+						rs.getObject("reply_deadline", OffsetDateTime.class), rs.getBoolean("needs_buyer_reply"), rs.getString("exclusion_reason"),
+						Map.of("REMINDER", rs.getInt("reminder"), "REINQUIRY", rs.getInt("reinquiry"), "NEGOTIATION", rs.getInt("negotiation")), drafts(id));
+			})
+			.list();
+	}
+
+	private List<DraftSummary> drafts(UUID rfqVendorId) {
+		return jdbc.sql("""
+				SELECT draft_id, kind, status, completed_at AS sent_at FROM venfit.draft WHERE rfq_vendor_id = ? AND kind LIKE '%\\_MAIL' ORDER BY created_at""")
+			.param(rfqVendorId)
+			.query(DraftSummary.class)
+			.list();
+	}
+
+}

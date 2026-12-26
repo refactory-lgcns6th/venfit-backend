@@ -1,0 +1,68 @@
+package com.venfit.backend.erpclient;
+
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.ErrorCode;
+import org.slf4j.MDC;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.client.ClientHttpResponse;
+import org.springframework.web.client.support.RestClientHttpServiceGroupConfigurer;
+import org.springframework.web.service.registry.ImportHttpServices;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
+
+@Configuration
+@ImportHttpServices(group = "erp", types = ErpClient.class)
+class ErpClientConfig {
+
+	@Bean
+	RestClientHttpServiceGroupConfigurer erpGroup(JsonMapper json) {
+		return groups -> groups.filterByName("erp").forEachClient((group, client) -> client
+			.requestInterceptor((request, body, next) -> {
+				String trace = MDC.get("trace_id");
+				if (trace != null) {
+					request.getHeaders().set("X-Trace-Id", trace);
+				}
+				boolean mail = request.getURI().getPath().startsWith("/mail/");
+				try {
+					return next.execute(request, body);
+				}
+				catch (IOException e) {
+					throw new ApiException(mail ? ErrorCode.MAIL_UNAVAILABLE : ErrorCode.ERP_UNAVAILABLE, "ERP 어댑터의 응답을 확인하지 못했습니다.");
+				}
+			})
+			.defaultStatusHandler(HttpStatusCode::isError, (request, response) -> {
+				throw error(json, request.getURI().getPath().startsWith("/mail/"), response);
+			}));
+	}
+
+	/** 어댑터가 준 공통 오류 코드를 그대로 올린다. 모르는 4xx 코드는 거절로, 읽을 수 없으면 결과를 모르는 것으로 본다. */
+	private static ApiException error(JsonMapper json, boolean mail, ClientHttpResponse response) throws IOException {
+		try (InputStream body = response.getBody()) {
+			var error = json.readTree(body).path("error");
+			String code = error.path("code").asString("");
+			var details = new ArrayList<String>();
+			error.path("details").forEach(d -> details.add(d.asString("")));
+			for (ErrorCode known : ErrorCode.values()) {
+				if (known.name().equals(code)) {
+					return new ApiException(known, error.path("message").asString(""), details);
+				}
+			}
+			if (!code.isBlank() && response.getStatusCode().is4xxClientError()) {
+				details.add(code);
+				return new ApiException(ErrorCode.VALIDATION_FAILED, "ERP 어댑터가 요청을 거절했습니다.", details);
+			}
+		}
+		catch (JacksonException e) {
+			// 아래에서 결과를 모르는 것으로 답한다.
+		}
+		return new ApiException(mail ? ErrorCode.MAIL_UNAVAILABLE : ErrorCode.ERP_UNAVAILABLE, "ERP 어댑터의 응답을 읽지 못했습니다.");
+	}
+
+}

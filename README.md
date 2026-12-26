@@ -53,7 +53,7 @@
 | 어디서 | 설정 파일 | DB 접속 정보 |
 |---|---|---|
 | 노트북(`bootRun`) | `application.properties` + `application-local.properties` | 레포 루트의 `.env`(`DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`). Compose와 앱이 같은 파일을 읽으므로 따로 내보낼 필요가 없다. 같은 이름의 환경 변수가 있으면 그 값이 우선이다 |
-| 시험 | `application.properties` + `src/test/resources/config/application.properties` | `.env`와 같고 DB만 `venfit_test` |
+| 시험 | `application.properties` + `src/test/resources/config/application.properties` | `.env`와 같고 DB만 `venfit_test`. `.env`가 없으면 `.env.example` 값. GitHub 검사(`check`)에서는 Gradle이 시험 전에 DB를 띄운다 |
 | 배포 | `application.properties` | 환경 변수 `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` |
 
 `.env`의 DB 이름·계정·비밀번호는 볼륨을 처음 만들 때만 쓰인다. 나중에 바꾸면 `docker compose down -v` 뒤 다시 시작한다(로컬 데이터가 지워진다).

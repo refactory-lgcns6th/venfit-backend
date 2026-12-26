@@ -29,7 +29,14 @@ dependencies {
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+// GitHub 검사에는 떠 있는 DB도 .env도 없으므로 시험 전에 띄운다. 노트북에서는 개발자가 직접 띄운다
+tasks.register('ciDatabase', Exec) {
+	enabled = System.getenv('GITHUB_ACTIONS') == 'true'
+	commandLine 'docker', 'compose', '--env-file', '.env.example', 'up', '-d', '--wait'
+}
+
 tasks.named('test') {
+	dependsOn 'ciDatabase'
 	useJUnitPlatform()
 }
 

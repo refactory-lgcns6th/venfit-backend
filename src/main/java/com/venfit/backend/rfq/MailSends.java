@@ -249,11 +249,11 @@ class MailSends {
 		}
 	}
 
-	/** ERP의 거래 상태와 담당자 이메일(A-05), 구매요청 최종 승인(A-03)을 확인하고 A-10에 넣을 값을 만든다. 견적요청이 아닌 메일은 승인 대신 ERP 견적요청 번호가 있어야 하고 rfq 값이 없다. 도담은 번호도 rfq 값도 쓰지 않는다. */
+	/** ERP의 거래 상태와 담당자 이메일(A-05), 구매요청 최종 승인(A-03)을 확인하고 A-10에 넣을 값을 만든다. 후속 메일은 저장된 rfqNo를 어댑터로 전달한다. */
 	private MailRfq requireErpReady(String token, String kind, UUID lineId, UUID rfqVendorId, List<String> to) {
 		Line line = lines.get(lineId);
 		try {
-			if (suppliers.dodam() && suppliers.bizNo(rfqVendorId).isEmpty()) {
+			if (suppliers.bizNo(rfqVendorId).isEmpty()) {
 				throw new ApiException(ErrorCode.VENDOR_NOT_ELIGIBLE, "사업자등록번호를 정하지 못해 ERP 거래 상태를 확인할 수 없는 업체입니다.");
 			}
 			var supplier = suppliers.find(token, rfqVendorId);
@@ -265,19 +265,14 @@ class MailSends {
 			}
 			suppliers.register(rfqVendorId, supplier);
 			if (!"RFQ_MAIL".equals(kind)) {
-				if (!suppliers.dodam() && jdbc.sql("SELECT count(erp_rfq_no) FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?").param(rfqVendorId).query(Integer.class).single() == 0) {
-					throw new ApiException(ErrorCode.ERP_NOT_READY, "ERP 견적요청 번호를 아직 확인하지 못했습니다.");
-				}
 				return null;
 			}
 			if (line.erpPrNo() == null || !erp.pr(token, line.erpPrNo()).data().erpCondition().ready()) {
 				throw new ApiException(ErrorCode.ERP_NOT_READY, "ERP에서 구매요청이 최종 승인되지 않았습니다.");
 			}
-			if (suppliers.dodam()) {
-				return null;
-			}
 			var deadline = jdbc.sql("SELECT reply_deadline FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?").param(rfqVendorId).query(OffsetDateTime.class).single();
-			return new MailRfq(line.erpPrNo(), line.erpLineRef(), supplier.supplierCode(), RfqSuppliers.contact(supplier, to.getFirst()).contactCode(), "KRW",
+			var contact = RfqSuppliers.contact(supplier, to.getFirst());
+			return new MailRfq(line.erpPrNo(), line.erpLineRef(), supplier.supplierCode(), contact != null ? contact.contactCode() : null, "KRW",
 					deadline);
 		}
 		catch (ApiException e) {
@@ -389,6 +384,11 @@ class MailSends {
 					vendorStatus(send, "DRAFT_APPROVAL_WAIT");
 				}
 			}
+			else if (send.rfq() && mail != null && mail.rfqNo() != null) {
+				jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = COALESCE(?, erp_rfq_no), updated_at = now() WHERE rfq_vendor_id = ?")
+					.params(mail.rfqNo(), send.rfqVendorId())
+					.update();
+			}
 		});
 	}
 
@@ -429,44 +429,60 @@ class MailSends {
 		return new SendView(executionId, send.approvalId(), send.status(), send.externalRef(), send.startedAt(), send.lastCheckedAt());
 	}
 
-	/** U-058. VDF는 결과 확인도 쓰기라서 담당 구매 담당자만 할 수 있다. */
+	/** U-058. A-11 조회는 읽기 토큰으로 수행하며(BUYER·ADMIN·OPERATOR), A-10 재호출이 필요할 때만 담당 구매 담당자의 쓰기 토큰을 요구한다. */
 	Reconciled reconcile(UUID executionId) {
 		var roles = access.currentUser().roles();
-		if (!roles.contains(Role.BUYER) && (roles.contains(Role.ADMIN) || roles.contains(Role.OPERATOR))) {
-			throw new ApiException(ErrorCode.ERP_FORBIDDEN, "담당 구매 담당자만 발송 결과를 확인할 수 있습니다.");
+		boolean isBuyer = roles.contains(Role.BUYER);
+		boolean isAdminOrOperator = roles.contains(Role.ADMIN) || roles.contains(Role.OPERATOR);
+		if (!isBuyer && !isAdminOrOperator) {
+			throw new ApiException(ErrorCode.FORBIDDEN, "발송 결과를 확인할 권한이 없습니다.");
 		}
-		Send send = owned(executionId);
+		Send send = isAdminOrOperator ? load(executionId) : owned(executionId);
 		if (send.unsettled()) {
-			String token = access.erpToken(true);
-			MailResult mail = find(token, send);
+			String readToken = isBuyer ? access.erpToken(false) : access.erpReadToken();
+			MailResult mail = find(readToken, isBuyer, send);
 			if (mail != null || send.status() == ExecutionStatus.STARTED) {
 				settle(executionId, status(mail), mail, null);
 			}
 			send = load(executionId);
 		}
-		if (send.status() == ExecutionStatus.SUCCEEDED && send.rfq() && send.erpRfqNo() == null && !suppliers.dodam()) {
-			fillRfqNo(send);
-		}
 		return new Reconciled(send.status(), send.result() == null ? null : json.readTree(send.result()), send.lastCheckedAt());
 	}
 
 	/** 확인하지 못하면 null이다. */
-	private MailResult find(String token, Send send) {
+	private MailResult find(String readToken, boolean isBuyer, Send send) {
+		MailResult mail;
 		try {
-			MailResult mail = send.externalRef() == null ? null : erp.mail(token, send.externalRef()).data();
-			if (send.externalRef() != null && (mail == null || !"QUEUED".equals(mail.status()))) {
-				return mail;
+			mail = send.externalRef() == null ? null : erp.mail(readToken, send.externalRef()).data();
+		}
+		catch (ApiException e) {
+			if (e.details().contains("MAIL_CLOSED")) {
+				settle(send.executionId(), ExecutionStatus.REJECTED, null, "MAIL_CLOSED");
 			}
+			return null;
+		}
+		catch (RestClientException e) {
+			return null;
+		}
+		if (send.externalRef() != null && (mail == null || !"QUEUED".equals(mail.status()))) {
+			return mail;
+		}
+		if (!isBuyer) {
+			throw new ApiException(ErrorCode.ERP_FORBIDDEN, "담당 구매 담당자만 발송을 재개할 수 있습니다.");
+		}
+		lines.owned(send.purchaseRequestLineId());
+		String writeToken = access.erpToken(true);
+		try {
 			if (!stillApproved(send)) {
 				return mail;
 			}
 			// 아직 나가지 않았을 수 있어 이번이 첫 발송이 될 수 있다. 승인할 때의 조건을 다시 확인하고 같은 키로 부른다.
 			List<String> to = json.readValue(send.content(), MailContent.class).to();
-			requireErpReady(token, send.kind(), send.purchaseRequestLineId(), send.rfqVendorId(), to);
+			requireErpReady(writeToken, send.kind(), send.purchaseRequestLineId(), send.rfqVendorId(), to);
 			collectReplies(send.kind(), send.purchaseRequestLineId(), send.rfqVendorId());
 			// ERP를 확인하는 동안 바뀌었을 수 있어 우리 쪽 조건은 부르기 직전에 읽는다.
 			requireSendable(lines.get(send.purchaseRequestLineId()), send.kind(), send.rfqVendorId(), to, send.draftVersionId());
-			return stillApproved(send) && matchesApproval(send) ? deliver(token, send) : mail;
+			return stillApproved(send) && matchesApproval(send) ? deliver(writeToken, send) : mail;
 		}
 		catch (ApiException e) {
 			// 닫힌 메일은 한 번도 나가지 않은 메일이다. 다른 4xx는 이미 나간 뒤에도 올 수 있어 거절로 보지 않는다.
@@ -482,21 +498,6 @@ class MailSends {
 
 	private boolean stillApproved(Send send) {
 		return "VALID".equals(load(send.executionId()).approvalEffect()) && !decisions.revokeRequested(send.approvalId());
-	}
-
-	/** A-11에는 rfqNo가 없다. 이미 나간 메일이므로 같은 키의 A-10이 처음 결과를 돌려준다. 실패하면 다음 U-058에서 다시 채운다. */
-	private void fillRfqNo(Send send) {
-		try {
-			MailResult mail = matchesApproval(send) ? deliver(access.erpToken(true), send) : null;
-			if (mail != null && mail.rfqNo() != null) {
-				jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = ?, updated_at = now() WHERE rfq_vendor_id = ? AND erp_rfq_no IS NULL")
-					.params(mail.rfqNo(), send.rfqVendorId())
-					.update();
-			}
-		}
-		catch (ApiException | RestClientException e) {
-			// 발송 성공은 그대로 둔다.
-		}
 	}
 
 	private Send owned(UUID executionId) {

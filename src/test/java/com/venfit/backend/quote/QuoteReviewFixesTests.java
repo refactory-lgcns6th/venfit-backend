@@ -42,6 +42,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
@@ -252,7 +253,9 @@ class QuoteReviewFixesTests {
 		var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, deadline);
 		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = 'RFQ-14' WHERE rfq_vendor_id = ?").param(setup.v14()).update();
 		when(erpClient.supplierByCode(anyString(), anyString()))
-			.thenReturn(new Data<>(new ErpClient.Supplier("V14", true, true, null, List.of())));
+			.thenReturn(new Data<>(new ErpClient.Supplier("V14", true, true, null, true, List.of())));
+		when(erpClient.preflightQuotations(anyString(), any()))
+			.thenReturn(new Data<>(new ErpClient.PreflightResults(List.of(new ErpClient.PreflightResult("V14", true, null)))));
 
 		// A) 확정 납품일(2027-01-25) 견적 -> 담당자가 일수(5일, 달력일) 확인 -> delivery_date 비워지고 비교표·T-22가 일수를 사용
 		UUID mDate = QuoteFixtures.insertReply(jdbc, setup.v14(), "<fixed-date@test>", "sales@v14.example", "RE",

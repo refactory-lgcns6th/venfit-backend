@@ -18,11 +18,9 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.erpclient.ErpClient;
-import com.venfit.backend.erpclient.ErpType;
 import com.venfit.backend.handoff.HandoffSupport.LineInfo;
 import com.venfit.backend.quote.QuoteComparisons;
 import com.venfit.backend.rfq.RfqLines;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -36,17 +34,14 @@ public class TransferDrafts {
 	private final Access access;
 	private final ErpClient erp;
 	private final HandoffSupport support;
-	private final ErpType erpType;
 	private final TransactionTemplate tx;
 	private final TransactionTemplate readTx;
 
-	TransferDrafts(JdbcClient jdbc, Access access, ErpClient erp, HandoffSupport support, PlatformTransactionManager txManager,
-			@Value("${venfit.erp-type}") ErpType erpType) {
+	TransferDrafts(JdbcClient jdbc, Access access, ErpClient erp, HandoffSupport support, PlatformTransactionManager txManager) {
 		this.jdbc = jdbc;
 		this.access = access;
 		this.erp = erp;
 		this.support = support;
-		this.erpType = erpType;
 		this.tx = new TransactionTemplate(txManager);
 		this.readTx = new TransactionTemplate(txManager);
 		this.readTx.setReadOnly(true);
@@ -133,10 +128,10 @@ public class TransferDrafts {
 			return input.replay();
 		}
 
-		// 2단계: A-05 거래처 등록 확인(트랜잭션 밖). 하나라도 미등록·조회 실패면 아무것도 만들지 않는다.
+		// 2단계: A-05 거래처 등록 확인 및 사전 적합성 배치 확인(트랜잭션 밖). 하나라도 미등록·사전 미충족·조회 실패면 아무것도 만들지 않는다.
 		String readToken = access.erpReadToken();
-		List<Map<String, Object>> payloadQuotes = new ArrayList<>();
-		List<TargetItem> targets = new ArrayList<>();
+		Map<UUID, String> resolvedCodes = new LinkedHashMap<>();
+		List<ErpClient.PreflightQuote> preflightQuotes = new ArrayList<>();
 		for (VendorCandidate v : input.selectedVendors()) {
 			ErpClient.Supplier supplier = checkSupplier(readToken, v.supplierCode());
 			if (supplier == null || !supplier.registered()) {
@@ -144,6 +139,20 @@ public class TransferDrafts {
 			}
 			String resolvedCode = (supplier.supplierCode() != null && !supplier.supplierCode().isBlank())
 					? supplier.supplierCode() : v.supplierCode();
+			resolvedCodes.put(v.rfqVendorId(), resolvedCode);
+			preflightQuotes.add(preflightQuote(input.line(), v, resolvedCode));
+		}
+		Map<String, ErpClient.PreflightResult> preflightBySupplier = preflight(readToken, input.line().erpPrNo(), preflightQuotes);
+
+		List<Map<String, Object>> payloadQuotes = new ArrayList<>();
+		List<TargetItem> targets = new ArrayList<>();
+		for (VendorCandidate v : input.selectedVendors()) {
+			String resolvedCode = resolvedCodes.get(v.rfqVendorId());
+			ErpClient.PreflightResult check = preflightBySupplier.get(resolvedCode);
+			if (check != null && !check.eligible()) {
+				String reason = (check.reason() == null || check.reason().isBlank()) ? "ERP_NOT_READY" : check.reason();
+				throw new ApiException(ErrorCode.ERP_NOT_READY, "ERP 전송 사전 조건이 충족되지 않았습니다.", List.of(reason));
+			}
 			payloadQuotes.add(buildQuoteMap(input.line(), v, resolvedCode, null));
 			targets.add(new TargetItem(
 					v.rfqVendorId(), v.vendorId(), v.vendorName(), resolvedCode, v.quoteId(),
@@ -166,7 +175,7 @@ public class TransferDrafts {
 				req.rfqVendorIds(), content, payloadHash, context, targets));
 	}
 
-	/** T-22·U-129 공통: 최신 유효 견적, 담당자 제외, 접수 이력(previous)을 반영해 페이로드를 만든다. */
+	/** T-22·U-129 공통: 최신 유효 견적, 담당자 제외, 사전 적합성 배치 확인, 접수 이력(previous)을 반영해 페이로드를 만든다. */
 	private BuiltPayload buildPayload(LineInfo line, List<VendorCandidate> vendors, Map<UUID, String> buyerExcluded,
 			Map<UUID, ReceiptSummary> latestReceipts, Map<UUID, ReceiptSummary> lastReceived,
 			String readToken) {
@@ -174,6 +183,10 @@ public class TransferDrafts {
 		List<TargetItem> targets = new ArrayList<>();
 		List<ExcludedItem> excluded = new ArrayList<>();
 		List<Map<String, Object>> excludedJson = new ArrayList<>();
+
+		Map<UUID, EarlyExclusion> earlyExcluded = new LinkedHashMap<>();
+		Map<UUID, String> resolvedCodes = new LinkedHashMap<>();
+		List<ErpClient.PreflightQuote> preflightQuotes = new ArrayList<>();
 
 		for (VendorCandidate v : vendors) {
 			boolean hasValidLatest = v.quoteId() != null && "VALID".equals(v.quoteStatus()) && v.quoteIsLatest();
@@ -188,34 +201,49 @@ public class TransferDrafts {
 			String buyerReason = buyerExcluded.get(v.rfqVendorId());
 			if (buyerReason != null) {
 				UUID qId = hasValidLatest ? v.quoteId() : null;
-				excluded.add(new ExcludedItem(v.rfqVendorId(), v.vendorName(), qId, buyerReason));
-				excludedJson.add(excludedEntry(v.rfqVendorId(), v.vendorName(), qId, buyerReason, true));
+				earlyExcluded.put(v.rfqVendorId(), new EarlyExclusion(qId, buyerReason, true));
 				continue;
 			}
 
 			if (!hasValidLatest) {
-				excluded.add(new ExcludedItem(v.rfqVendorId(), v.vendorName(), null, "NO_VALID_QUOTE"));
-				excludedJson.add(excludedEntry(v.rfqVendorId(), v.vendorName(), null, "NO_VALID_QUOTE", false));
+				earlyExcluded.put(v.rfqVendorId(), new EarlyExclusion(null, "NO_VALID_QUOTE", false));
 				continue;
 			}
 			if (v.supplierCode() == null || v.supplierCode().isBlank()) {
-				excluded.add(new ExcludedItem(v.rfqVendorId(), v.vendorName(), v.quoteId(), "ERP_UNREGISTERED"));
-				excludedJson.add(excludedEntry(v.rfqVendorId(), v.vendorName(), v.quoteId(), "ERP_UNREGISTERED", false));
+				earlyExcluded.put(v.rfqVendorId(), new EarlyExclusion(v.quoteId(), "ERP_UNREGISTERED", false));
 				continue;
 			}
 
 			ErpClient.Supplier supplier = checkSupplier(readToken, v.supplierCode());
 			if (supplier == null || !supplier.registered()) {
-				excluded.add(new ExcludedItem(v.rfqVendorId(), v.vendorName(), v.quoteId(), "ERP_UNREGISTERED"));
-				excludedJson.add(excludedEntry(v.rfqVendorId(), v.vendorName(), v.quoteId(), "ERP_UNREGISTERED", false));
+				earlyExcluded.put(v.rfqVendorId(), new EarlyExclusion(v.quoteId(), "ERP_UNREGISTERED", false));
 				continue;
 			}
 			String resolvedCode = (supplier.supplierCode() != null && !supplier.supplierCode().isBlank())
 					? supplier.supplierCode() : v.supplierCode();
+			resolvedCodes.put(v.rfqVendorId(), resolvedCode);
+			preflightQuotes.add(preflightQuote(line, v, resolvedCode));
+		}
 
-			if (erpType == ErpType.VDF && (v.erpRfqNo() == null || v.erpRfqNo().isBlank())) {
-				excluded.add(new ExcludedItem(v.rfqVendorId(), v.vendorName(), v.quoteId(), "RFQ_NOT_PUBLISHED"));
-				excludedJson.add(excludedEntry(v.rfqVendorId(), v.vendorName(), v.quoteId(), "RFQ_NOT_PUBLISHED", false));
+		// 후보 견적 전체를 단 1회 배치 호출로 사전 적합성 판정한다(N+1 금지).
+		Map<String, ErpClient.PreflightResult> preflightBySupplier = preflight(readToken, line.erpPrNo(), preflightQuotes);
+
+		for (VendorCandidate v : vendors) {
+			EarlyExclusion early = earlyExcluded.get(v.rfqVendorId());
+			if (early != null) {
+				excluded.add(new ExcludedItem(v.rfqVendorId(), v.vendorName(), early.quoteId(), early.reason()));
+				excludedJson.add(excludedEntry(v.rfqVendorId(), v.vendorName(), early.quoteId(), early.reason(), early.byBuyer()));
+				continue;
+			}
+			String resolvedCode = resolvedCodes.get(v.rfqVendorId());
+			if (resolvedCode == null) {
+				continue;
+			}
+			ErpClient.PreflightResult check = preflightBySupplier.get(resolvedCode);
+			if (check != null && !check.eligible()) {
+				String reason = (check.reason() == null || check.reason().isBlank()) ? "ERP_NOT_READY" : check.reason();
+				excluded.add(new ExcludedItem(v.rfqVendorId(), v.vendorName(), v.quoteId(), reason));
+				excludedJson.add(excludedEntry(v.rfqVendorId(), v.vendorName(), v.quoteId(), reason, false));
 				continue;
 			}
 
@@ -256,7 +284,7 @@ public class TransferDrafts {
 		qMap.put("rfqVendorId", v.rfqVendorId().toString());
 		qMap.put("quoteId", v.quoteId().toString());
 		qMap.put("supplierCode", resolvedCode);
-		// 도담은 견적요청 번호를 만들지 않는다.
+		// 발행된 견적요청 번호가 있을 때만 포함한다.
 		if (v.erpRfqNo() != null) {
 			qMap.put("rfqNo", v.erpRfqNo());
 		}
@@ -287,8 +315,7 @@ public class TransferDrafts {
 			if (unitPrice != null && !HandoffSupport.hasSubWonFraction(unitPrice)) {
 				qMap.put("unitPrice", HandoffSupport.money(unitPrice));
 			}
-			// 업체 견적번호가 10자를 넘으면 그 선택 항목만 뺀다.
-			if (vendorQuoteNo != null && !vendorQuoteNo.isBlank() && vendorQuoteNo.trim().length() <= 10) {
+			if (vendorQuoteNo != null && !vendorQuoteNo.isBlank()) {
 				qMap.put("vendorQuoteNo", vendorQuoteNo.trim());
 			}
 			if (validUntil != null) {
@@ -555,6 +582,39 @@ public class TransferDrafts {
 		}
 		catch (RuntimeException e) {
 			throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 거래처 조회에 실패했습니다.");
+		}
+	}
+
+	private static ErpClient.PreflightQuote preflightQuote(LineInfo line, VendorCandidate v, String resolvedCode) {
+		String quoteNo = (v.vendorQuoteNo() == null || v.vendorQuoteNo().isBlank()) ? null : v.vendorQuoteNo().trim();
+		return new ErpClient.PreflightQuote(resolvedCode, line.erpLineRef(), v.erpRfqNo(), quoteNo);
+	}
+
+	private Map<String, ErpClient.PreflightResult> preflight(String readToken, String prNo,
+			List<ErpClient.PreflightQuote> quotes) {
+		if (quotes.isEmpty()) {
+			return Map.of();
+		}
+		try {
+			var res = erp.preflightQuotations(readToken, new ErpClient.QuotePreflight(prNo, quotes));
+			List<ErpClient.PreflightResult> results = (res == null || res.data() == null || res.data().results() == null)
+					? List.of() : res.data().results();
+			Map<String, ErpClient.PreflightResult> bySupplier = new LinkedHashMap<>();
+			for (ErpClient.PreflightResult r : results) {
+				if (r != null && r.supplierCode() != null) {
+					bySupplier.put(r.supplierCode(), r);
+				}
+			}
+			return bySupplier;
+		}
+		catch (ApiException e) {
+			if (e.code().status == 503) {
+				throw e;
+			}
+			throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 견적 전송 사전 확인에 실패했습니다.");
+		}
+		catch (RuntimeException e) {
+			throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 견적 전송 사전 확인에 실패했습니다.");
 		}
 	}
 
@@ -890,10 +950,6 @@ public class TransferDrafts {
 			if (v.supplierCode() == null || v.supplierCode().isBlank()) {
 				throw new ApiException(ErrorCode.VENDOR_NOT_REGISTERED, "확정된 ERP 거래처 코드가 없습니다.");
 			}
-			if (erpType == ErpType.VDF && (v.erpRfqNo() == null || v.erpRfqNo().isBlank())) {
-				throw new ApiException(ErrorCode.ERP_NOT_READY, "ERP 견적요청 번호가 발행되지 않았습니다.",
-						List.of("RFQ_NOT_PUBLISHED"));
-			}
 			selected.add(v);
 		}
 
@@ -1150,6 +1206,9 @@ public class TransferDrafts {
 	}
 
 	public record ExcludedItem(UUID rfqVendorId, String vendorName, UUID quoteId, String reason) {
+	}
+
+	private record EarlyExclusion(UUID quoteId, String reason, boolean byBuyer) {
 	}
 
 	private record BuiltPayload(

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.List;
 
 import com.sun.net.httpserver.HttpServer;
@@ -33,13 +34,39 @@ class ErpClientTests {
 				ex.close();
 				return;
 			}
-			boolean ok = path.endsWith("/0010001046") || path.endsWith("/submissions");
-			byte[] body = (path.endsWith("/submissions") ? "{\"data\":{\"results\":[{\"transferKey\":\"a\",\"status\":\"NOT_FOUND\"}]}}"
-					: ok ? "{\"data\":{\"prNo\":\"0010001046\",\"lines\":[{\"lineNo\":\"00001\",\"qty\":\"2\",\"desiredDate\":\"2027-01-20\"}],"
-							+ "\"erpCondition\":{\"ready\":false,\"reason\":\"NOT_APPROVED\"}}}"
-							: path.endsWith("/new-code") ? "{\"error\":{\"code\":\"RFQ_INPUT_INVALID\",\"message\":\"거절\",\"details\":[\"MAIL_CLOSED\"],\"traceId\":\"\"}}"
-							: path.endsWith("/html") ? "<html>" : "{\"error\":{\"code\":\"ERP_FORBIDDEN\",\"message\":\"ERP 권한이 없습니다.\",\"details\":[],\"traceId\":\"\"}}")
-				.getBytes(StandardCharsets.UTF_8);
+			boolean ok = path.endsWith("/0010001046") || path.endsWith("/submissions") || path.endsWith("/preflight")
+					|| path.endsWith("/completed-receipts") || path.contains("/suppliers/") || path.endsWith("/messages");
+			String jsonBody;
+			if (path.endsWith("/submissions")) {
+				jsonBody = "{\"data\":{\"results\":[{\"transferKey\":\"a\",\"status\":\"NOT_FOUND\"}]}}";
+			}
+			else if (path.endsWith("/preflight")) {
+				jsonBody = "{\"data\":{\"results\":[{\"supplierCode\":\"V14\",\"eligible\":true},{\"supplierCode\":\"V16\",\"eligible\":false,\"reason\":\"RFQ_NOT_PUBLISHED\"}]}}";
+			}
+			else if (path.endsWith("/completed-receipts")) {
+				jsonBody = "{\"data\":{\"receipts\":[{\"siteCode\":\"IC\",\"orderNo\":\"PO20261201001\",\"lineNo\":\"1\",\"supplierCode\":\"V01\","
+						+ "\"businessRegNo\":\"1234567890\",\"itemCode\":\"ITM-001\",\"completedOn\":\"2026-12-20\"}],\"nextCursor\":\"200\"}}";
+			}
+			else if (path.contains("/suppliers/")) {
+				jsonBody = "{\"data\":{\"supplierCode\":\"V01\",\"registered\":true,\"tradable\":true,\"contactDirectorySupported\":false,\"contacts\":[]}}";
+			}
+			else if (path.endsWith("/messages")) {
+				jsonBody = "{\"data\":{\"messages\":[{\"messageId\":\"1\",\"from\":\"a@b.example\",\"subject\":\"RE\",\"receivedAt\":\"2026-12-26T01:00:00Z\",\"scopeCode\":\"IC\"}],\"nextCursor\":\"1\"}}";
+			}
+			else if (path.endsWith("/0010001046")) {
+				jsonBody = "{\"data\":{\"prNo\":\"0010001046\",\"lines\":[{\"lineNo\":\"00001\",\"qty\":\"2\",\"desiredDate\":\"2027-01-20\",\"deleted\":true}],"
+						+ "\"erpCondition\":{\"ready\":false,\"reason\":\"NOT_APPROVED\"}}}";
+			}
+			else if (path.endsWith("/new-code")) {
+				jsonBody = "{\"error\":{\"code\":\"RFQ_INPUT_INVALID\",\"message\":\"거절\",\"details\":[\"MAIL_CLOSED\"],\"traceId\":\"\"}}";
+			}
+			else if (path.endsWith("/html")) {
+				jsonBody = "<html>";
+			}
+			else {
+				jsonBody = "{\"error\":{\"code\":\"ERP_FORBIDDEN\",\"message\":\"ERP 권한이 없습니다.\",\"details\":[],\"traceId\":\"\"}}";
+			}
+			byte[] body = jsonBody.getBytes(StandardCharsets.UTF_8);
 			ex.getResponseHeaders().add("Content-Type", "application/json");
 			ex.sendResponseHeaders(ok ? 200 : 403, body.length);
 			ex.getResponseBody().write(body);
@@ -61,9 +88,35 @@ class ErpClientTests {
 	void readsData() {
 		var pr = erp.pr("t", "0010001046").data();
 		assertThat(pr.lines().getFirst().desiredDate()).isEqualTo("2027-01-20");
+		assertThat(pr.lines().getFirst().deleted()).isTrue();
 		assertThat(pr.erpCondition()).isEqualTo(new ErpClient.Condition(false, "NOT_APPROVED"));
 		assertThat(erp.submissions("t", List.of("a", "b")).data().results()).hasSize(1);
 		assertThat(query).isEqualTo("transferKeys=a&transferKeys=b");
+		assertThat(erp.submissions("t", List.of("a"), "IC").data().results()).hasSize(1);
+		assertThat(query).isEqualTo("transferKeys=a&siteCode=IC");
+	}
+
+	@Test
+	void readsCanonicalContractExtensions() {
+		var supplier = erp.supplier("t", "1234567890").data();
+		assertThat(supplier.contactDirectorySupported()).isFalse();
+		assertThat(supplier.contacts()).isEmpty();
+
+		var preflight = erp.preflightQuotations("t", new ErpClient.QuotePreflight("0010001046", List.of(
+				new ErpClient.PreflightQuote("V14", "00001", "7000000107", "Q-14"),
+				new ErpClient.PreflightQuote("V16", "00001", null, "Q-16")))).data();
+		assertThat(preflight.results()).hasSize(2);
+		assertThat(preflight.results().get(0)).isEqualTo(new ErpClient.PreflightResult("V14", true, null));
+		assertThat(preflight.results().get(1)).isEqualTo(new ErpClient.PreflightResult("V16", false, "RFQ_NOT_PUBLISHED"));
+
+		var receipts = erp.completedReceipts("t", LocalDate.of(2026, 12, 20), "100").data();
+		assertThat(query).isEqualTo("since=2026-12-20&cursor=100");
+		assertThat(receipts.nextCursor()).isEqualTo("200");
+		assertThat(receipts.receipts()).containsExactly(new ErpClient.CompletedReceipt(
+				"IC", "PO20261201001", "1", "V01", "1234567890", "ITM-001", LocalDate.of(2026, 12, 20)));
+
+		var inbox = erp.inbox("t", "purchase", null).data();
+		assertThat(inbox.messages().getFirst().scopeCode()).isEqualTo("IC");
 	}
 
 	@Test

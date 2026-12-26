@@ -59,9 +59,6 @@ public class MailDrafts {
 		this.jdbc = jdbc;
 		this.json = json;
 		this.internalDomains = internalDomains.stream().filter(d -> !d.isBlank()).map(d -> d.toLowerCase(Locale.ROOT)).toList();
-		if (suppliers.dodam() && this.internalDomains.isEmpty()) {
-			throw new IllegalStateException("도담은 받는 주소를 ERP와 대조하지 않으므로 venfit.mail.internal-domains(MAIL_INTERNAL_DOMAINS)가 필요합니다.");
-		}
 	}
 
 	/** 업체마다 독촉·재문의·협상을 종류별로 보낼 수 있는 횟수. */
@@ -362,9 +359,6 @@ public class MailDrafts {
 	}
 
 	RecipientCheck recipientCheck(DraftView draft) {
-		if (suppliers.dodam()) {
-			return RecipientCheck.NOT_APPLICABLE;
-		}
 		try {
 			return suppliers.check(suppliers.find(access.erpToken(false), draft.rfqVendorId()), draft.to());
 		}

@@ -1,24 +1,25 @@
 package com.venfit.backend.rfq;
 
-import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.mock;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 
 import java.util.List;
 import java.util.Map;
 
+import com.venfit.backend.erpclient.ErpClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.beans.factory.annotation.Autowired;
 
-/** 도담: 담당자가 입력하고 승인한 주소로 보내며 ERP 견적요청 번호가 없다. */
-@TestPropertySource(properties = "venfit.erp-type=DODAM")
+/** 연락처 디렉토리 미지원 ERP(contactDirectorySupported=false): 백엔드 ERP 분기 없이 담당자가 승인한 주소로 발송한다. */
 class DodamMailTests extends RfqApiTest {
+
+	@Autowired
+	RfqSuppliers suppliers;
 
 	@BeforeEach
 	void dodam() {
+		ADAPTER.contactDirectorySupported = false;
 		ADAPTER.dodam = true;
 	}
 
@@ -41,7 +42,8 @@ class DodamMailTests extends RfqApiTest {
 		assertThat(sent.path("status").asString()).isEqualTo("SUCCEEDED");
 		var mail = json.readTree(ADAPTER.sends().getFirst().body());
 		assertThat(mail.path("to").get(0).asString()).isEqualTo("buyer@vendor.example");
-		assertThat(mail.path("rfq").isObject()).isFalse();
+		assertThat(mail.path("rfq").isObject()).isTrue();
+		assertThat(mail.path("rfq").path("contactCode").isNull()).isTrue();
 		assertThat(count("rfq_vendor WHERE status = 'REPLY_WAIT' AND erp_rfq_no IS NULL")).isEqualTo(1);
 		assertThat(count("tenant_code_map WHERE status = 'CONFIRMED' AND vendor_id = 1014 AND confirmed_by = 'SYSTEM'")).isEqualTo(1);
 		// 번호를 채우려고 다시 부르지 않는다.
@@ -89,12 +91,16 @@ class DodamMailTests extends RfqApiTest {
 		assertThat(ADAPTER.sends()).isEmpty();
 	}
 
-	/** 받는 주소를 ERP와 대조하지 않으므로 사내 도메인을 모르면 뜨지 않는다. */
+	/** A-05 contactDirectorySupported=false는 ErpType 없이 NOT_APPLICABLE을 돌려주고, 사내 도메인은 공통 차단된다. */
 	@Test
-	void doesNotStartWithoutTheInternalDomains() {
-		var suppliers = mock(RfqSuppliers.class);
-		when(suppliers.dodam()).thenReturn(true);
-		assertThatThrownBy(() -> new MailDrafts(null, suppliers, null, null, null, null, null, List.of(""))).isInstanceOf(IllegalStateException.class);
+	void contactDirectoryUnsupportedReturnsNotApplicableWithoutErpTypeAndBlocksInternalDomains() {
+		var supplier = new ErpClient.Supplier("V14", true, true, null, false, List.of());
+		assertThat(suppliers.check(supplier, List.of("buyer@vendor.example"))).isEqualTo(RfqSuppliers.RecipientCheck.NOT_APPLICABLE);
+
+		Draft draft = draft();
+		var blocked = call(patch("/api/v1/mail-drafts/" + draft.draftId()).header("If-Match", draft.hash()).contentType("application/json")
+			.content(json.writeValueAsString(Map.of("to", List.of("internal@venfit.example")))));
+		assertThat(blocked.code()).isEqualTo("RECIPIENT_NOT_ALLOWED");
 	}
 
 }

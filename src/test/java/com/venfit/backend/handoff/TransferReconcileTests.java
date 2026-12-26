@@ -71,8 +71,22 @@ class TransferReconcileTests {
 		server.createContext("/erp/v1/suppliers", ex -> {
 			String q = ex.getRequestURI().getRawQuery();
 			String code = q != null && q.startsWith("supplierCode=") ? q.substring("supplierCode=".length()) : "";
-			byte[] bytes = ("{\"data\":{\"supplierCode\":\"" + code + "\",\"registered\":true,\"tradable\":true,\"contacts\":[]}}")
+			byte[] bytes = ("{\"data\":{\"supplierCode\":\"" + code
+					+ "\",\"registered\":true,\"tradable\":true,\"contactDirectorySupported\":true,\"contacts\":[]}}")
 				.getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			ex.getResponseBody().write(bytes);
+			ex.close();
+		});
+		server.createContext("/erp/v1/quotations/preflight", ex -> {
+			String reqBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+			JsonNode root = mapper.readTree(reqBody);
+			List<Map<String, Object>> results = new ArrayList<>();
+			for (JsonNode q : root.path("quotes")) {
+				results.add(Map.of("supplierCode", q.path("supplierCode").asString(), "eligible", true));
+			}
+			byte[] bytes = mapper.writeValueAsBytes(Map.of("data", Map.of("results", results)));
 			ex.getResponseHeaders().add("Content-Type", "application/json");
 			ex.sendResponseHeaders(200, bytes.length);
 			ex.getResponseBody().write(bytes);
@@ -1049,6 +1063,85 @@ class TransferReconcileTests {
 		assertThat(bundleStatus(third)).isEqualTo("CLOSED");
 		submissionOverrides.clear();
 		assertThat(approve(additional("00000000000000000000000000000203", setup.rv01()), "77777777777777777777777777777777")).isEqualTo("DONE");
+	}
+
+	@Test
+	void contentMatchesIgnoresOmittedOptionalFieldsAndCatchesActualMismatches() {
+		Map<String, Object> approved = new LinkedHashMap<>();
+		approved.put("supplierCode", "V14");
+		approved.put("lineNo", "00001");
+		approved.put("rfqNo", "7000000107");
+		approved.put("qty", "2.000");
+		approved.put("uom", "EA");
+		approved.put("finalAmount", "196000.00");
+		approved.put("leadTimeDays", 10);
+		approved.put("unitPrice", "98000.00");
+		approved.put("vendorQuoteNo", "LONG-QUOTE-12345");
+		approved.put("validUntil", "2027-01-31");
+
+		// ERP가 10자 초과 vendorQuoteNo·unitPrice·validUntil 선택 필드를 생략해도 일치(true)한다.
+		Map<String, Object> omitted = new LinkedHashMap<>();
+		omitted.put("supplierCode", "V14");
+		omitted.put("lineNo", "00001");
+		omitted.put("rfqNo", "7000000107");
+		omitted.put("qty", "2");
+		omitted.put("uom", "ea");
+		omitted.put("finalAmount", "196000");
+		omitted.put("leadTimeDays", 10);
+		assertThat(TransferReconciler.contentMatches(approved, omitted)).isTrue();
+
+		// 양쪽 모두 값이 있고 일치(단가 소수점 정규화 포함)하면 true.
+		Map<String, Object> matched = new LinkedHashMap<>(omitted);
+		matched.put("unitPrice", "98000");
+		matched.put("vendorQuoteNo", "LONG-QUOTE-12345");
+		matched.put("validUntil", "2027-01-31");
+		assertThat(TransferReconciler.contentMatches(approved, matched)).isTrue();
+
+		// 양쪽 모두 값이 있는데 서로 다르면 불일치(false)를 잡아낸다.
+		Map<String, Object> badQuoteNo = new LinkedHashMap<>(matched);
+		badQuoteNo.put("vendorQuoteNo", "OTHER-999");
+		assertThat(TransferReconciler.contentMatches(approved, badQuoteNo)).isFalse();
+
+		Map<String, Object> badUnitPrice = new LinkedHashMap<>(matched);
+		badUnitPrice.put("unitPrice", "99000.00");
+		assertThat(TransferReconciler.contentMatches(approved, badUnitPrice)).isFalse();
+
+		Map<String, Object> badValidUntil = new LinkedHashMap<>(matched);
+		badValidUntil.put("validUntil", "2027-02-28");
+		assertThat(TransferReconciler.contentMatches(approved, badValidUntil)).isFalse();
+	}
+
+	@Test
+	void reconcilePendingLeasesRowsFor30SecondsUsingSkipLocked() {
+		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+		dropOnSend = true;
+		failSubmissions = true;
+		send(setup, "EXECUTING");
+		failSubmissions = false;
+		submissionOverrides.put("V14", Map.of("status", "NOT_FOUND"));
+		submissionOverrides.put("V01", Map.of("status", "NOT_FOUND"));
+		submissionOverrides.put("V16", Map.of("status", "NOT_FOUND"));
+		submissionTokens.clear();
+
+		// 방금 실패해 last_checked_at이 찍힌 행은 30초 동안 배경 폴링이 건너뛴다.
+		reconciler.reconcilePending();
+		assertThat(submissionTokens).isEmpty();
+
+		// 1차 폴링: last_checked_at이 NULL이면 선점해 A-09를 1회 부르고 리스를 찍는다.
+		jdbc.sql("UPDATE venfit.handoff_receipt SET last_checked_at = NULL").update();
+		reconciler.reconcilePending();
+		assertThat(submissionTokens).hasSize(1);
+
+		// 30초 안에 다시 폴링하면 리스 때문에 중복 A-09를 부르지 않는다.
+		reconciler.reconcilePending();
+		assertThat(submissionTokens).hasSize(1);
+
+		// 30초가 지나면 다시 선점해 정상 복구(DONE)한다.
+		jdbc.sql("UPDATE venfit.handoff_receipt SET last_checked_at = now() - interval '31 seconds'").update();
+		submissionOverrides.clear();
+		reconciler.reconcilePending();
+		assertThat(submissionTokens).hasSize(2);
+		assertThat(jdbc.sql("SELECT status FROM venfit.draft WHERE kind = 'ERP_TRANSFER'").query(String.class).single()).isEqualTo("DONE");
 	}
 
 	private UUID send(HandoffFixtures.ReadySetup setup, String expected) {

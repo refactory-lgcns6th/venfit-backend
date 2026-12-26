@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -17,6 +18,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.sun.net.httpserver.HttpServer;
 import com.venfit.backend.IntegrationTest;
@@ -33,6 +35,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @IntegrationTest
@@ -43,10 +46,13 @@ class TransferDraftTests {
 	static volatile boolean failSupplierLookup;
 	static volatile boolean failPrLookup;
 	static volatile boolean prReady = true;
+	static volatile boolean requireRfqNo = true;
+	static final AtomicInteger preflightCalls = new AtomicInteger();
 	static volatile Runnable onSupplierLookup;
 
 	@DynamicPropertySource
 	static void adapter(DynamicPropertyRegistry registry) throws Exception {
+		JsonMapper mapper = JsonMapper.builder().build();
 		server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 		server.setExecutor(Executors.newCachedThreadPool(r -> {
 			Thread t = new Thread(r);
@@ -71,8 +77,28 @@ class TransferDraftTests {
 			String q = ex.getRequestURI().getRawQuery();
 			String code = q != null && q.startsWith("supplierCode=") ? q.substring("supplierCode=".length()) : "";
 			boolean reg = REGISTERED.getOrDefault(code, true);
-			String body = "{\"data\":{\"supplierCode\":\"" + code + "\",\"registered\":" + reg + ",\"tradable\":" + reg + ",\"contacts\":[]}}";
+			String body = "{\"data\":{\"supplierCode\":\"" + code + "\",\"registered\":" + reg + ",\"tradable\":" + reg
+					+ ",\"contactDirectorySupported\":true,\"contacts\":[]}}";
 			byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			ex.getResponseBody().write(bytes);
+			ex.close();
+		});
+		server.createContext("/erp/v1/quotations/preflight", ex -> {
+			preflightCalls.incrementAndGet();
+			String reqBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+			JsonNode root = mapper.readTree(reqBody);
+			List<Map<String, Object>> results = new ArrayList<>();
+			for (JsonNode q : root.path("quotes")) {
+				String code = q.path("supplierCode").asString();
+				String rfqNo = q.path("rfqNo").isNull() || q.path("rfqNo").isMissingNode() ? null : q.path("rfqNo").asString();
+				boolean eligible = !requireRfqNo || (rfqNo != null && !rfqNo.isBlank());
+				results.add(eligible
+						? Map.of("supplierCode", code, "eligible", true)
+						: Map.of("supplierCode", code, "eligible", false, "reason", "RFQ_NOT_PUBLISHED"));
+			}
+			byte[] bytes = mapper.writeValueAsBytes(Map.of("data", Map.of("results", results)));
 			ex.getResponseHeaders().add("Content-Type", "application/json");
 			ex.sendResponseHeaders(200, bytes.length);
 			ex.getResponseBody().write(bytes);
@@ -121,6 +147,8 @@ class TransferDraftTests {
 		failSupplierLookup = false;
 		failPrLookup = false;
 		prReady = true;
+		requireRfqNo = true;
+		preflightCalls.set(0);
 		onSupplierLookup = null;
 		TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
 	}
@@ -128,12 +156,12 @@ class TransferDraftTests {
 	@Test
 	void t22BuildsDraftWithCanonicalHashExclusionsOptionalFiltersAndVersioning() throws Exception {
 		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-		// V14: 견적번호 12자(10자 초과 -> 제외) + 단가 원 단위 미만(98000.50 -> 제외)
+		// V14: 견적번호 15자(원문 그대로 어댑터로 전달) + 단가 원 단위 미만(98000.50 -> 제외)
 		jdbc.sql("UPDATE venfit.quote SET vendor_quote_no = 'LONG-QUOTE-1234', unit_price = ? WHERE quote_id = ?")
 			.params(new BigDecimal("98000.50"), setup.q14()).update();
 		// V01: A-05 미등록 -> excluded(ERP_UNREGISTERED)
 		REGISTERED.put("V01", false);
-		// V16: erp_rfq_no 없음 -> excluded(RFQ_NOT_PUBLISHED)
+		// V16: erp_rfq_no 없음 -> preflight 판정 excluded(RFQ_NOT_PUBLISHED)
 		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL WHERE rfq_vendor_id = ?")
 			.param(setup.rv16()).update();
 
@@ -147,15 +175,17 @@ class TransferDraftTests {
 			.andExpect(jsonPath("$.data.excluded[0].reason").value("ERP_UNREGISTERED"))
 			.andExpect(jsonPath("$.data.excluded[1].reason").value("RFQ_NOT_PUBLISHED"))
 			.andReturn().getResponse().getContentAsString();
+		// 후보 견적 전체에 대해 preflight는 단 1회 배치 호출한다(N+1 금지).
+		assertThat(preflightCalls.get()).isEqualTo(1);
 
 		String draftId = json.readTree(res1).path("data").path("draftId").asString();
 		String hash1 = json.readTree(res1).path("data").path("payloadHash").asString();
 		assertThat(hash1).hasSize(64);
 
-		// draft_version.content에 순위·선정·사유·긴 견적번호·원 미만 단가가 없는지 확인
+		// draft_version.content에 긴 견적번호는 원문 유지되고, 순위·선정·사유·원 미만 단가는 없다.
 		String contentText = jdbc.sql("SELECT content::text FROM venfit.draft_version WHERE draft_id = ? AND version_no = 1")
 			.param(UUID.fromString(draftId)).query(String.class).single();
-		assertThat(contentText).doesNotContain("LONG-QUOTE-1234").doesNotContain("98000.50")
+		assertThat(contentText).contains("LONG-QUOTE-1234").doesNotContain("98000.50")
 			.doesNotContain("rank").doesNotContain("selectionReason");
 
 		// 같은 내용으로 다시 부르면 같은 버전(v1) 반환
@@ -616,6 +646,40 @@ class TransferDraftTests {
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.draftId").value(firstId))
 			.andExpect(jsonPath("$.data.payloadHash").value(firstHash));
+	}
+
+	@Test
+	void preflightQuotationsIsCalledExactlyOncePerBatchForT22U129AndU130() {
+		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+		// T-22: 후보 3건 모두에 대해 preflight 배치 1회 호출(N+1 없음)
+		preflightCalls.set(0);
+		var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+		assertThat(v1.targets()).hasSize(3);
+		assertThat(preflightCalls.get()).isEqualTo(1);
+
+		// U-129: 남은 후보 2건에 대해 preflight 배치 1회 호출
+		preflightCalls.set(0);
+		var v2 = transferDrafts.patchForBuyer(v1.draftId(), v1.payloadHash(),
+				new TransferDrafts.PatchDraftRequest(List.of(new TransferDrafts.BuyerExclusion(setup.rv01(), "보류"))));
+		assertThat(v2.targets()).hasSize(2);
+		assertThat(preflightCalls.get()).isEqualTo(1);
+
+		// U-130: 선정 완료 후 2개 업체 추가 묶음 생성 시에도 preflight 배치 1회 호출
+		jdbc.sql("""
+				UPDATE venfit.quote_comparison
+				SET status = 'CONFIRMED', selected_rfq_vendor_id = ?, selected_quote_id = ?,
+				    selection_reason = '선정', selected_by = 'P20101', selected_at = now()
+				WHERE quote_comparison_id = ?""")
+			.params(setup.rv14(), setup.q14(), setup.finalReviewId())
+			.update();
+		jdbc.sql("UPDATE venfit.draft SET status = 'DONE', completed_at = now() WHERE draft_id = ?")
+			.param(v1.draftId()).update();
+
+		preflightCalls.set(0);
+		var extra = transferDrafts.createAdditionalForBuyer(HandoffFixtures.LINE, "00000000000000000000000000000301",
+				new TransferDrafts.CreateAdditionalDraftRequest(List.of(setup.rv01(), setup.rv16())));
+		assertThat(extra.targets()).hasSize(2);
+		assertThat(preflightCalls.get()).isEqualTo(1);
 	}
 
 }

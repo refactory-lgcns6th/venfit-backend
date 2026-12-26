@@ -1,0 +1,50 @@
+package com.venfit.backend.common;
+
+
+import java.util.List;
+import java.util.Map;
+
+import org.slf4j.MDC;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+
+@RestControllerAdvice
+class ApiErrors {
+
+	@ExceptionHandler
+	ResponseEntity<Object> api(ApiException e) {
+		String trace = MDC.get("trace_id");
+		return ResponseEntity.status(e.code().status)
+			.body(Map.of("error", Map.of("code", e.code(), "message", e.getMessage(), "details", e.details(), "traceId", trace == null ? "" : trace)));
+	}
+
+	@ExceptionHandler
+	ResponseEntity<Object> invalid(MethodArgumentNotValidException e) {
+		List<String> fields = e.getFieldErrors().stream().map(f -> f.getField()).distinct().toList();
+		return api(new ApiException(ErrorCode.VALIDATION_FAILED, "입력값을 확인해 주세요.", fields));
+	}
+
+	@ExceptionHandler
+	ResponseEntity<Object> header(MissingRequestHeaderException e) {
+		return api(new ApiException(ErrorCode.VALIDATION_FAILED, "필수 헤더가 없습니다.", List.of(e.getHeaderName())));
+	}
+
+	@ExceptionHandler
+	ResponseEntity<Object> unreadable(HttpMessageNotReadableException e) {
+		return api(new ApiException(ErrorCode.VALIDATION_FAILED, "요청 본문을 읽을 수 없습니다."));
+	}
+
+	/** 숫자나 UUID가 아닌 값. 주소에 있으면 없는 대상이고, 검색 조건이면 형식이 잘못된 것이다. */
+	@ExceptionHandler
+	ResponseEntity<Object> mismatch(MethodArgumentTypeMismatchException e) {
+		return api(e.getParameter().hasParameterAnnotation(PathVariable.class) ? new ApiException(ErrorCode.NOT_FOUND, "대상을 찾을 수 없습니다.")
+				: new ApiException(ErrorCode.INVALID_QUERY, "검색 조건을 확인해 주세요.", List.of(e.getName())));
+	}
+
+}

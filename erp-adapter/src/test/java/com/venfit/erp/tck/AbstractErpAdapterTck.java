@@ -282,13 +282,13 @@ public abstract class AbstractErpAdapterTck {
 
 		wireMock().resetAll();
 		stubCompletedReceiptsMany(205);
-		mvc.perform(get("/erp/v1/completed-receipts").header("X-ERP-Access-Token", SECRET_TOKEN))
+		String firstPage = mvc.perform(get("/erp/v1/completed-receipts").header("X-ERP-Access-Token", SECRET_TOKEN))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.receipts.length()").value(200))
-			.andExpect(jsonPath("$.data.nextCursor").value("200"));
+			.andReturn().getResponse().getContentAsString();
 
 		mvc.perform(get("/erp/v1/completed-receipts")
-				.param("cursor", "200")
+				.param("cursor", com.jayway.jsonpath.JsonPath.<String>read(firstPage, "$.data.nextCursor"))
 				.header("X-ERP-Access-Token", SECRET_TOKEN))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.receipts.length()").value(5))

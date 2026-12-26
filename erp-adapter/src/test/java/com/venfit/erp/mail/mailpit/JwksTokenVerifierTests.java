@@ -2,6 +2,7 @@ package com.venfit.erp.mail.mailpit;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -99,6 +100,39 @@ class JwksTokenVerifierTests {
 		ApiException parseErr = assertThrows(ApiException.class, () -> brokenVerifier.verify(token, false));
 		assertEquals(503, parseErr.status());
 		assertEquals("MAIL_UNAVAILABLE", parseErr.code());
+	}
+
+	@Test
+	void requiresIssuerEvenWhenJwksUrlIsSet() {
+		assertThrows(IllegalStateException.class, () -> new JwksTokenVerifier(JSON, "", "http://127.0.0.1/certs", "", FIXED_CLOCK, Duration.ofSeconds(30)));
+	}
+
+	@Test
+	void failedFetchIsNotRepeatedForEveryRequest() throws Exception {
+		server.stubFor(get(urlPathEqualTo("/certs")).willReturn(aResponse().withStatus(503)));
+		var verifier = new JwksTokenVerifier(JSON, "https://issuer.test", "http://127.0.0.1:" + server.port() + "/certs", "erp-dodam", FIXED_CLOCK, Duration.ofSeconds(30));
+		String token = sign("k1", Map.of("iss", "https://issuer.test"));
+		for (int i = 0; i < 3; i++) {
+			assertEquals(503, assertThrows(ApiException.class, () -> verifier.verify(token, false)).status());
+		}
+		server.verify(1, getRequestedFor(urlPathEqualTo("/certs")));
+	}
+
+	@Test
+	void knownKeyDoesNotWaitForSlowFetch() throws Exception {
+		server.stubFor(get(urlPathEqualTo("/certs")).willReturn(aResponse().withStatus(200)
+			.withBody(jwksJson("k1", (RSAPublicKey) keyPair.getPublic()))));
+		var verifier = new JwksTokenVerifier(JSON, "https://issuer.test", "http://127.0.0.1:" + server.port() + "/certs", "erp-dodam", FIXED_CLOCK, Duration.ZERO);
+		var claims = Map.<String, Object>of("iss", "https://issuer.test", "aud", "erp-dodam",
+			"exp", FIXED_NOW.getEpochSecond() + 60, "empNo", "E1001");
+		String known = sign("k1", claims);
+		String unknown = sign("k2", claims);
+		verifier.verify(known, false);
+		server.stubFor(get(urlPathEqualTo("/certs")).willReturn(aResponse().withStatus(503).withFixedDelay(3000)));
+		var slow = Thread.ofVirtual().start(() -> assertThrows(ApiException.class, () -> verifier.verify(unknown, false)));
+		Thread.sleep(500);
+		org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(1), () -> verifier.verify(known, false));
+		slow.join();
 	}
 
 	@Test

@@ -111,9 +111,6 @@ class ErpReadController {
 			@RequestParam(required = false) String cursor) {
 		String auth = bearer(token);
 		LocalDate sinceDate = boundaryDate(since);
-		if (cursor != null && !cursor.matches("[0-9]{1,9}")) {
-			throw ApiException.validation();
-		}
 		return new Data<>(registry.erp().completedReceipts(auth, sinceDate, cursor));
 	}
 

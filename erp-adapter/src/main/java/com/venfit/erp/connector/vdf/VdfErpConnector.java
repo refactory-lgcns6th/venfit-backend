@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntPredicate;
 
 import com.venfit.erp.ApiException;
 import com.venfit.erp.port.ErpConnector;
@@ -83,16 +84,20 @@ class VdfErpConnector implements ErpConnector {
 	private final VdfWrites writes;
 	private final String siteCode;
 	private final Duration quoteBatchDeadline;
+	private final Duration quoteCallLimit;
 
 	VdfErpConnector(VdfApi vdf, VdfQuoteApi quoteApi, VdfWrites writes,
 			@Value("${venfit.erp.site-code:}") String siteCode,
-			@Value("${venfit.erp.quote-batch-deadline:20s}") Duration quoteBatchDeadline) {
+			@Value("${venfit.erp.quote-batch-deadline:20s}") Duration quoteBatchDeadline,
+			@Value("${spring.http.serviceclient.vdf-quote.connect-timeout}") Duration connectTimeout,
+			@Value("${spring.http.serviceclient.vdf-quote.read-timeout}") Duration readTimeout) {
 		Assert.state(quoteBatchDeadline != null && quoteBatchDeadline.toNanos() > 0, "quote-batch-deadline은 양수여야 합니다.");
 		this.vdf = vdf;
 		this.quoteApi = quoteApi;
 		this.writes = writes;
 		this.siteCode = siteCode == null ? "" : siteCode.trim();
 		this.quoteBatchDeadline = quoteBatchDeadline;
+		this.quoteCallLimit = connectTimeout.plus(readTimeout);
 	}
 
 	@Override
@@ -320,11 +325,13 @@ class VdfErpConnector implements ErpConnector {
 		String pr = number(batch.prNo(), 10);
 		String approval = required(batch.approvalRef());
 		var quotes = batch.quotes().stream().map(quote -> prepareQuote(approval, pr, quote)).toList();
-		var csrfSession = writes.session(() -> quoteApi.fetchCsrf(auth, "Fetch"));
 		long deadlineNanos = System.nanoTime() + quoteBatchDeadline.toNanos();
+		IntPredicate hasTimeFor = calls -> deadlineNanos - System.nanoTime() >= calls * quoteCallLimit.toNanos();
+		var csrfSession = writes.session(() -> quoteApi.fetchCsrf(auth, "Fetch"), () -> hasTimeFor.test(2));
 		var results = new ArrayList<Submission>(quotes.size());
 		for (int index = 0; index < quotes.size(); index++) {
-			if (System.nanoTime() - deadlineNanos >= 0) {
+			// 시작한 건이 끝까지 기다려도 배치 시간을 넘지 않을 때만 보낸다.
+			if (index > 0 && !hasTimeFor.test(csrfSession.hasToken() ? 1 : 2)) {
 				quotes.subList(index, quotes.size())
 					.forEach(quote -> results.add(quote.failed("BATCH_DEADLINE_EXCEEDED")));
 				break;
@@ -419,9 +426,6 @@ class VdfErpConnector implements ErpConnector {
 			completed.add(new CompletedReceipt(resolvedSite, orderNo, lineNo, supplierCode,
 				bizNoBySupplier.get(supplierCode), itemCode, completedOn));
 		}
-		completed.sort(Comparator.comparing(CompletedReceipt::completedOn)
-			.thenComparing(CompletedReceipt::orderNo)
-			.thenComparing(CompletedReceipt::lineNo));
 		return paginateReceipts(completed, cursor, RECEIPT_PAGE_SIZE);
 	}
 

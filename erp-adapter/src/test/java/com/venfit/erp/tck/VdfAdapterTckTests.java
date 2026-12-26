@@ -39,7 +39,7 @@ class VdfAdapterTckTests extends AbstractErpAdapterTck {
 		registry.add("spring.http.serviceclient.vdf.read-timeout", () -> "500ms");
 		registry.add("spring.http.serviceclient.vdf-quote.base-url", () -> baseUrl);
 		registry.add("spring.http.serviceclient.vdf-quote.read-timeout", () -> "500ms");
-		registry.add("venfit.erp.quote-batch-deadline", () -> "350ms");
+		registry.add("venfit.erp.quote-batch-deadline", () -> "1500ms");
 	}
 
 	@AfterAll

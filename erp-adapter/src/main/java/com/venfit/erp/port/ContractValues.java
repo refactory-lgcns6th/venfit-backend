@@ -1,7 +1,10 @@
 package com.venfit.erp.port;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.util.Base64;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
@@ -15,6 +18,10 @@ public final class ContractValues {
 	private static final String REFERENCE_PATTERN = "[A-Za-z0-9_-]{1,64}";
 	private static final String MAILBOX_PATTERN = "[A-Za-z0-9_.-]{1,64}";
 	private static final String DATE_PATTERN = "[0-9]{4}-[0-9]{2}-[0-9]{2}";
+
+	private static final Comparator<CompletedReceipt> RECEIPT_ORDER = Comparator.comparing(CompletedReceipt::completedOn)
+		.thenComparing(CompletedReceipt::orderNo)
+		.thenComparing(CompletedReceipt::lineNo);
 
 	private ContractValues() {
 	}
@@ -67,20 +74,33 @@ public final class ContractValues {
 		return digits.length() == 10 ? digits : null;
 	}
 
+	/** 앞 행이 사라져도 다음 쪽이 행을 건너뛰지 않게 마지막으로 준 행을 커서로 쓴다. */
 	public static CompletedReceipts paginateReceipts(List<CompletedReceipt> all, String cursor, int pageSize) {
-		int offset = 0;
-		if (cursor != null) {
-			if (!cursor.matches("[0-9]{1,9}")) {
-				throw ApiException.validation();
+		var after = cursor == null ? null : receiptPosition(cursor);
+		var rest = all.stream()
+			.sorted(RECEIPT_ORDER)
+			.filter(row -> after == null || RECEIPT_ORDER.compare(row, after) > 0)
+			.toList();
+		if (rest.size() <= pageSize) {
+			return new CompletedReceipts(rest, null);
+		}
+		var last = rest.get(pageSize - 1);
+		String position = String.join("\n", last.completedOn().toString(), last.orderNo(), last.lineNo());
+		return new CompletedReceipts(rest.subList(0, pageSize),
+			Base64.getUrlEncoder().withoutPadding().encodeToString(position.getBytes(StandardCharsets.UTF_8)));
+	}
+
+	private static CompletedReceipt receiptPosition(String cursor) {
+		try {
+			String[] parts = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8).split("\n", -1);
+			if (parts.length == 3) {
+				return new CompletedReceipt(null, parts[1], parts[2], null, null, null, LocalDate.parse(parts[0]));
 			}
-			offset = Integer.parseInt(cursor);
 		}
-		if (offset >= all.size()) {
-			return new CompletedReceipts(List.of(), null);
+		catch (IllegalArgumentException | DateTimeParseException e) {
+			throw ApiException.validation();
 		}
-		int end = Math.min(all.size(), offset + pageSize);
-		String nextCursor = end < all.size() ? Integer.toString(end) : null;
-		return new CompletedReceipts(all.subList(offset, end), nextCursor);
+		throw ApiException.validation();
 	}
 
 	public static LocalDate boundaryDate(String value) {

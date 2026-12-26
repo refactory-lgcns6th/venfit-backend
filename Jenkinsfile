@@ -2,7 +2,10 @@
 // venfit-infra-customer의 docs/ci-build.md에 있다. 단위·통합 시험은 DB가 필요해 GitHub 검사(check)에서 돌린다.
 pipeline {
   agent none
-  options { skipDefaultCheckout() }
+  options {
+    skipDefaultCheckout()
+    disableConcurrentBuilds() // 앞 빌드가 늦게 끝나 배포 PR을 옛 다이제스트로 덮어쓰지 않게 한다
+  }
   // 내부 ALB라 GitHub 웹훅을 받을 수 없어 바뀐 것이 있는지 5분마다 본다
   triggers { pollSCM('H/5 * * * *') }
   environment {
@@ -69,7 +72,7 @@ pipeline {
           sh 'aws s3 cp sbom.cdx.json "s3://$SBOM_BUCKET/$APP/$(cut -d: -f2 digest.txt).cdx.json"'
         }
         archiveArtifacts 'digest.txt'
-        stash name: 'digest', includes: 'digest.txt'
+        script { env.DIGEST = readFile('digest.txt').trim() }
       }
     }
     stage('배포 기록') {
@@ -79,13 +82,12 @@ pipeline {
       }
       agent { label '!venfit-push' } // AWS 권한 없음. any로 두면 비어 있는 푸시 파드가 이 단계를 가져갈 수 있다
       steps {
-        unstash 'digest'
         // 이미지는 이미 ECR에 있다. 여기서 실패하면 '불안정'으로만 남기고 사람이 digest.txt로 PR을 연다
         catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
           withCredentials([usernamePassword(credentialsId: 'github-deploy', usernameVariable: 'GH_APP', passwordVariable: 'GH_TOKEN')]) {
             sh '''
               git clone --depth 1 https://github.com/refactory-lgcns6th/venfit-deploy.git deploy
-              bash deploy/scripts/open_image_pr.sh "$APP" "$(cat digest.txt)"
+              bash deploy/scripts/open_image_pr.sh "$APP" "$DIGEST"
             '''
           }
         }

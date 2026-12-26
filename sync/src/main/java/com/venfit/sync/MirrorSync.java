@@ -104,13 +104,19 @@ class MirrorSync {
 		}
 		// CronJob이 만든 Job 이름은 일정 이름과 실행 예정 시각이다. 같은 Job의 재시도는 같은 행에 횟수만 늘린다
 		String eventId = properties.jobName().isBlank() ? "manual-" + traceId : properties.jobName();
-		UUID taskRunId = jdbc.queryForObject("""
+		List<UUID> started = jdbc.queryForList("""
 				INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, actor, trace_id, attempt_count, started_at)
 				VALUES (?, 'SCHEDULE', ?, 'MIRROR_SYNC', 'RUNNING', 'mirror', ?, 1, now())
 				ON CONFLICT (tenant_id, event_id, task) DO UPDATE SET status = 'RUNNING', result = NULL, ended_at = NULL,
 				    trace_id = excluded.trace_id, attempt_count = task_run.attempt_count + 1, started_at = now(), updated_at = now()
+				    WHERE task_run.status <> 'DONE'
 				RETURNING task_run_id
 				""", UUID.class, tenantId, eventId, traceId);
+		if (started.isEmpty()) {
+			log.info("이미 끝난 실행이다: {}", eventId);
+			return true;
+		}
+		UUID taskRunId = started.getFirst();
 
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("signatureValid", false);
@@ -122,12 +128,11 @@ class MirrorSync {
 			return true;
 		}
 		catch (IOException | RuntimeException e) {
-			var side = e instanceof SyncException known ? known.side : SyncException.Side.LOCAL;
 			result.remove("applied");
 			result.remove("tables");
 			result.put("status", "FAILED");
 			result.put("stages", List.of(stage("FAILED", applied().bundleVersion(), reason(e))));
-			result.put("failedSide", side);
+			result.put("failedSide", side(e));
 			result.put("error", reason(e));
 			finish(taskRunId, "FAILED", result);
 			log.error("동기화 실패. 이전 데이터를 그대로 둔다: {}", JSON.writeValueAsString(result));
@@ -157,6 +162,9 @@ class MirrorSync {
 		}
 		List<Manifest.Entry> entries = vendor == null ? List.of() : vendor.after(applied.vendorVersion());
 		boolean full = !entries.isEmpty() && entries.getFirst().equals(vendor.full());
+		if (!entries.isEmpty()) {
+			result.put("type", full ? "FULL" : "DELTA");
+		}
 		List<Path> files = new ArrayList<>();
 		for (Manifest.Entry entry : entries) {
 			Path file = directory.resolve(files.size() + ".tar");
@@ -176,9 +184,6 @@ class MirrorSync {
 			});
 			if (manifest.bundleVersion() > applied.bundleVersion()) {
 				saveApplied(tenantId, manifest, vendor == null ? applied.vendorVersion() : vendor.latest());
-			}
-			if (!files.isEmpty()) {
-				result.put("type", full ? "FULL" : "DELTA");
 			}
 			result.put("status", "DONE");
 			result.put("stages", List.of(stage("DONE", manifest.bundleVersion(), null)));
@@ -208,8 +213,10 @@ class MirrorSync {
 	}
 
 	private void finish(UUID taskRunId, String status, Map<String, Object> result) {
-		jdbc.update("UPDATE venfit.task_run SET status = ?, result = ?::jsonb, ended_at = now(), updated_at = now() WHERE task_run_id = ?", status,
-				JSON.writeValueAsString(result), taskRunId);
+		// now()는 트랜잭션을 시작한 시각이라 표를 바꾸는 데 걸린 시간이 빠진다
+		jdbc.update("""
+				UPDATE venfit.task_run SET status = ?, result = ?::jsonb, ended_at = clock_timestamp(), updated_at = clock_timestamp() WHERE task_run_id = ?
+				""", status, JSON.writeValueAsString(result), taskRunId);
 	}
 
 	/** appliedVersion은 실제로 반영을 마친 마지막 묶음이다. 한 번도 성공하지 못했으면 뺀다(E-12). */
@@ -232,11 +239,24 @@ class MirrorSync {
 		if (e instanceof SyncException || e instanceof IllegalStateException) {
 			return e.getMessage();
 		}
-		Throwable cause = e;
-		while (cause.getCause() != null && !(cause instanceof SQLException)) {
-			cause = cause.getCause();
-		}
+		Throwable cause = cause(e);
 		return cause.getClass().getSimpleName() + (cause instanceof SQLException sql ? " " + sql.getSQLState() : "");
+	}
+
+	/** 값이나 제약 위반(SQLSTATE 22, 23)은 묶음 내용이 틀린 것이라 중앙 쪽이다. */
+	private static SyncException.Side side(Exception e) {
+		if (e instanceof SyncException known) {
+			return known.side;
+		}
+		boolean badData = cause(e) instanceof SQLException sql && sql.getSQLState() != null && sql.getSQLState().matches("2[23].*");
+		return badData ? SyncException.Side.CENTRAL : SyncException.Side.LOCAL;
+	}
+
+	private static Throwable cause(Throwable e) {
+		while (e.getCause() != null && !(e instanceof SQLException)) {
+			e = e.getCause();
+		}
+		return e;
 	}
 
 }

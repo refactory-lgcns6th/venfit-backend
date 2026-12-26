@@ -1,6 +1,7 @@
 package com.venfit.sync;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -9,14 +10,17 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandler;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.security.DigestInputStream;
-import java.io.OutputStream;
-import java.nio.file.Files;
 import java.time.Duration;
 import java.util.HexFormat;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
@@ -52,12 +56,11 @@ class CentralApi {
 
 	private URI signedUrl(String path, String field) {
 		HttpRequest request = HttpRequest.newBuilder(URI.create(properties.apiUrl().toString().replaceAll("/+$", "") + path))
-			.timeout(Duration.ofSeconds(30))
 			.header("x-customer-id", properties.customerId())
 			.header("x-customer-key", properties.customerKey())
 			.build();
 		String what = "중앙 배포 API " + path;
-		byte[] body = send(request, BodyHandlers.ofByteArray(), what);
+		byte[] body = send(request, Duration.ofSeconds(30), BodyHandlers.ofByteArray(), what);
 		try {
 			return URI.create(JSON.readTree(body).required(field).stringValue());
 		}
@@ -68,19 +71,25 @@ class CentralApi {
 
 	/** S3에는 고객사 헤더를 보내지 않는다. */
 	private <T> T get(URI url, Duration timeout, BodyHandler<T> handler, String what) {
-		return send(HttpRequest.newBuilder(url).timeout(timeout).build(), handler, what);
+		return send(HttpRequest.newBuilder(url).build(), timeout, handler, what);
 	}
 
-	private <T> T send(HttpRequest request, BodyHandler<T> handler, String what) {
+	/** HttpRequest의 timeout은 응답 헤더까지만 잰다. 본문을 받다가 멈춰도 끝나게 전체 시간을 잰다. */
+	private <T> T send(HttpRequest request, Duration timeout, BodyHandler<T> handler, String what) {
+		CompletableFuture<HttpResponse<T>> sending = http.sendAsync(request, handler);
 		try {
-			HttpResponse<T> response = http.send(request, handler);
+			HttpResponse<T> response = sending.get(timeout.toSeconds(), TimeUnit.SECONDS);
 			if (response.statusCode() != 200) {
 				throw SyncException.central(what + " 실패: HTTP " + response.statusCode());
 			}
 			return response.body();
 		}
-		catch (IOException e) {
-			throw SyncException.central(what + " 실패: " + e.getClass().getSimpleName());
+		catch (ExecutionException e) {
+			throw SyncException.central(what + " 실패: " + e.getCause().getClass().getSimpleName());
+		}
+		catch (TimeoutException e) {
+			sending.cancel(true);
+			throw SyncException.central(what + " 실패: " + timeout.toSeconds() + "초 안에 끝나지 않았다");
 		}
 		catch (InterruptedException e) {
 			Thread.currentThread().interrupt();

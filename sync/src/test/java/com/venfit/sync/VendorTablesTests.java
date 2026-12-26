@@ -29,7 +29,7 @@ class VendorTablesTests {
 	@Container
 	static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16.16-alpine");
 
-	private static final String ROWS = "SELECT i::BIGINT AS id, 'k' || i AS code, i::BIGINT AS parent FROM range(1, 201) t(i)";
+	static final String ROWS = "SELECT i::BIGINT AS id, 'k' || i AS code, i::BIGINT AS parent FROM range(1, 201) t(i)";
 
 	private Connection db;
 
@@ -39,22 +39,26 @@ class VendorTablesTests {
 	@BeforeEach
 	void createTables() throws Exception {
 		db = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-		execute("DROP SCHEMA IF EXISTS common_mirror CASCADE; CREATE SCHEMA common_mirror");
+		createMirror(db);
+		db.setAutoCommit(false);
+		apply(List.of(full(directory, Map.of())), true);
+		execute("INSERT INTO common_mirror.graph_spec_schema VALUES (1)");
+		db.commit();
+	}
+
+	static void createMirror(Connection db) throws SQLException {
+		execute(db, "DROP SCHEMA IF EXISTS common_mirror CASCADE; CREATE SCHEMA common_mirror");
 		String parent = null;
 		for (String table : VendorTables.NAMES) {
 			if (table.equals("graph_schema_version")) {
-				execute("CREATE TABLE common_mirror.graph_schema_version (graph_schema_version_id bigint PRIMARY KEY, version_tag text UNIQUE)");
-				execute("CREATE TABLE common_mirror.graph_spec_schema (graph_schema_version_id bigint REFERENCES common_mirror.graph_schema_version)");
+				execute(db, "CREATE TABLE common_mirror.graph_schema_version (graph_schema_version_id bigint PRIMARY KEY, version_tag text UNIQUE)");
+				execute(db, "CREATE TABLE common_mirror.graph_spec_schema (graph_schema_version_id bigint REFERENCES common_mirror.graph_schema_version)");
 				continue;
 			}
-			execute("CREATE TABLE common_mirror.%s (id bigint PRIMARY KEY, code text UNIQUE, parent bigint %s)".formatted(table,
+			execute(db, "CREATE TABLE common_mirror.%s (id bigint PRIMARY KEY, code text UNIQUE, parent bigint %s)".formatted(table,
 					parent == null ? "" : "NOT NULL REFERENCES common_mirror." + parent));
 			parent = table;
 		}
-		db.setAutoCommit(false);
-		apply(List.of(full(Map.of())), true);
-		execute("INSERT INTO common_mirror.graph_spec_schema VALUES (1)");
-		db.commit();
 	}
 
 	@AfterEach
@@ -64,10 +68,10 @@ class VendorTablesTests {
 
 	@Test
 	void appliesDeltasInOrder() throws Exception {
-		Path first = tar(Map.of("vendor.upsert.parquet", """
+		Path first = tar(directory, Map.of("vendor.upsert.parquet", """
 				SELECT * FROM (VALUES (1::BIGINT, 'k2', 1::BIGINT), (2, 'k1', 2), (201, NULL, 1), (202, '', 1), (203, 'a,"b"\\N' || chr(10) || '\\.', 1)) t(id, code, parent)
 				""", "supply_summary.delete.parquet", "SELECT i::BIGINT AS id FROM range(1, 201) t(i)"));
-		Path second = tar(Map.of("vendor.upsert.parquet", "SELECT 201::BIGINT AS id, 'k201' AS code, 1::BIGINT AS parent", "vendor.delete.parquet",
+		Path second = tar(directory, Map.of("vendor.upsert.parquet", "SELECT 201::BIGINT AS id, 'k201' AS code, 1::BIGINT AS parent", "vendor.delete.parquet",
 				"SELECT 202::BIGINT AS id"));
 
 		Map<String, Counts> counts = apply(List.of(first, second), false);
@@ -81,7 +85,7 @@ class VendorTablesTests {
 
 	@Test
 	void keepsNullAndEmptyTextApart() throws Exception {
-		apply(List.of(tar(Map.of("vendor.upsert.parquet",
+		apply(List.of(tar(directory, Map.of("vendor.upsert.parquet",
 				"SELECT * FROM (VALUES (1::BIGINT, NULL, 1::BIGINT), (2, '', 2)) t(id, code, parent)"))), false);
 		assertThat(query("SELECT id FROM common_mirror.vendor WHERE code IS NULL")).isEqualTo("1");
 		assertThat(query("SELECT id FROM common_mirror.vendor WHERE code = ''")).isEqualTo("2");
@@ -89,7 +93,7 @@ class VendorTablesTests {
 
 	@Test
 	void keepsSpecSchemasWhenTheirVersionStays() throws Exception {
-		apply(List.of(full(Map.of("graph_schema_version", "SELECT 1::BIGINT AS graph_schema_version_id, 'v1-b' AS version_tag"))), true);
+		apply(List.of(full(directory, Map.of("graph_schema_version", "SELECT 1::BIGINT AS graph_schema_version_id, 'v1-b' AS version_tag"))), true);
 		assertThat(query("SELECT version_tag FROM common_mirror.graph_schema_version JOIN common_mirror.graph_spec_schema USING (graph_schema_version_id)"))
 			.isEqualTo("v1-b");
 	}
@@ -97,35 +101,35 @@ class VendorTablesTests {
 	@Test
 	void refusesMassDeleteUnlessAllowed() throws Exception {
 		var half = Map.of("expression", ROWS + " WHERE i <= 50", "supply_summary", ROWS + " WHERE i <= 50");
-		assertThatThrownBy(() -> apply(List.of(full(half)), true)).hasMessageContaining("expression에서 200행 중 150행");
+		assertThatThrownBy(() -> apply(List.of(full(directory, half)), true)).hasMessageContaining("expression에서 200행 중 150행");
 		db.rollback();
-		new VendorTables(db, directory).apply(List.of(full(half)), true, 100);
+		new VendorTables(db, directory).apply(List.of(full(directory, half)), true, 100);
 		assertThat(query("SELECT count(*) FROM common_mirror.expression")).isEqualTo("50");
 	}
 
 	@Test
 	void refusesUnexpectedFiles() throws Exception {
-		assertThatThrownBy(() -> apply(List.of(tar(Map.of("vendor.parquet", ROWS))), true)).hasMessageContaining("빠진 표");
+		assertThatThrownBy(() -> apply(List.of(tar(directory, Map.of("vendor.parquet", ROWS))), true)).hasMessageContaining("빠진 표");
 		db.rollback();
-		assertThatThrownBy(() -> apply(List.of(tar(Map.of("../vendor.upsert.parquet", ROWS))), false)).hasMessageContaining("모르는 파일");
+		assertThatThrownBy(() -> apply(List.of(tar(directory, Map.of("../vendor.upsert.parquet", ROWS))), false)).hasMessageContaining("모르는 파일");
 		db.rollback();
-		assertThatThrownBy(() -> apply(List.of(full(Map.of("vendor", "SELECT 1::BIGINT AS id"))), true)).hasMessageContaining("열이");
+		assertThatThrownBy(() -> apply(List.of(full(directory, Map.of("vendor", "SELECT 1::BIGINT AS id"))), true)).hasMessageContaining("열이");
 	}
 
 	private Map<String, Counts> apply(List<Path> files, boolean full) throws Exception {
 		return new VendorTables(db, directory).apply(files, full, 30);
 	}
 
-	private Path full(Map<String, String> changed) {
+	static Path full(Path directory, Map<String, String> changed) {
 		Map<String, String> files = new LinkedHashMap<>();
 		for (String table : VendorTables.NAMES) {
 			String rows = table.equals("graph_schema_version") ? "SELECT 1::BIGINT AS graph_schema_version_id, 'v1' AS version_tag" : ROWS;
 			files.put(table + ".parquet", changed.getOrDefault(table, rows));
 		}
-		return tar(files);
+		return tar(directory, files);
 	}
 
-	private Path tar(Map<String, String> files) {
+	static Path tar(Path directory, Map<String, String> files) {
 		try (var duckdb = DriverManager.getConnection("jdbc:duckdb:"); var statement = duckdb.createStatement()) {
 			Path tar = Files.createTempFile(directory, "bundle", ".tar");
 			try (var out = new TarArchiveOutputStream(Files.newOutputStream(tar))) {
@@ -145,6 +149,10 @@ class VendorTablesTests {
 	}
 
 	private void execute(String sql) throws SQLException {
+		execute(db, sql);
+	}
+
+	static void execute(Connection db, String sql) throws SQLException {
 		try (var statement = db.createStatement()) {
 			statement.execute(sql);
 		}

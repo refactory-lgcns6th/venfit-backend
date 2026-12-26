@@ -8,6 +8,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -22,7 +23,8 @@ import org.postgresql.PGConnection;
 /**
  * 업체 18표(common_mirror)를 묶음 파일대로 바꾼다. 부른 쪽의 트랜잭션 안에서 돈다.
  *
- * 새 내용을 임시 표에 모두 만든 뒤 한 번에 바꾼다. 행마다 고치면 FK와 UNIQUE가 바로 검사돼, 키가 옮겨 간 묶음을 어떤 순서로도 넣지 못할 수 있다.
+ * 새 내용을 임시 표에 모두 만들고 지금 표와 견주어 달라진 행만 고친다. FK와 UNIQUE는 행마다 바로 검사돼 두 행이 키를 맞바꾼 묶음은 이렇게 넣지 못한다.
+ * 그때만 모두 지우고 다시 넣는다.
  */
 class VendorTables {
 
@@ -80,10 +82,21 @@ class VendorTables {
 		}
 		Map<String, Counts> counts = new LinkedHashMap<>();
 		for (String table : NAMES) {
+			execute("ANALYZE new_" + table); // 임시 표는 통계가 없어 느린 계획이 나올 수 있다
 			counts.put(table, compare(table, maxDeletePercent));
 		}
 		if (counts.values().stream().anyMatch(c -> c.insert() + c.update() + c.delete() > 0)) {
-			replace();
+			Savepoint before = db.setSavepoint();
+			try {
+				change(counts);
+			}
+			catch (SQLException e) {
+				if (!"23505".equals(e.getSQLState()) && !"23503".equals(e.getSQLState())) {
+					throw e;
+				}
+				db.rollback(before);
+				replace();
+			}
 		}
 		return counts;
 	}
@@ -137,26 +150,35 @@ class VendorTables {
 
 	/** Parquet → CSV → COPY. CSV에서 NULL은 빈칸, 빈 글자는 ""라 서로 섞이지 않는다. */
 	private void copy(Connection duckdb, String file, String target, List<String> expected) throws SQLException, IOException {
-		String parquet = "read_parquet('" + sqlPath(directory.resolve(file)) + "')";
+		Path parquet = directory.resolve(file);
 		Path csv = directory.resolve("rows.csv");
-		String list = String.join(", ", expected);
-		try (Statement statement = duckdb.createStatement()) {
-			Set<String> actual = new HashSet<>();
-			try (ResultSet rows = statement.executeQuery("DESCRIBE SELECT * FROM " + parquet)) {
-				while (rows.next()) {
-					actual.add(rows.getString(1));
+		List<String> actual = new ArrayList<>();
+		try (var header = duckdb.prepareStatement("SELECT * FROM read_parquet(?) LIMIT 0")) {
+			header.setString(1, parquet.toString());
+			try (ResultSet rows = header.executeQuery()) {
+				for (int i = 1; i <= rows.getMetaData().getColumnCount(); i++) {
+					actual.add(rows.getMetaData().getColumnName(i));
 				}
 			}
-			if (!actual.equals(Set.copyOf(expected))) {
-				throw SyncException.central(file + "의 열이 고객사 DB와 다르다");
-			}
-			statement.execute("COPY (SELECT " + list + " FROM " + parquet + ") TO '" + sqlPath(csv) + "' (FORMAT csv, HEADER false)");
 		}
+		catch (SQLException e) {
+			throw SyncException.central(file + "을 Parquet으로 읽을 수 없다");
+		}
+		if (actual.size() != expected.size() || !actual.containsAll(expected)) {
+			throw SyncException.central(file + "의 열이 고객사 DB와 다르다");
+		}
+		try (var export = duckdb.prepareStatement("COPY (SELECT * FROM read_parquet(?)) TO ? (FORMAT csv, HEADER false)")) {
+			export.setString(1, parquet.toString());
+			export.setString(2, csv.toString());
+			export.execute();
+		}
+		// 열 순서는 Parquet을 따른다
+		String sql = "COPY " + target + " (" + String.join(", ", actual) + ") FROM STDIN (FORMAT csv)";
 		try (Reader reader = Files.newBufferedReader(csv)) {
-			db.unwrap(PGConnection.class).getCopyAPI().copyIn("COPY " + target + " (" + list + ") FROM STDIN (FORMAT csv)", reader);
+			db.unwrap(PGConnection.class).getCopyAPI().copyIn(sql, reader);
 		}
 		Files.delete(csv);
-		Files.delete(directory.resolve(file));
+		Files.delete(parquet);
 	}
 
 	private Counts compare(String table, int maxDeletePercent) throws SQLException {
@@ -176,7 +198,30 @@ class VendorTables {
 		}
 	}
 
-	/** 커밋할 때까지 다른 세션은 이전 내용을 그대로 읽는다. */
+	/** 달라진 행만 고친다. 커밋할 때까지 다른 세션은 이전 내용을 그대로 읽는다. */
+	private void change(Map<String, Counts> counts) throws SQLException {
+		for (String table : NAMES) {
+			String key = keys.get(table);
+			if (counts.get(table).update() > 0) {
+				List<String> values = columns.get(table).stream().filter(column -> !column.equals(key)).toList();
+				execute("UPDATE common_mirror.%1$s o SET (%3$s) = ROW(%4$s) FROM new_%1$s n WHERE n.%2$s = o.%2$s AND o.* IS DISTINCT FROM n.*"
+					.formatted(table, key, String.join(", ", values), "n." + String.join(", n.", values)));
+			}
+			if (counts.get(table).insert() > 0) {
+				execute("INSERT INTO common_mirror.%1$s SELECT n.* FROM new_%1$s n WHERE NOT EXISTS (SELECT FROM common_mirror.%1$s o WHERE o.%2$s = n.%2$s)"
+					.formatted(table, key));
+			}
+		}
+		deleteOldSpecSchemas();
+		for (String table : NAMES.reversed()) {
+			if (counts.get(table).delete() > 0) {
+				execute("DELETE FROM common_mirror.%1$s o WHERE NOT EXISTS (SELECT FROM new_%1$s n WHERE n.%2$s = o.%2$s)"
+					.formatted(table, keys.get(table)));
+			}
+		}
+	}
+
+	// shortcut: FK 열에 색인이 없어 5.8만 행에 20~30초 걸리고 행 수의 제곱에 가깝게 는다. 자주 쓰이거나 행이 몇 배로 늘면 FK 색인을 더한다
 	private void replace() throws SQLException {
 		for (String table : NAMES.reversed()) {
 			if (!table.equals("graph_schema_version")) {
@@ -184,15 +229,16 @@ class VendorTables {
 			}
 		}
 		// graph_spec_schema(스펙 스키마)가 이 표를 가리켜 통째로 지우지 못한다
-		for (String table : List.of("graph_spec_schema", "graph_schema_version")) {
-			execute("""
-					DELETE FROM common_mirror.%s WHERE graph_schema_version_id NOT IN (SELECT graph_schema_version_id FROM new_graph_schema_version)
-					""".formatted(table));
-		}
+		deleteOldSpecSchemas();
+		execute("DELETE FROM common_mirror.graph_schema_version WHERE graph_schema_version_id NOT IN (SELECT graph_schema_version_id FROM new_graph_schema_version)");
 		for (String table : NAMES) {
 			execute("INSERT INTO common_mirror.%1$s SELECT * FROM new_%1$s".formatted(table) + (table.equals("graph_schema_version")
 					? " ON CONFLICT (graph_schema_version_id) DO UPDATE SET version_tag = excluded.version_tag" : ""));
 		}
+	}
+
+	private void deleteOldSpecSchemas() throws SQLException {
+		execute("DELETE FROM common_mirror.graph_spec_schema WHERE graph_schema_version_id NOT IN (SELECT graph_schema_version_id FROM new_graph_schema_version)");
 	}
 
 	private Connection duckdb() throws SQLException {

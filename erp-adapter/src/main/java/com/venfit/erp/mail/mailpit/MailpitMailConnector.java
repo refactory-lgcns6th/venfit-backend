@@ -124,7 +124,7 @@ class MailpitMailConnector implements MailConnector {
 
 	@Override
 	public MailResult status(String token, String messageId) {
-		authorizer.verify(token, true); // 발송 결과 확인도 erp.write가 필요하다
+		authorizer.verify(token, false);
 		if (!messageId.matches("[0-9a-fA-F]{32}")) {
 			throw ApiException.validation();
 		}

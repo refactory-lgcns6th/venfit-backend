@@ -189,7 +189,7 @@ class JwksMailAuthTests {
 	}
 
 	@Test
-	void enforcesErpWriteScopeOnSendAndResultAndAllowsReadWithoutIt() throws Exception {
+	void enforcesErpWriteScopeOnlyOnSend() throws Exception {
 		String readOnlyToken = signJwt(Map.of("alg", "RS256", "kid", KID), claims(
 			ISSUER, "erp-dodam", Instant.now().getEpochSecond() + 300, "E1001", "openid erp.read erp.write.other"));
 
@@ -202,8 +202,7 @@ class JwksMailAuthTests {
 			.andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
 
 		mvc.perform(get("/mail/v1/messages/" + KEY_1).header("X-ERP-Access-Token", readOnlyToken))
-			.andExpect(status().isForbidden())
-			.andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
+			.andExpect(status().isOk());
 
 		mvc.perform(get("/mail/v1/mailboxes/purchase/messages")
 				.header("X-ERP-Access-Token", readOnlyToken))

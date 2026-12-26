@@ -1,0 +1,34 @@
+package com.venfit.backend.temp;
+
+
+import java.util.Set;
+
+import com.venfit.backend.BackendApplication;
+import com.venfit.backend.common.CurrentUser;
+import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.quote.QuoteExtractor;
+import com.venfit.backend.quote.TestQuoteSupport;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+
+/** 임시: 로그인 없이 로컬에서 띄운다. gradle bootTestRun. ERP 토큰은 --venfit.temp.token-url=http://127.0.0.1:8189/token 에서 받는다. 도담은 환경 변수 TEMP_BUYER=E2001과 --venfit.temp.reader=E0900을 준다. */
+class LocalBackend {
+
+	public static void main(String[] args) {
+		TempCommon.user = new CurrentUser(System.getenv().getOrDefault("TEMP_BUYER", "P20101"), Set.of(Role.BUYER));
+		SpringApplication.from(BackendApplication::main).with(TempCommon.class, Extractor.class).run(args);
+	}
+
+	/** 공동 시험 회신 형식만 읽는 추출기. */
+	@TestConfiguration
+	static class Extractor {
+
+		@Bean
+		QuoteExtractor quoteExtractor() {
+			return (mail, markdown) -> new QuoteExtractor.Extracted(TestQuoteSupport.parse(mail, "mail"), TestQuoteSupport.parse(markdown, "pdf"));
+		}
+
+	}
+
+}

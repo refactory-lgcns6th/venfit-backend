@@ -1,7 +1,7 @@
 package com.venfit.sync;
 
 import java.io.IOException;
-import java.io.Reader;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -82,6 +82,7 @@ class VendorTables {
 		}
 		Map<String, Counts> counts = new LinkedHashMap<>();
 		for (String table : NAMES) {
+			execute("ALTER TABLE new_%s ADD PRIMARY KEY (%s)".formatted(table, keys.get(table))); // 같은 키가 두 번 든 묶음은 여기서 막힌다
 			execute("ANALYZE new_" + table); // 임시 표는 통계가 없어 느린 계획이 나올 수 있다
 			counts.put(table, compare(table, maxDeletePercent));
 		}
@@ -174,8 +175,9 @@ class VendorTables {
 		}
 		// 열 순서는 Parquet을 따른다
 		String sql = "COPY " + target + " (" + String.join(", ", actual) + ") FROM STDIN (FORMAT csv)";
-		try (Reader reader = Files.newBufferedReader(csv)) {
-			db.unwrap(PGConnection.class).getCopyAPI().copyIn(sql, reader);
+		// Reader로 넘기면 드라이버가 끊어 읽는 자리에 걸린 이모지가 ?로 깨진다
+		try (InputStream in = Files.newInputStream(csv)) {
+			db.unwrap(PGConnection.class).getCopyAPI().copyIn(sql, in);
 		}
 		Files.delete(csv);
 		Files.delete(parquet);

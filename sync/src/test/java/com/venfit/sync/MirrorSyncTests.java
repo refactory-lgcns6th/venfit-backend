@@ -122,6 +122,17 @@ class MirrorSyncTests {
 	}
 
 	@Test
+	void recordsVendorVersionEvenWhenBundleVersionStays() throws Exception {
+		publish(1, Map.of(), null);
+		assertThat(run("mirror-1")).isTrue();
+		publish(1, 2, Map.of(), null);
+		assertThat(run("mirror-2")).isTrue();
+		assertThat(last("result ->> 'type'")).isEqualTo("FULL");
+		assertThat(run("mirror-3")).isTrue();
+		assertThat(last("result ->> 'type'")).isNull(); // 받은 파일이 없다
+	}
+
+	@Test
 	void skipsWhileAnotherRunHoldsTheLock() throws Exception {
 		try (var other = dataSource.getConnection(); var statement = other.createStatement()) {
 			statement.execute("SELECT pg_advisory_lock(hashtext('venfit.mirror-sync'))");
@@ -158,13 +169,17 @@ class MirrorSyncTests {
 	}
 
 	private void publish(int version, Map<String, String> changed, String sha256) throws Exception {
+		publish(version, version, changed, sha256);
+	}
+
+	private void publish(int bundleVersion, int version, Map<String, String> changed, String sha256) throws Exception {
 		byte[] tar = Files.readAllBytes(VendorTablesTests.full(directory, changed));
 		String key = "vendor/full-v" + version + ".tar";
 		s3.put(key, tar);
 		byte[] payload = """
-				{"bundle_version": %1$d, "created_at": "2026-12-26T00:00:00Z", "schemas": [],
+				{"bundle_version": %4$d, "created_at": "2026-12-26T00:00:00Z", "schemas": [],
 				 "datasets": {"vendor": {"full": {"version": %1$d, "key": "%2$s", "sha256": "%3$s"}, "deltas": []}}}
-				""".formatted(version, key, sha256 != null ? sha256 : HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(tar)))
+				""".formatted(version, key, sha256 != null ? sha256 : HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(tar)), bundleVersion)
 			.getBytes();
 		Signature signature = Signature.getInstance("SHA256withECDSA");
 		signature.initSign(keys.getPrivate());

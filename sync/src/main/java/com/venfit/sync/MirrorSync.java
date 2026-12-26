@@ -182,7 +182,7 @@ class MirrorSync {
 					throw new IllegalStateException("묶음 파일을 읽을 수 없다: " + e.getClass().getSimpleName());
 				}
 			});
-			if (manifest.bundleVersion() > applied.bundleVersion()) {
+			if (manifest.bundleVersion() > applied.bundleVersion() || !files.isEmpty()) {
 				saveApplied(tenantId, manifest, vendor == null ? applied.vendorVersion() : vendor.latest());
 			}
 			result.put("status", "DONE");

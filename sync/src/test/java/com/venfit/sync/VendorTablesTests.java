@@ -92,6 +92,21 @@ class VendorTablesTests {
 	}
 
 	@Test
+	void keepsEmoji() throws Exception {
+		// 드라이버가 끊어 읽는 자리(64K 글자마다)에 이모지가 여러 번 걸릴 만큼 넣는다
+		apply(List.of(tar(directory, Map.of("supply_summary.upsert.parquet",
+				"SELECT 1000 + i::BIGINT AS id, i || repeat('😀', 300) AS code, 1::BIGINT AS parent FROM range(2000) t(i)"))), false);
+		assertThat(query("SELECT count(*) FROM common_mirror.supply_summary WHERE code = (id - 1000) || repeat('😀', 300)")).isEqualTo("2000");
+	}
+
+	@Test
+	void refusesRepeatedKeys() {
+		assertThatThrownBy(() -> apply(List.of(tar(directory, Map.of("vendor.upsert.parquet",
+				"SELECT * FROM (VALUES (1::BIGINT, 'a', 1::BIGINT), (1, 'b', 1)) t(id, code, parent)"))), false))
+			.isInstanceOfSatisfying(SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("23505"));
+	}
+
+	@Test
 	void keepsSpecSchemasWhenTheirVersionStays() throws Exception {
 		apply(List.of(full(directory, Map.of("graph_schema_version", "SELECT 1::BIGINT AS graph_schema_version_id, 'v1-b' AS version_tag"))), true);
 		assertThat(query("SELECT version_tag FROM common_mirror.graph_schema_version JOIN common_mirror.graph_spec_schema USING (graph_schema_version_id)"))

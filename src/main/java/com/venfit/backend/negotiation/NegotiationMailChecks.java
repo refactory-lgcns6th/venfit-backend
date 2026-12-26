@@ -20,8 +20,18 @@ import org.springframework.stereotype.Component;
 @Component
 public class NegotiationMailChecks implements NegotiationMailRules {
 
-	/** 업체 VAT와 헷갈리는 세금 표현. 글은 {@link #normal}을 거친 것이다. */
-	private static final Pattern TAX = Pattern.compile("부가세\\s*\\(\\s*vat\\s*\\)|(?<![a-z0-9])vat\\s*(?:[은는]\\s*)?(?:별도|포함|미포함|불포함|제외|10\\s*%)");
+	/** 회사를 뜻하는 '사'. '사이즈', '사양' 같은 낱말은 뺀다. */
+	private static final String SA = "사(?![이양용항각진람업례전후출은급유])";
+	private static final String COMPANY = "(?:업체|회사|기업|곳|(?:타|각|개|경쟁|협력|공급|제조)" + SA + "|(?<![가-힣])" + SA + ")";
+
+	/**
+	 * 업체 VAT와 헷갈리는 세금 표현. 글은 {@link #normal}을 거친 것이다. 'VAT 제외한 업체'처럼 뒤에 회사를 뜻하는 말이 오면 업체 이름으로 본다.
+	 * 세율만 있으면 거기서 끝날 때만 세금으로 본다.
+	 */
+	private static final Pattern TAX = Pattern.compile("부가(?:가치)?세\\s*\\(\\s*vat\\s*\\)"
+			+ "|(?<![a-z0-9])vat\\s*(?:[은는이가을를]\\s*)?(?:(?:10\\s*%|\\(\\s*10\\s*%\\s*\\))\\s*)?(?:별도|포함|미포함|불포함|제외)"
+			+ "(?!(?:한|된|하는|되는|할|될|인)[^.,;:!?)]{0,15}" + COMPANY + "|[^\\r\\n.,;:!?)]{0,15}" + COMPANY + ")"
+			+ "|(?<![a-z0-9])vat\\s*(?:10\\s*%|\\(\\s*10\\s*%\\s*\\))(?=[^\\S\\r\\n]*(?:[\\r\\n.,;:!?)\\]/]|\\z))");
 
 	private final NegotiationSupport support;
 	private final JdbcClient jdbc;
@@ -73,18 +83,20 @@ public class NegotiationMailChecks implements NegotiationMailRules {
 				FROM venfit.rfq_vendor me JOIN venfit.rfq_vendor v ON v.rfq_id = me.rfq_id JOIN common_mirror.vendor c ON c.vendor_id = v.vendor_id
 				WHERE me.rfq_vendor_id = ?""").param(rfqVendorId).query(Party.class).list();
 		String mine = parties.stream().filter(Party::mine).map(p -> company(p.name())).findFirst().orElse("");
-		// 숫자뿐인 이름은 수량·금액과 가릴 수 없어 뺀다. 금액은 quotesOther가 본다.
-		return parties.stream().filter(p -> !p.mine()).map(p -> company(p.name())).filter(n -> !n.matches("\\d*")).anyMatch(n -> {
-			// 이 업체의 이름 안에 다른 업체의 이름이 들어 있을 수 있다.
+		return parties.stream().filter(p -> !p.mine()).map(p -> company(p.name())).filter(n -> !n.isEmpty()).anyMatch(n -> {
+			// 이 업체의 이름 안에 다른 업체의 이름이 들어 있을 수 있다. 두 이름이 똑같으면 글만 보고 가릴 수 없어, 받는 업체를 부른 정상 메일이 막히지 않게 통과시킨다.
 			String rest = mine.contains(n) ? written(mine).matcher(text).replaceAll(" | ") : text;
 			return written(n).matcher(TAX.matcher(rest).replaceAll(" | ")).find();
 		});
 	}
 
-	/** 글자 사이를 띄어 쓴 이름도 찾는다. 영문·숫자로 시작하거나 끝나면 다른 낱말의 일부는 뺀다. */
+	/** 글자 사이를 띄어 쓴 이름도 찾는다. 영문·숫자로 시작하거나 끝나면 다른 낱말의 일부는 빼되 붙여 쓴 법인 접미사는 넘긴다. 숫자뿐인 이름은 수량·금액과 헷갈려 회사를 뜻하는 말이 이어질 때만 찾는다. */
 	private static Pattern written(String name) {
 		String letters = name.codePoints().mapToObj(c -> Pattern.quote(Character.toString(c))).collect(Collectors.joining("\\s*"));
-		return Pattern.compile((name.matches("[a-z0-9].*") ? "(?<![a-z0-9])" : "") + letters + (name.matches(".*[a-z0-9]") ? "(?![a-z0-9])" : ""));
+		if (name.matches("\\d+")) {
+			return Pattern.compile("(?<!\\d)" + letters + "\\s*(?:업체|회사|" + SA + ")");
+		}
+		return Pattern.compile((name.matches("[a-z0-9].*") ? "(?<![a-z0-9])" : "") + letters + (name.matches(".*[a-z0-9]") ? "(?:(?:co|corp|inc|ltd)+)?(?![a-z0-9])" : ""));
 	}
 
 	private boolean quotesOther(UUID rfqVendorId, BigDecimal target, String text) {

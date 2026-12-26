@@ -99,7 +99,15 @@ class NegotiationMailTests extends NegotiationApiTest {
 			"유니진공, VAT, 부가세(VAT), true", "유니진공, VAT, ＶＡＴ 별도, true", "유니진공, VAT, VAT사 견적보다, false", "유니진공, VAT, VAT 별도이며 VAT 견적보다, false",
 			"유니진공, LS, TOOLS 납기, true", "유니진공, LS, LS 견적, false", "유니진공, LS, L S 견적, false", "유니진공, LS, LS VAT 별도, false", "유니진공, LS, LS는 빠릅니다., false",
 			"유니진공, 100, 수량 100개, true", "유니진공, A.B(C, AXB(C 규격, true", "유니진공, A.B(C, A.B (C 견적, false",
-			"(주)유니 LS, LS, 유 니LS 담당자님께, true", "(주)유니 LS, LS, 유니LS 담당자님께 LS 견적, false" })
+			"(주)유니 LS, LS, 유 니LS 담당자님께, true", "(주)유니 LS, LS, 유니LS 담당자님께 LS 견적, false",
+			"유니진공, VAT, '부가가치세(VAT)', true", "유니진공, VAT, 'VAT(10%) 별도', true", "유니진공, VAT, 'VAT 10% 별도', true", "유니진공, VAT, 'VAT가 포함된 금액', true",
+			"유니진공, VAT, 'VAT 포함 금액입니다', true", "유니진공, VAT, '금액(VAT 10%) 기준', true", "유니진공, VAT, 'VAT 10%\n감사합니다.', true", "유니진공, VAT, 'VAT 별도\n업체명: 유니진공', true",
+			"유니진공, VAT, 'VAT 별도 사양입니다.', true", "유니진공, VAT, 'VAT 제외한 업체', false", "유니진공, VAT, 'VAT를 제외한 다른 업체', false", "유니진공, VAT, 'VAT 제외한 다른\n업체', false",
+			"유니진공, VAT, 'VAT 포함 업체 3곳', false", "유니진공, VAT, 'VAT 포함 3사', false", "유니진공, VAT, 'VAT가 포함된 업체들', false", "유니진공, VAT, 'VAT 10% 저렴', false",
+			"유니진공, VAT, 'VAT(10%) 저렴', false", "유니진공, VAT, 'VAT보다 10%', false", "유니진공, 100, '100사의 견적', false", "유니진공, 100, '100 업체', false",
+			"유니진공, 100, '100 회사', false", "유니진공, 100, '100원', true", "유니진공, 100, '1100사', true", "유니진공, 100, '100사이즈', true",
+			"유니진공, LS, 'LSCo., Ltd. 견적보다', false", "유니진공, LS, 'LSInc. 견적', false", "유니진공, LS, 'LSCorp 견적', false", "유니진공, LS, 'LSCoLtd 견적', false",
+			"유니진공, LS, 'LScope 규격', true" })
 	void vendorNamesAreToldApartFromOrdinaryWords(String mine, String other, String body, boolean allowed) {
 		jdbc.sql("UPDATE common_mirror.vendor SET vendor_name = CASE vendor_id WHEN 1014 THEN ? ELSE ? END WHERE vendor_id IN (1014, 1001)").params(mine, other).update();
 		var written = writeMail(target(196000), body);

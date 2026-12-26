@@ -43,12 +43,14 @@ import jakarta.mail.internet.MimeBodyPart;
 import jakarta.mail.internet.MimeMessage;
 import jakarta.mail.internet.MimeMultipart;
 import jakarta.mail.util.ByteArrayDataSource;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.mail.MailAuthenticationException;
 import org.springframework.mail.MailException;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Component;
+import org.springframework.util.Assert;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClientException;
 import tools.jackson.databind.JsonNode;
@@ -74,11 +76,12 @@ class MailpitMailConnector implements MailConnector {
 	private final Object[] keyLocks = new Object[64];
 
 	MailpitMailConnector(JavaMailSender mailSender, MailpitApi mailpit, MailpitConfig config,
-			MailTokenAuthorizer authorizer) {
+			ObjectProvider<MailTokenAuthorizer> authorizer) {
 		this.mailSender = mailSender;
 		this.mailpit = mailpit;
 		this.config = config;
-		this.authorizer = authorizer;
+		this.authorizer = authorizer.getIfAvailable();
+		Assert.state(this.authorizer != null, "MAIL_CONNECTOR=MAILPIT을 도담이 아닌 ERP와 쓰려면 ERP_TOKEN_ISSUER가 필요합니다.");
 		for (int i = 0; i < keyLocks.length; i++) {
 			keyLocks[i] = new Object();
 		}

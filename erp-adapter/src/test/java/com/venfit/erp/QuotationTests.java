@@ -124,7 +124,6 @@ class QuotationTests {
 				exchange.getResponseHeaders().set("X-CSRF-Token", "csrf-" + fetch);
 				int code = switch (mode) {
 					case AUTH_FIRST -> 401;
-					case AUTH_MIDDLE -> fetch == 2 ? 403 : 200;
 					case FETCH_FAIL -> 503;
 					default -> 200;
 				};
@@ -141,6 +140,7 @@ class QuotationTests {
 						reply(exchange, 201, RECEIVED);
 					}
 				}
+				case AUTH_MIDDLE -> reply(exchange, payloads.size() == 2 ? 403 : 201, RECEIVED);
 				case REJECT -> reply(exchange, 422, "{\"error\":{\"code\":\"RFQ_NOT_PUBLISHED\"}}");
 				case CONFLICT -> reply(exchange, 409, "{\"error\":{\"code\":\"STALE_REVISION\"}}");
 				case REFERENCE_CONFLICT -> reply(exchange, 409, "{\"error\":{\"code\":\"EXTERNAL_REFERENCE_CONFLICT\"}}");
@@ -191,6 +191,7 @@ class QuotationTests {
 		assertEquals("98000", second.path("NetPriceAmount").stringValue());
 		assertEquals("1", second.path("PriceBasisQuantity").stringValue());
 		assertEquals(List.of("", "\"rev-2\""), revisions);
+		assertEquals(1, fetches.get());
 		assertFalse(logs.getAll().contains(TOKEN));
 		assertFalse(logs.getAll().contains(AMOUNT));
 	}
@@ -202,6 +203,7 @@ class QuotationTests {
 			.andExpect(jsonPath("$.data.results[0].status").value("RECEIVED"))
 			.andExpect(jsonPath("$.data.results[1].status").value("UNKNOWN"))
 			.andExpect(jsonPath("$.data.results[2].status").value("RECEIVED"));
+		assertEquals(1, fetches.get());
 		assertEquals(3, payloads.size());
 		assertEquals(1, payloads.stream().filter(body -> body.contains("\"Supplier\":\"V01\"")).count());
 	}
@@ -237,7 +239,8 @@ class QuotationTests {
 			.andExpect(jsonPath("$.data.results[0].status").value("RECEIVED"))
 			.andExpect(jsonPath("$.data.results[1].status").value("FAILED"))
 			.andExpect(jsonPath("$.data.results[2].status").value("FAILED"));
-		assertEquals(1, payloads.size());
+		assertEquals(1, fetches.get());
+		assertEquals(2, payloads.size());
 	}
 
 	@Test

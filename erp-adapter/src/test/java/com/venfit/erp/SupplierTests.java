@@ -1,5 +1,6 @@
 package com.venfit.erp;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -8,10 +9,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,9 +35,17 @@ class SupplierTests {
 
 	private static final String TOKEN = "supplier-test-private-token";
 	private static final String EMAIL = "private-contact@example.test";
+	private static final AtomicInteger descriptionCalls = new AtomicInteger();
+	private static volatile boolean multiItemHistory = false;
 	private static HttpServer erp;
 
 	@Autowired MockMvc mvc;
+
+	@BeforeEach
+	void reset() {
+		descriptionCalls.set(0);
+		multiItemHistory = false;
+	}
 
 	@DynamicPropertySource
 	static void server(DynamicPropertyRegistry registry) throws IOException {
@@ -52,7 +63,7 @@ class SupplierTests {
 	private static void handle(HttpExchange ex) throws IOException {
 		try (ex) {
 			String entity = ex.getRequestURI().getPath().replaceFirst(".*/", "");
-			String filter = ex.getRequestURI().getQuery();
+			String filter = ex.getRequestURI().getQuery() == null ? "" : ex.getRequestURI().getQuery();
 			boolean restricted = filter.contains("0000001020") || filter.contains("V20");
 			String supplier = restricted ? "V20" : "V01";
 			String digits = restricted ? "0000001020" : "0000001001";
@@ -67,7 +78,12 @@ class SupplierTests {
 				case "A_SupplierContact" -> """
 					[{"ContactCode":"S1","ContactName":"영업","EmailAddress":"%s"}]
 					""".formatted(EMAIL);
-				case "A_PurchaseOrderHistory" -> """
+				case "A_PurchaseOrderHistory" -> multiItemHistory ? """
+					[{"Supplier":"V01","Material":"MAT-100110","OrderDate":"2026-07-28T00:00:00Z",
+					"OrderQuantity":"24","NetPriceAmount":"2962963","Currency":"KRW","PriceBasisQuantity":"3","AgreedDeliveryDate":"2026-08-08T00:00:00Z"},
+					{"Supplier":"V01","Material":"MAT-100111","OrderDate":"2026-07-29T00:00:00Z",
+					"OrderQuantity":"10","NetPriceAmount":"100000","Currency":"KRW","PriceBasisQuantity":"1","AgreedDeliveryDate":"2026-08-10T00:00:00Z"}]
+					""" : """
 					[{"Supplier":"V01","Material":"%s","OrderDate":"2026-07-28T00:00:00Z",
 					"OrderQuantity":"24","NetPriceAmount":"2962963","Currency":"KRW","PriceBasisQuantity":"3","AgreedDeliveryDate":"2026-08-08T00:00:00Z"}%s]
 					""".formatted(filter.endsWith(" eq 'UNKNOWN'") ? "UNKNOWN" : "MAT-100110", filter.contains("Material") ? "" : """
@@ -75,7 +91,11 @@ class SupplierTests {
 					"OrderQuantity":"1","NetPriceAmount":"1000","Currency":"USD","PriceBasisQuantity":"1","AgreedDeliveryDate":null}""");
 				case "A_Product" -> filter.equals("$filter=Product eq 'MAT-100110'")
 					? "[{\"Product\":\"MAT-100110\",\"BaseUnit\":\"EA\"}]" : "[]";
-				case "A_ProductDescription" -> "[{\"Product\":\"MAT-100110\",\"ProductDescription\":\"글라스 리프트 핀\"}]";
+				case "A_ProductDescription" -> {
+					descriptionCalls.incrementAndGet();
+					yield "[{\"Product\":\"MAT-100110\",\"ProductDescription\":\"글라스 리프트 핀\"},"
+						+ "{\"Product\":\"MAT-100111\",\"ProductDescription\":\"진공 흡착 패드\"}]";
+				}
 				default -> "[]";
 			};
 			int status = ("Bearer " + TOKEN).equals(ex.getRequestHeaders().getFirst("Authorization")) ? 200 : 401;
@@ -148,6 +168,16 @@ class SupplierTests {
 			.andExpect(jsonPath("$.data.status").value("RESTRICTED"));
 		supplier("/erp/v1/suppliers/9999999999/transactions").andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.status").value("NONE"));
+	}
+
+	@Test
+	void bulkLoadsProductDescriptionsOnceForMultipleItemsInTransactions() throws Exception {
+		multiItemHistory = true;
+		supplier("/erp/v1/suppliers/0000001001/transactions").andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.records.length()").value(2))
+			.andExpect(jsonPath("$.data.records[0].itemName").value("글라스 리프트 핀"))
+			.andExpect(jsonPath("$.data.records[1].itemName").value("진공 흡착 패드"));
+		assertEquals(1, descriptionCalls.get());
 	}
 
 	private ResultActions supplier(String path) throws Exception {

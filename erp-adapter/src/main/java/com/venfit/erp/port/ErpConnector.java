@@ -3,6 +3,7 @@ package com.venfit.erp.port;
 import java.time.LocalDate;
 import java.util.List;
 
+import com.venfit.erp.port.ErpModels.CompletedReceipts;
 import com.venfit.erp.port.ErpModels.ItemResult;
 import com.venfit.erp.port.ErpModels.PrCreate;
 import com.venfit.erp.port.ErpModels.PrCreateOutcome;
@@ -40,5 +41,7 @@ public interface ErpConnector {
 	Submissions sendQuotations(String auth, String idempotencyKey, QuoteSend batch);
 
 	Submissions submissions(String auth, List<String> transferKeys, String siteCode);
+
+	CompletedReceipts completedReceipts(String auth, LocalDate since, String cursor);
 
 }

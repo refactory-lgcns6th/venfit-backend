@@ -4,6 +4,7 @@ import java.time.ZoneId;
 
 import com.venfit.erp.port.MailTokenAuthorizer;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -41,6 +42,7 @@ class DodamConfig {
 	}
 
 	@Bean
+	@ConditionalOnExpression("'${venfit.auth.issuer:}'.isBlank() && '${venfit.auth.jwks-uri:}'.isBlank()")
 	@ConditionalOnMissingBean(MailTokenAuthorizer.class)
 	MailTokenAuthorizer dodamGatewayTokenAuthorizer(DodamApi dodam) {
 		return new DodamGatewayTokenAuthorizer(dodam, this);

@@ -25,6 +25,7 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
 	testImplementation 'com.tngtech.archunit:archunit-junit5:1.4.0'
+	testImplementation 'org.wiremock:wiremock-standalone:3.12.1'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

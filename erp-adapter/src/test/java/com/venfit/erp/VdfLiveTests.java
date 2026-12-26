@@ -114,7 +114,23 @@ class VdfLiveTests {
 			HttpResponse.BodyHandlers.discarding()).statusCode(), "VDF 구매요청 승인");
 		matches("A-03 승인 후", get(PURCHASE_REQUESTS + "/" + number, requester),
 			detail.formatted("Approved", "{\"ready\":true}"));
-		System.out.println("VDF 구매요청 검증 번호 " + number);
+
+		// preflight 배치 검증
+		var preflightResp = http.send(adapter("/quotations/preflight", reader)
+			.header("Content-Type", "application/json")
+			.POST(HttpRequest.BodyPublishers.ofString("""
+				{"prNo":"%s","quotes":[{"supplierCode":"V01","lineNo":"00001"},{"supplierCode":"V14","lineNo":"00001","rfqNo":"7000000107"}]}
+				""".formatted(number))).build(), HttpResponse.BodyHandlers.ofString());
+		JsonNode preflight = body(preflightResp, 200, "VDF preflight").path("data").path("results");
+		assertEquals(false, preflight.path(0).path("eligible").booleanValue());
+		assertEquals("RFQ_NOT_PUBLISHED", preflight.path(0).path("reason").stringValue());
+		assertEquals(true, preflight.path(1).path("eligible").booleanValue());
+
+		// A-14 완료 입고 조회
+		JsonNode completed = get("/completed-receipts", reader).path("receipts");
+		assertTrue(completed.isArray() && completed.size() > 0, "A-14 VDF 완료 입고 1건 이상");
+		assertTrue(completed.path(0).path("completedOn").stringValue("").matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"));
+		System.out.printf("VDF 구매요청 검증 번호 %s, A-14=%d건%n", number, completed.size());
 	}
 
 	private void matches(String label, JsonNode actual, String expected) {

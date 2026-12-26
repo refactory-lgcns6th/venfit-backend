@@ -10,8 +10,10 @@ import java.util.List;
 import java.util.Map;
 
 import com.venfit.erp.port.ConnectorRegistry;
+import com.venfit.erp.port.ContractValues;
 import com.venfit.erp.port.ErpConnector;
 import com.venfit.erp.port.ErpModels;
+import com.venfit.erp.port.ErpModels.CompletedReceipt;
 import com.venfit.erp.port.ErpModels.SupplierResult;
 import com.venfit.erp.port.MailConnector;
 import org.junit.jupiter.api.Test;
@@ -61,6 +63,27 @@ class AdapterUnitTests {
 		assertThrows(IllegalStateException.class, () -> new ConnectorRegistry(List.of(erpA), List.of(mailA), "", ""));
 	}
 
+	@Test
+	void normalizesOptionalBizNoAndPaginatesCompletedReceipts() {
+		assertEquals("1234567890", ContractValues.optionalBizNo("123-45-67890"));
+		assertEquals(null, ContractValues.optionalBizNo("123-45"));
+		assertEquals(null, ContractValues.optionalBizNo(null));
+
+		var receipts = List.of(
+			new CompletedReceipt("IC", "PO1", "1", "V01", "1234567890", "ITM-1", LocalDate.of(2026, 12, 1)),
+			new CompletedReceipt("IC", "PO2", "1", "V01", "1234567890", "ITM-2", LocalDate.of(2026, 12, 2)),
+			new CompletedReceipt("IC", "PO3", "1", "V01", "1234567890", "ITM-3", LocalDate.of(2026, 12, 3)));
+		var page1 = ContractValues.paginateReceipts(receipts, null, 2);
+		assertEquals(2, page1.receipts().size());
+		// 앞쪽 행이 사라져도 다음 쪽은 마지막으로 받은 행 뒤에서 이어진다.
+		var page2 = ContractValues.paginateReceipts(receipts.subList(1, 3), page1.nextCursor(), 2);
+		assertEquals(List.of(receipts.get(2)), page2.receipts());
+		assertEquals(null, page2.nextCursor());
+		for (String bad : List.of("2", "abc", "***", "bad-cursor")) {
+			assertThrows(ApiException.class, () -> ContractValues.paginateReceipts(receipts, bad, 2));
+		}
+	}
+
 	private static ErpConnector stubErp(String id, String defaultMail) {
 		return new ErpConnector() {
 			@Override public String id() { return id; }
@@ -75,6 +98,7 @@ class AdapterUnitTests {
 			@Override public ErpModels.PreflightResults preflightQuotations(String auth, ErpModels.QuotePreflight request) { throw new UnsupportedOperationException(); }
 			@Override public ErpModels.Submissions sendQuotations(String auth, String idempotencyKey, ErpModels.QuoteSend batch) { throw new UnsupportedOperationException(); }
 			@Override public ErpModels.Submissions submissions(String auth, List<String> transferKeys, String siteCode) { throw new UnsupportedOperationException(); }
+			@Override public ErpModels.CompletedReceipts completedReceipts(String auth, LocalDate since, String cursor) { throw new UnsupportedOperationException(); }
 		};
 	}
 

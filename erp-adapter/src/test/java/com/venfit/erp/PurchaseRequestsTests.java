@@ -66,6 +66,7 @@ class PurchaseRequestsTests {
 	private static HttpServer erp;
 	private static final List<String> calls = new CopyOnWriteArrayList<>();
 	private static final List<String> postBodies = new CopyOnWriteArrayList<>();
+	private static final java.util.concurrent.atomic.AtomicInteger descriptionCalls = new java.util.concurrent.atomic.AtomicInteger();
 	private static volatile Scenario scenario;
 
 	@Autowired MockMvc mvc;
@@ -74,7 +75,7 @@ class PurchaseRequestsTests {
 	enum Scenario {
 		CREATED, AUTH, FORBIDDEN, CSRF_ONCE, CSRF_TWICE, DUPLICATE, DIFFERENT, UNKNOWN, LOOKUP_FAILURE,
 		DROPPED, BAD_INPUT, BAD_RESPONSE, FAILED, APPROVED, DELETED, ABSENT, NOT_FOUND, MULTILINE,
-		COUNT_DIFFERENT, ITEM_DIFFERENT, UNIT_DIFFERENT, DATE_DIFFERENT
+		COUNT_DIFFERENT, ITEM_DIFFERENT, UNIT_DIFFERENT, DATE_DIFFERENT, BLANK_TEXT_MULTILINE
 	}
 
 	@DynamicPropertySource
@@ -95,6 +96,7 @@ class PurchaseRequestsTests {
 		scenario = Scenario.CREATED;
 		calls.clear();
 		postBodies.clear();
+		descriptionCalls.set(0);
 	}
 
 	private static void handle(HttpExchange ex) throws IOException {
@@ -115,6 +117,16 @@ class PurchaseRequestsTests {
 				return;
 			}
 			if (ex.getRequestMethod().equals("GET")) {
+				if (ex.getRequestURI().getPath().endsWith("/A_ProductDescription")) {
+					descriptionCalls.incrementAndGet();
+					send(ex, 200, """
+						{"d":{"results":[
+							{"Product":"MAT-100110","ProductDescription":"글라스 리프트 핀"},
+							{"Product":"MAT-100111","ProductDescription":"진공 흡착 패드"}
+						]}}
+						""");
+					return;
+				}
 				calls.add(ex.getRequestURI().getQuery());
 				String row = switch (scenario) {
 					case DIFFERENT -> ROW.replace("\"2\"", "\"3\"");
@@ -123,6 +135,14 @@ class PurchaseRequestsTests {
 					case DATE_DIFFERENT -> ROW + "," + EXTRA_ROW.replace("2027-01-22", "2027-01-23");
 					case APPROVED -> ROW.replace("Awaiting Approval", "Approved");
 					case DELETED -> ROW.replace("Awaiting Approval", "Approved").replace("\"IsDeleted\":\"\"", "\"IsDeleted\":\"X\"");
+					case BLANK_TEXT_MULTILINE -> """
+						{"PurchaseRequisition":"0010001046","PurchaseRequisitionItem":"00001","Material":"MAT-100110",
+						"PurchaseRequisitionItemText":"","RequestedQuantity":"2",
+						"BaseUnit":"EA","DeliveryDate":"2027-01-20T00:00:00Z","ProcurementStatus":"Approved","IsDeleted":""},
+						{"PurchaseRequisition":"0010001046","PurchaseRequisitionItem":"00002","Material":"MAT-100111",
+						"PurchaseRequisitionItemText":null,"RequestedQuantity":"3",
+						"BaseUnit":"EA","DeliveryDate":"2027-01-21T00:00:00Z","ProcurementStatus":"Approved","IsDeleted":""}
+						""";
 					case ABSENT -> "";
 					case DROPPED -> postBodies.isEmpty() ? "" : ROW;
 					default -> ROW;
@@ -327,6 +347,15 @@ class PurchaseRequestsTests {
 		scenario = Scenario.FAILED;
 		lookup().andExpect(status().isServiceUnavailable())
 			.andExpect(jsonPath("$.error.message").value("ERP를 조회하지 못했습니다."));
+	}
+
+	@Test
+	void bulkLoadsProductDescriptionsOnceForBlankPrLineNames() throws Exception {
+		scenario = Scenario.BLANK_TEXT_MULTILINE;
+		detail(NUMBER).andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.lines[0].itemName").value("글라스 리프트 핀"))
+			.andExpect(jsonPath("$.data.lines[1].itemName").value("진공 흡착 패드"));
+		assertEquals(1, descriptionCalls.get());
 	}
 
 	private ResultActions lookup() throws Exception {

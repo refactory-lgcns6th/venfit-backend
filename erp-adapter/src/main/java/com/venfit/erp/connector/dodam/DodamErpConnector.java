@@ -13,6 +13,8 @@ import static com.venfit.erp.connector.dodam.DodamValues.wholeNumber;
 import static com.venfit.erp.port.ContractValues.bizNo;
 import static com.venfit.erp.port.ContractValues.includes;
 import static com.venfit.erp.port.ContractValues.normalizedName;
+import static com.venfit.erp.port.ContractValues.optionalBizNo;
+import static com.venfit.erp.port.ContractValues.paginateReceipts;
 import static com.venfit.erp.port.ContractValues.present;
 import static com.venfit.erp.port.ContractValues.reference;
 import static com.venfit.erp.port.ContractValues.required;
@@ -20,12 +22,14 @@ import static com.venfit.erp.port.ContractValues.required;
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
 import java.net.UnknownHostException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -36,6 +40,8 @@ import java.util.Objects;
 import com.venfit.erp.ApiException;
 import com.venfit.erp.port.ErpConnector;
 import com.venfit.erp.port.ErpModels.ClosedInfo;
+import com.venfit.erp.port.ErpModels.CompletedReceipt;
+import com.venfit.erp.port.ErpModels.CompletedReceipts;
 import com.venfit.erp.port.ErpModels.Item;
 import com.venfit.erp.port.ErpModels.ItemResult;
 import com.venfit.erp.port.ErpModels.PackageRule;
@@ -57,8 +63,10 @@ import com.venfit.erp.port.ErpModels.Submissions;
 import com.venfit.erp.port.ErpModels.SupplierResult;
 import com.venfit.erp.port.ErpModels.Transaction;
 import com.venfit.erp.port.ErpModels.TransactionHistory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
+import org.springframework.util.Assert;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
@@ -70,17 +78,26 @@ import tools.jackson.databind.ObjectMapper;
 class DodamErpConnector implements ErpConnector {
 
 	private static final String PR_NO_PATTERN = "[A-Za-z0-9_-]{1,64}";
+	private static final int RECEIPT_PAGE_SIZE = 200;
 
 	private final DodamApi dodam;
 	private final DodamQuoteApi quoteApi;
 	private final DodamConfig config;
 	private final ObjectMapper json;
+	private final Duration quoteBatchDeadline;
+	private final Duration quoteCallLimit;
 
-	DodamErpConnector(DodamApi dodam, DodamQuoteApi quoteApi, DodamConfig config, ObjectMapper json) {
+	DodamErpConnector(DodamApi dodam, DodamQuoteApi quoteApi, DodamConfig config, ObjectMapper json,
+			@Value("${venfit.erp.quote-batch-deadline:20s}") Duration quoteBatchDeadline,
+			@Value("${spring.http.serviceclient.dodam-quote.connect-timeout}") Duration connectTimeout,
+			@Value("${spring.http.serviceclient.dodam-quote.read-timeout}") Duration readTimeout) {
+		Assert.state(quoteBatchDeadline != null && quoteBatchDeadline.toNanos() > 0, "quote-batch-deadline은 양수여야 합니다.");
 		this.dodam = dodam;
 		this.quoteApi = quoteApi;
 		this.config = config;
 		this.json = json;
+		this.quoteBatchDeadline = quoteBatchDeadline;
+		this.quoteCallLimit = connectTimeout.plus(readTimeout);
 	}
 
 	@Override
@@ -313,8 +330,15 @@ class DodamErpConnector implements ErpConnector {
 		String pr = reference(batch.prNo());
 		String approval = required(batch.approvalRef());
 		var quotes = batch.quotes().stream().map(quote -> prepareQuote(approval, quote)).toList();
+		long deadlineNanos = System.nanoTime() + quoteBatchDeadline.toNanos();
 		var results = new ArrayList<Submission>(quotes.size());
 		for (int index = 0; index < quotes.size(); index++) {
+			// 시작한 건이 끝까지 기다려도 배치 시간을 넘지 않을 때만 보낸다.
+			if (index > 0 && deadlineNanos - System.nanoTime() < quoteCallLimit.toNanos()) {
+				quotes.subList(index, quotes.size())
+					.forEach(quote -> results.add(quote.failed("BATCH_DEADLINE_EXCEEDED")));
+				break;
+			}
 			try {
 				results.add(sendQuote(auth, pr, quotes.get(index)));
 			}
@@ -342,6 +366,97 @@ class DodamErpConnector implements ErpConnector {
 		String resolvedSite = site;
 		return new Submissions(transferKeys.stream()
 			.map(key -> lookupSubmission(auth, resolvedSite, key, uomCache)).toList());
+	}
+
+	@Override
+	public CompletedReceipts completedReceipts(String auth, LocalDate since, String cursor) {
+		var orders = dodam.purchaseOrders(config.siteCode(), auth);
+		if (orders == null || orders.stream().anyMatch(Objects::isNull)) {
+			throw ApiException.unavailable();
+		}
+		if (orders.isEmpty()) {
+			return paginateReceipts(List.of(), cursor, RECEIPT_PAGE_SIZE);
+		}
+		var receiptRows = dodam.receipts(config.siteCode(), auth);
+		if (receiptRows == null || receiptRows.stream().anyMatch(Objects::isNull)) {
+			throw ApiException.unavailable();
+		}
+		var bizNoByVendor = new HashMap<String, String>();
+		for (var vendor : readVendors(auth)) {
+			String code = text(vendor, "vendor_code");
+			String digits = optionalBizNo(nullableText(vendor, "biz_no"));
+			if (digits != null) {
+				bizNoByVendor.putIfAbsent(code, digits);
+			}
+		}
+		var movementsByLine = new HashMap<OrderLineKey, List<PostedReceipt>>();
+		for (JsonNode receipt : receiptRows) {
+			String postedAt = present(nullableText(receipt, "posted_at"));
+			JsonNode postedQtyNode = receipt.path("posted_qty_milli");
+			if (postedAt == null || postedQtyNode.isMissingNode() || postedQtyNode.isNull()) {
+				continue;
+			}
+			if (!postedQtyNode.isIntegralNumber() || !postedQtyNode.canConvertToLong()) {
+				throw ApiException.unavailable();
+			}
+			long postedQtyMilli = postedQtyNode.longValue();
+			if (postedQtyMilli == 0) {
+				continue;
+			}
+			String orderNo = text(receipt, "order_no");
+			long orderLine = wholeNumber(receipt, "order_line");
+			String receiptNo = present(nullableText(receipt, "receipt_no"));
+			movementsByLine.computeIfAbsent(new OrderLineKey(orderNo, orderLine), ignored -> new ArrayList<>())
+				.add(new PostedReceipt(instant(postedAt, config.timeZone()), date(postedAt),
+					receiptNo == null ? "" : receiptNo, postedQtyMilli));
+		}
+		var completed = new ArrayList<CompletedReceipt>();
+		for (JsonNode order : orders) {
+			if (!"issued".equals(text(order, "order_state"))) {
+				continue;
+			}
+			String orderNo = text(order, "order_no");
+			String vendorCode = text(order, "vendor_code");
+			String orderSite = present(nullableText(order, "site"));
+			String resolvedSite = orderSite != null ? orderSite : config.siteCode();
+			JsonNode linesNode = order.path("lines");
+			if (!linesNode.isArray()) {
+				throw ApiException.unavailable();
+			}
+			for (JsonNode line : linesNode) {
+				long lineNo = wholeNumber(line, "line_no");
+				long orderedMilli = wholeNumber(line, "ordered_qty_milli");
+				long postedMilli = wholeNumber(line, "posted_qty_milli");
+				// 발주 수량 이상 반영된 행만 완료로 본다(일부 입고 후 종결 발주 자동 제외).
+				if (orderedMilli <= 0 || postedMilli < orderedMilli) {
+					continue;
+				}
+				var movements = movementsByLine.get(new OrderLineKey(orderNo, lineNo));
+				if (movements == null || movements.isEmpty()) {
+					continue;
+				}
+				movements.sort(Comparator.comparing(PostedReceipt::postedInstant).thenComparing(PostedReceipt::receiptNo));
+				long cumulative = 0L;
+				LocalDate completedOn = null;
+				for (var movement : movements) {
+					long prev = cumulative;
+					cumulative += movement.qtyMilli();
+					if (prev < orderedMilli && cumulative >= orderedMilli) {
+						completedOn = movement.postedDate();
+					}
+				}
+				if (cumulative < orderedMilli || completedOn == null) {
+					continue;
+				}
+				if (since != null && completedOn.isBefore(since)) {
+					continue;
+				}
+				String itemCode = present(nullableText(line, "item_code"));
+				completed.add(new CompletedReceipt(resolvedSite, orderNo, Long.toString(lineNo), vendorCode,
+					bizNoByVendor.get(vendorCode), itemCode, completedOn));
+			}
+		}
+		return paginateReceipts(completed, cursor, RECEIPT_PAGE_SIZE);
 	}
 
 	private Map<String, String> standardNames(String auth) {
@@ -883,6 +998,16 @@ class DodamErpConnector implements ErpConnector {
 		Submission result(String status) {
 			return new Submission(key, supplier, status, null, null, null, null);
 		}
+
+		Submission failed(String reason) {
+			return new Submission(key, supplier, "FAILED", null, null, null, reason);
+		}
+	}
+
+	private record OrderLineKey(String orderNo, long lineNo) {
+	}
+
+	private record PostedReceipt(Instant postedInstant, LocalDate postedDate, String receiptNo, long qtyMilli) {
 	}
 
 }

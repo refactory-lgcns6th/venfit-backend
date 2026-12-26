@@ -1,19 +1,20 @@
 package com.venfit.backend.common;
 
-
 import java.util.UUID;
 
 /** 로그인한 직원, 고객사, ERP용 토큰. */
 public interface Access {
 
-	CurrentUser currentUser();
+    CurrentUser currentUser();
 
-	UUID tenantId();
+    UUID tenantId();
 
-	/** 로그인한 직원의 ERP용 토큰. write면 erp.write가 들어 있음을 확인한 토큰이다. 로그인이 없으면 AUTH_REQUIRED, 권한이 없으면 ERP_FORBIDDEN. */
-	String erpToken(boolean write);
+    /**
+     * 로그인한 직원의 ERP용 토큰. write면 erp.write가 들어 있음을 확인한 토큰이다. 로그인이 없으면 AUTH_REQUIRED, 권한이 없으면
+     * ERP_FORBIDDEN.
+     */
+    String erpToken(boolean write);
 
-	/** 사람이 없는 조회 작업용. 쓰기에는 쓸 수 없다. */
-	String erpReadToken();
-
+    /** 사람이 없는 조회 작업용. 쓰기에는 쓸 수 없다. */
+    String erpReadToken();
 }

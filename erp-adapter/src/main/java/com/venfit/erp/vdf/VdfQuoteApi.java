@@ -10,15 +10,19 @@ import tools.jackson.databind.JsonNode;
 
 interface VdfQuoteApi {
 
-	String SERVICE = VdfApi.ODATA + "/" + VdfApi.PROCUREMENT;
+    String SERVICE = VdfApi.ODATA + "/" + VdfApi.PROCUREMENT;
 
-	@GetExchange(SERVICE)
-	ResponseEntity<Void> fetchCsrf(@RequestHeader(HttpHeaders.AUTHORIZATION) String bearer,
-			@RequestHeader("X-CSRF-Token") String fetch);
+    @GetExchange(SERVICE)
+    ResponseEntity<Void> fetchCsrf(
+            @RequestHeader(HttpHeaders.AUTHORIZATION) String bearer,
+            @RequestHeader("X-CSRF-Token") String fetch);
 
-	@PostExchange(url = SERVICE + "/SupplierQuotationS4Request_In", contentType = "application/json")
-	ResponseEntity<JsonNode> submit(@RequestHeader(HttpHeaders.AUTHORIZATION) String bearer,
-			@RequestHeader("X-CSRF-Token") String csrf, @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String revision,
-			@RequestBody byte[] body);
-
+    @PostExchange(
+            url = SERVICE + "/SupplierQuotationS4Request_In",
+            contentType = "application/json")
+    ResponseEntity<JsonNode> submit(
+            @RequestHeader(HttpHeaders.AUTHORIZATION) String bearer,
+            @RequestHeader("X-CSRF-Token") String csrf,
+            @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String revision,
+            @RequestBody byte[] body);
 }

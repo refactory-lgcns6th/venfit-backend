@@ -1,8 +1,6 @@
 package com.venfit.backend.rfq;
 
-
 import java.time.Clock;
-
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -14,15 +12,14 @@ import org.springframework.scheduling.annotation.Scheduled;
 @ConditionalOnProperty("venfit.mail.reminder-enabled")
 class ReminderPolling {
 
-	private final Reminders reminders;
+    private final Reminders reminders;
 
-	ReminderPolling(Reminders reminders) {
-		this.reminders = reminders;
-	}
+    ReminderPolling(Reminders reminders) {
+        this.reminders = reminders;
+    }
 
-	@Scheduled(fixedDelayString = "${venfit.mail.reminder-interval:PT1H}")
-	void poll() {
-		reminders.run(Clock.systemUTC());
-	}
-
+    @Scheduled(fixedDelayString = "${venfit.mail.reminder-interval:PT1H}")
+    void poll() {
+        reminders.run(Clock.systemUTC());
+    }
 }

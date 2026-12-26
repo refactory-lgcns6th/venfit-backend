@@ -5,7 +5,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.UUID;
-
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,18 +15,32 @@ import org.springframework.test.web.servlet.MockMvc;
 @IntegrationTest
 class ToolLineHeaderTests {
 
-	@Autowired
-	MockMvc mvc;
+    @Autowired MockMvc mvc;
 
-	@ParameterizedTest
-	@CsvSource({ "POST, mail-drafts", "GET, rfqs/{id}/replies", "POST, received-messages/{id}/classify", "POST, quotes/{id}/extract",
-			"POST, purchase-request-lines/{id}/comparisons", "GET, purchase-request-lines/{id}/comparisons", "POST, rfq-vendors/{id}/negotiation-targets",
-			"POST, mail-drafts/{id}/legal-reviews", "POST, purchase-request-lines/{id}/final-reviews",
-			"POST, purchase-request-lines/{id}/erp-transfer-drafts", "POST, rfq-vendors/{id}/negotiation-target-range" })
-	void lineHeaderIsRequired(String method, String path) throws Exception {
-		mvc.perform(request(HttpMethod.valueOf(method), "/tools/v1/" + path.replace("{id}", UUID.randomUUID().toString())).contentType("application/json").content("{}"))
-			.andExpect(status().isUnprocessableContent())
-			.andExpect(jsonPath("$.error.details[0]").value("X-Pr-Line-Id"));
-	}
-
+    @ParameterizedTest
+    @CsvSource({
+        "POST, mail-drafts",
+        "GET, rfqs/{id}/replies",
+        "POST, received-messages/{id}/classify",
+        "POST, quotes/{id}/extract",
+        "POST, purchase-request-lines/{id}/comparisons",
+        "GET, purchase-request-lines/{id}/comparisons",
+        "POST, rfq-vendors/{id}/negotiation-targets",
+        "POST, mail-drafts/{id}/legal-reviews",
+        "POST, purchase-request-lines/{id}/final-reviews",
+        "POST, purchase-request-lines/{id}/erp-transfer-drafts",
+        "POST, rfq-vendors/{id}/negotiation-target-range"
+    })
+    void lineHeaderIsRequired(String method, String path) throws Exception {
+        mvc.perform(
+                        request(
+                                        HttpMethod.valueOf(method),
+                                        "/tools/v1/"
+                                                + path.replace(
+                                                        "{id}", UUID.randomUUID().toString()))
+                                .contentType("application/json")
+                                .content("{}"))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error.details[0]").value("X-Pr-Line-Id"));
+    }
 }

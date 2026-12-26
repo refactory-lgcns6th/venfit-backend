@@ -1,6 +1,5 @@
 package com.venfit.backend.rfq;
 
-
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -12,15 +11,14 @@ import org.springframework.scheduling.annotation.Scheduled;
 @ConditionalOnProperty("venfit.mail.poll-enabled")
 class ReplyPolling {
 
-	private final ReplyCollector collector;
+    private final ReplyCollector collector;
 
-	ReplyPolling(ReplyCollector collector) {
-		this.collector = collector;
-	}
+    ReplyPolling(ReplyCollector collector) {
+        this.collector = collector;
+    }
 
-	@Scheduled(cron = "${venfit.mail.poll-cron:0 */5 9-17 * * MON-FRI}", zone = "Asia/Seoul")
-	void poll() {
-		collector.collect();
-	}
-
+    @Scheduled(cron = "${venfit.mail.poll-cron:0 */5 9-17 * * MON-FRI}", zone = "Asia/Seoul")
+    void poll() {
+        collector.collect();
+    }
 }

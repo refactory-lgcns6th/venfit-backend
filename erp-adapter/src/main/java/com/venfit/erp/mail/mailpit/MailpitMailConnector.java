@@ -43,12 +43,14 @@ import jakarta.mail.internet.MimeBodyPart;
 import jakarta.mail.internet.MimeMessage;
 import jakarta.mail.internet.MimeMultipart;
 import jakarta.mail.util.ByteArrayDataSource;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.mail.MailAuthenticationException;
 import org.springframework.mail.MailException;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Component;
+import org.springframework.util.Assert;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClientException;
 import tools.jackson.databind.JsonNode;
@@ -74,11 +76,12 @@ class MailpitMailConnector implements MailConnector {
 	private final Object[] keyLocks = new Object[64];
 
 	MailpitMailConnector(JavaMailSender mailSender, MailpitApi mailpit, MailpitConfig config,
-			MailTokenAuthorizer authorizer) {
+			ObjectProvider<MailTokenAuthorizer> authorizer) {
 		this.mailSender = mailSender;
 		this.mailpit = mailpit;
 		this.config = config;
-		this.authorizer = authorizer;
+		this.authorizer = authorizer.getIfAvailable();
+		Assert.state(this.authorizer != null, "MAIL_CONNECTOR=MAILPIT을 도담이 아닌 ERP와 쓰려면 ERP_TOKEN_ISSUER가 필요합니다.");
 		for (int i = 0; i < keyLocks.length; i++) {
 			keyLocks[i] = new Object();
 		}
@@ -260,25 +263,17 @@ class MailpitMailConnector implements MailConnector {
 		return newestFirst.reversed();
 	}
 
-	/** 그사이 지워진 메일만 null이다. 404여도 단건 조회가 살아 있으면 일시 오류로 본다(OPS-02). */
+	/** 그사이 지워진 메일만 null이다. Mailpit은 저장소를 못 읽을 때도 404를 주므로 목록에서도 없어졌는지 본다. 나머지 실패는 멈춰야 커서가 회신을 건너뛰지 않는다(OPS-02). */
 	private JsonNode readHeadersOrNull(String id) {
 		JsonNode headers;
 		try {
 			headers = mailpit.headers(id);
 		}
 		catch (HttpClientErrorException.NotFound e) {
-			try {
-				if (mailpit.message(id) != null) {
-					throw unavailable();
-				}
-				return null;
-			}
-			catch (HttpClientErrorException.NotFound deleted) {
-				return null;
-			}
-			catch (RestClientException checkFailed) {
+			if (readAllOldestFirst().stream().anyMatch(row -> id.equals(row.path("ID").stringValue("")))) {
 				throw unavailable();
 			}
+			return null;
 		}
 		catch (RestClientException e) {
 			throw unavailable();

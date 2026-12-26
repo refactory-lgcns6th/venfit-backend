@@ -81,14 +81,33 @@ public class TransferReconciler {
 		}
 	}
 
-	/** 배경 실행 대상 묶음을 찾아 순차적으로 접수 확인한다. */
+	/** 배경 실행 대상 행을 SKIP LOCKED + 30초 리스로 선점해 트랜잭션 밖에서 A-09를 부르고 결과를 반영한다. */
 	void reconcilePending() {
 		UUID tenantId = support.tenantId();
-		List<UUID> draftIds = jdbc.sql("""
-				SELECT DISTINCT d.draft_id
-				FROM venfit.draft d
-				JOIN venfit.draft_version dv ON dv.draft_id = d.draft_id AND dv.version_no = d.current_version_no
-				JOIN venfit.handoff_receipt r ON r.draft_version_id = dv.draft_version_id
+		List<ReconcileScope> scopes = tx.execute(s -> claimPendingScopes(tenantId));
+		if (scopes == null || scopes.isEmpty()) {
+			return;
+		}
+		String readToken = access.erpReadToken();
+		for (ReconcileScope scope : scopes) {
+			try {
+				List<String> keys = scope.targets().stream().map(t -> t.receiptId().toString()).toList();
+				List<ErpClient.Submission> submissions = fetchSubmissions(readToken, keys);
+				tx.executeWithoutResult(s -> applySubmissions(scope, submissions, tenantId));
+			}
+			catch (RuntimeException e) {
+				log.warn("ERP 접수 확인을 못 했다. draftId={} 원인={}", scope.meta().draftId(), e.getClass().getSimpleName());
+			}
+		}
+	}
+
+	private List<ReconcileScope> claimPendingScopes(UUID tenantId) {
+		List<ClaimedRow> rows = jdbc.sql("""
+				SELECT d.draft_id, d.purchase_request_line_id, dv.draft_version_id, dv.content::text AS content,
+				       r.handoff_receipt_id, r.rfq_vendor_id, r.execution_id, r.status, r.matched
+				FROM venfit.handoff_receipt r
+				JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
+				JOIN venfit.draft d ON d.draft_id = dv.draft_id AND d.current_version_no = dv.version_no
 				JOIN venfit.execution e ON e.execution_id = r.execution_id
 				WHERE d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'
 				  AND d.status IN ('EXECUTING', 'PARTIAL', 'CORRECTION_WAIT')
@@ -96,18 +115,44 @@ public class TransferReconciler {
 				      r.status = 'UNKNOWN'
 				      OR (r.status = 'RECEIVED' AND r.matched IS NULL)
 				      OR (r.status = 'PENDING' AND e.status = 'STARTED' AND e.started_at <= now() - interval '5 minutes')
-				  )""")
+				  )
+				  AND r.updated_at <= now() - interval '30 seconds'
+				ORDER BY d.draft_id, r.handoff_receipt_id
+				FOR UPDATE OF r SKIP LOCKED""")
 			.param(tenantId)
-			.query(UUID.class)
+			.query((rs, i) -> new ClaimedRow(
+					rs.getObject("draft_id", UUID.class),
+					rs.getObject("purchase_request_line_id", UUID.class),
+					rs.getObject("draft_version_id", UUID.class),
+					rs.getString("content"),
+					rs.getObject("handoff_receipt_id", UUID.class),
+					rs.getObject("rfq_vendor_id", UUID.class),
+					rs.getObject("execution_id", UUID.class),
+					rs.getString("status"),
+					rs.getObject("matched", Boolean.class)))
 			.list();
-		for (UUID draftId : draftIds) {
-			try {
-				reconcile(draftId);
-			}
-			catch (RuntimeException e) {
-				log.warn("ERP 접수 확인을 못 했다. draftId={} 원인={}", draftId, e.getClass().getSimpleName());
-			}
+		if (rows.isEmpty()) {
+			return List.of();
 		}
+		UUID[] claimedIds = rows.stream().map(ClaimedRow::receiptId).toArray(UUID[]::new);
+		// 화면에 보이는 마지막 확인 시각은 조회에 성공했을 때만 쓴다.
+		jdbc.sql("UPDATE venfit.handoff_receipt SET updated_at = now() WHERE handoff_receipt_id = ANY(?)")
+			.param(claimedIds)
+			.update();
+
+		Map<UUID, DraftMeta> metas = new LinkedHashMap<>();
+		Map<UUID, List<TargetReceipt>> grouped = new LinkedHashMap<>();
+		for (ClaimedRow row : rows) {
+			metas.computeIfAbsent(row.draftId(),
+					id -> new DraftMeta(row.draftId(), row.lineId(), row.draftVersionId(), row.contentJson()));
+			grouped.computeIfAbsent(row.draftId(), id -> new ArrayList<>())
+				.add(new TargetReceipt(row.receiptId(), row.rfqVendorId(), row.executionId(), row.status(), row.matched()));
+		}
+		List<ReconcileScope> scopes = new ArrayList<>(grouped.size());
+		for (Map.Entry<UUID, List<TargetReceipt>> entry : grouped.entrySet()) {
+			scopes.add(new ReconcileScope(metas.get(entry.getKey()), entry.getValue()));
+		}
+		return scopes;
 	}
 
 	private ReconcileScope loadScope(UUID draftId, UUID tenantId) {
@@ -152,6 +197,7 @@ public class TransferReconciler {
 
 	private void applySubmissions(ReconcileScope scope, List<ErpClient.Submission> submissions, UUID tenantId) {
 		UUID draftId = scope.meta().draftId();
+		support.serialize("erp-transfer-reconcile/" + draftId);
 		support.lockLineOf(draftId, null);
 		jdbc.sql("SELECT 1 FROM venfit.draft WHERE draft_id = ? AND tenant_id = ? FOR UPDATE")
 			.params(draftId, tenantId)
@@ -169,7 +215,7 @@ public class TransferReconciler {
 		for (TargetReceipt target : scope.targets()) {
 			executionId = target.executionId();
 			CurrentReceipt cur = jdbc.sql("""
-					SELECT status, matched FROM venfit.handoff_receipt WHERE handoff_receipt_id = ?""")
+					SELECT status, matched FROM venfit.handoff_receipt WHERE handoff_receipt_id = ? FOR UPDATE""")
 				.param(target.receiptId())
 				.query((rs, i) -> new CurrentReceipt(rs.getString("status"), rs.getObject("matched", Boolean.class)))
 				.single();
@@ -250,7 +296,7 @@ public class TransferReconciler {
 		return map;
 	}
 
-	/** 승인본과 A-09 content를 대조한다(업체, 행, RFQ 번호, 수량, 단위, 금액, 납기. 숫자는 값 비교). */
+	/** 승인본과 A-09 content를 대조한다(핵심 필드는 엄격 대조, 선택 메타 필드는 양쪽 모두 값이 있을 때만 대조). */
 	static boolean contentMatches(Map<String, Object> approved, Object receivedObj) {
 		if (approved == null || !(receivedObj instanceof Map<?, ?> received)) {
 			return false;
@@ -278,13 +324,70 @@ public class TransferReconciler {
 		}
 		LocalDate approvedDeliveryDate = HandoffSupport.parseDate(approved.get("deliveryDate"));
 		if (approvedDeliveryDate != null) {
-			return approvedDeliveryDate.equals(HandoffSupport.parseDate(received.get("deliveryDate")));
+			try {
+				if (!approvedDeliveryDate.equals(HandoffSupport.parseDate(received.get("deliveryDate")))) {
+					return false;
+				}
+			}
+			catch (RuntimeException e) {
+				return false;
+			}
 		}
-		Integer approvedLeadDays = HandoffSupport.parseInt(approved.get("leadTimeDays"));
-		if (approvedLeadDays != null) {
-			return approvedLeadDays.equals(HandoffSupport.parseInt(received.get("leadTimeDays")));
+		else {
+			Integer approvedLeadDays = HandoffSupport.parseInt(approved.get("leadTimeDays"));
+			if (approvedLeadDays != null) {
+				try {
+					if (!approvedLeadDays.equals(HandoffSupport.parseInt(received.get("leadTimeDays")))) {
+						return false;
+					}
+				}
+				catch (RuntimeException e) {
+					return false;
+				}
+			}
 		}
-		return true;
+		if (!optionalDecimalMatches(approved.get("unitPrice"), received.get("unitPrice"))) {
+			return false;
+		}
+		if (!optionalStringMatches(approved.get("vendorQuoteNo"), received.get("vendorQuoteNo"))) {
+			return false;
+		}
+		return optionalDateMatches(approved.get("validUntil"), received.get("validUntil"));
+	}
+
+	private static boolean optionalDecimalMatches(Object a, Object b) {
+		String sa = trimmed(a);
+		String sb = trimmed(b);
+		return sa == null || sb == null || sameDecimal(sa, sb);
+	}
+
+	private static boolean optionalStringMatches(Object a, Object b) {
+		String sa = trimmed(a);
+		String sb = trimmed(b);
+		return sa == null || sb == null || sa.equals(sb);
+	}
+
+	private static boolean optionalDateMatches(Object a, Object b) {
+		String sa = trimmed(a);
+		String sb = trimmed(b);
+		if (sa == null || sb == null) {
+			return true;
+		}
+		try {
+			return Objects.equals(HandoffSupport.parseDate(sa), HandoffSupport.parseDate(sb));
+		}
+		catch (RuntimeException e) {
+			return false;
+		}
+	}
+
+	private static String trimmed(Object o) {
+		String s = HandoffSupport.str(o);
+		if (s == null) {
+			return null;
+		}
+		String t = s.trim();
+		return t.isEmpty() ? null : t;
 	}
 
 	private static boolean sameDecimal(Object a, Object b) {
@@ -296,6 +399,10 @@ public class TransferReconciler {
 		catch (RuntimeException e) {
 			return false;
 		}
+	}
+
+	private record ClaimedRow(UUID draftId, UUID lineId, UUID draftVersionId, String contentJson,
+			UUID receiptId, UUID rfqVendorId, UUID executionId, String status, Boolean matched) {
 	}
 
 	private record DraftMeta(UUID draftId, UUID lineId, UUID draftVersionId, String contentJson) {

@@ -7,6 +7,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.venfit.backend.IntegrationTest;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -14,15 +16,25 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
-/** 도담은 ERP 견적요청 번호가 없어도 전송 대상이다. */
+/** preflight가 rfqNo 없이도 eligible=true를 돌려주면 백엔드 ERP 설정 없이 전송 대상이 된다. */
 @IntegrationTest
 class DodamTransferDraftTests {
 
 	@DynamicPropertySource
 	static void adapter(DynamicPropertyRegistry registry) throws Exception {
 		TransferDraftTests.adapter(registry);
-		registry.add("venfit.erp-type", () -> "DODAM");
 		registry.add("venfit.mail.internal-domains", () -> "dodam.example");
+	}
+
+	@BeforeEach
+	void allowMissingRfqNo() {
+		TransferDraftTests.requireRfqNo = false;
+		TransferDraftTests.preflightCalls.set(0);
+	}
+
+	@AfterEach
+	void restoreDefault() {
+		TransferDraftTests.requireRfqNo = true;
 	}
 
 	@AfterAll

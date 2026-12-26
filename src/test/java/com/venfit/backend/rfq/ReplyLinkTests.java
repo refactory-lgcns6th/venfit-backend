@@ -73,7 +73,7 @@ class ReplyLinkTests extends RfqApiTest {
 		jdbc.sql("UPDATE venfit.rfq_vendor SET sent_at = '2026-12-26T02:00:00Z', reply_deadline = '2026-12-26T02:30:00Z', status = 'REPLY_WAIT' WHERE sent_at IS NULL").update();
 		assertThat(link(mail, "ACK", vendors.get(1), vendors.get(0)).status()).isEqualTo(200);
 		assertThat(count("mail_message_link")).isEqualTo(2);
-		assertThat(count("mail_message WHERE is_late AND rfq_vendor_id = '" + vendors.get(1) + "'")).isEqualTo(1);
+		assertThat(count("mail_message WHERE is_late AND rfq_vendor_id IS NULL AND mail_message_id = '" + mail + "'")).isEqualTo(1);
 		assertThat(count("rfq_vendor WHERE status = 'REPLIED_NO_QUOTE' AND NOT needs_buyer_reply")).isEqualTo(2);
 		assertThat(events.stream(QuoteReplyClassified.class)).isEmpty();
 	}

@@ -13,6 +13,9 @@ java {
 	}
 }
 
+// Spring Boot 4.2.0의 Tomcat 11.0.27에 CVE-2026-118028이 있다. Spring Boot를 4.2.1 이상으로 올리면 지운다
+ext['tomcat.version'] = '11.0.30'
+
 repositories {
 	mavenCentral()
 }

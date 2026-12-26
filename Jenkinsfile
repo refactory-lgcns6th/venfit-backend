@@ -38,7 +38,8 @@ pipeline {
         container('trivy') { // 수정판이 있는 HIGH·CRITICAL이면 멈춘다
           sh '''
             trivy image --input image.tar --format cyclonedx --output sbom.cdx.json
-            trivy image --input image.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+            ignore=""; [ -f .trivyignore.yaml ] && ignore="--ignorefile .trivyignore.yaml"
+            trivy image --input image.tar $ignore --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
           '''
         }
         archiveArtifacts 'sbom.cdx.json'

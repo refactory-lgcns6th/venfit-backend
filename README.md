@@ -71,4 +71,5 @@ docker build -t venfit-backend .
 ```
 
 - 실행 이미지에는 셸이 없고 사용자 10001로 돈다. DB 접속 정보는 위 "배포" 줄의 환경 변수로 준다.
-- 클러스터에 올리는 이미지는 Jenkins만 만든다(`Jenkinsfile`). Jenkins 전역 환경 변수 `ECR_REGISTRY`, `SBOM_BUCKET`이 있어야 하고, `main`에서만 ECR에 올린다. 빌드 결과의 `digest.txt` 값을 `venfit-deploy`의 `apps/backend/kustomization.yaml`에 넣으면 배포된다.
+- 클러스터에 올리는 이미지는 Jenkins만 만든다(`Jenkinsfile`). Jenkins 전역 환경 변수 `ECR_REGISTRY`, `SBOM_BUCKET`이 있어야 하고, `main`에서만 ECR에 올린다. 작업을 만든 뒤와 전역 환경 변수를 고친 뒤에는 **Build Now**를 한 번 눌러야 그다음부터 새 커밋을 스스로 찾는다.
+- 배포할 이미지는 빌드 결과의 `digest.txt` 값으로 정한다. 처음 배포할 때 더 필요한 것은 `venfit-deploy`의 `apps/backend/README.md`에 있다.

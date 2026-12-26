@@ -41,16 +41,18 @@ final class ItemMatch {
 		}
 		List<String> source = tokens(raw);
 		return wanted.stream().flatMap(v -> Stream.of(normalize(v).split("[,;\\n]"))).filter(v -> !tokens(v).isEmpty())
-			.allMatch(v -> written(source, v) || purposeOnly(tokens(v)) && source.stream().noneMatch(ItemMatch::purpose));
+			.allMatch(v -> written(source, v) || purposeOnly(tokens(v)) && source.stream().noneMatch(ItemMatch::usage));
 	}
 
 	/** "CVD 서셉터용"처럼 쓰는 곳만 적은 값은 견적서에 없을 수 있다. 치수나 재질이 섞였을 수 있는 긴 값은 빼지 않는다. */
 	private static boolean purposeOnly(List<String> tokens) {
-		return tokens.size() <= 2 && tokens.stream().noneMatch(ItemMatch::numeric) && purpose(tokens.getLast());
+		return tokens.size() <= 2 && tokens.stream().noneMatch(ItemMatch::numeric) && usage(tokens.getLast())
+			&& !tokens.getLast().matches(".*(사용|적용|허용|겸용|전용|범용|내용|비용)");
 	}
 
-	private static boolean purpose(String token) {
-		return token.length() > 1 && token.endsWith("용") && !token.matches(".*(사용|적용|허용|겸용|전용|범용|내용|비용)");
+	/** 견적의 "식각 전용"도 다른 용도를 적은 것이므로 "용"으로 끝나면 모두 센다. */
+	private static boolean usage(String token) {
+		return token.length() > 1 && token.endsWith("용");
 	}
 
 	// shortcut: "스테인리스 스틸"의 스틸처럼 더 긴 표기의 한 낱말은 가리지 못한다, 품목 표현 사전과 이어지면 그것으로 비교한다

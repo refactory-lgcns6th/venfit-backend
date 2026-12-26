@@ -105,7 +105,7 @@ class MailSendTests extends RfqApiTest {
 		ADAPTER.result = "SENT";
 		ADAPTER.send = "LOST";
 		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
-		assertThat(ADAPTER.calls.getLast().token()).contains("-write");
+		assertThat(ADAPTER.calls.getLast().token()).doesNotContain("-write");
 		assertThat(count("rfq_vendor WHERE status = 'REPLY_WAIT' AND erp_rfq_no = '7000000001' AND sent_at = '2026-12-26T01:02:03Z'")).isEqualTo(1);
 		assertThat(ADAPTER.sends()).hasSize(1);
 		assertThat(ADAPTER.sent).hasSize(1);
@@ -216,14 +216,33 @@ class MailSendTests extends RfqApiTest {
 	}
 
 	@Test
-	void onlyTheBuyerReconciles() {
+	void adminAndOperatorOnlyLookUpTheResult() {
+		ADAPTER.send = "QUEUED";
+		ADAPTER.result = "QUEUED";
+		String execution = unknown(draft(), key());
+		ADAPTER.calls.clear();
+		ADAPTER.send = "SENT";
+		for (Role role : List.of(Role.ADMIN, Role.OPERATOR)) {
+			login("A00001", role);
+			assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("UNKNOWN");
+		}
+		// 구매 담당자를 겸해도 자기 구매요청이 아니면 보내지 못한다.
+		login("A00001", Role.ADMIN, Role.BUYER);
+		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("UNKNOWN");
+		assertThat(ADAPTER.sends()).isEmpty();
+		assertThat(ADAPTER.calls).hasSize(3).noneMatch(c -> c.token().contains("-write"));
+
+		ADAPTER.result = "SENT";
+		login("OP0001", Role.OPERATOR);
+		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
+		assertThat(ADAPTER.sends()).isEmpty();
+	}
+
+	@Test
+	void othersCannotReconcile() {
 		ADAPTER.send = "UNKNOWN";
 		String execution = unknown(draft(), key());
 		ADAPTER.calls.clear();
-		for (Role role : List.of(Role.ADMIN, Role.OPERATOR)) {
-			login("P20101", role);
-			assertThat(reconcile(execution).code()).isEqualTo("ERP_FORBIDDEN");
-		}
 		login("P20101", Role.REQUESTER);
 		assertThat(reconcile(execution).code()).isEqualTo("FORBIDDEN");
 		login("P99999", Role.BUYER);

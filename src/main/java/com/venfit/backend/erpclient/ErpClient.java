@@ -81,7 +81,7 @@ public interface ErpClient {
 	@PostExchange("/mail/v1/messages")
 	Data<MailResult> sendMail(@RequestHeader(TOKEN) String token, @RequestHeader(KEY) String key, @RequestBody MailSend body);
 
-	/** A-11. 조회만 하지만 erp.write 토큰이 필요하다. 발행된 견적요청 번호가 있으면 rfqNo를 함께 돌려준다. */
+	/** A-11. 읽기 토큰으로 조회한다. 발행된 견적요청 번호가 있으면 rfqNo를 함께 돌려준다. */
 	@GetExchange("/mail/v1/messages/{messageId}")
 	Data<MailResult> mail(@RequestHeader(TOKEN) String token, @PathVariable String messageId);
 

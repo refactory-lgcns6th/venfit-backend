@@ -1,0 +1,24 @@
+name: venfit-backend
+
+services:
+  postgres:
+    # PostgreSQL 16.16 + pgvector 1.0.0. 태그가 다시 올라와도 버전이 바뀌지 않게 다이제스트로 고정한다
+    image: pgvector/pgvector:1.0.0-pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    environment:
+      POSTGRES_DB: ${DB_NAME:?.env.example을 .env로 복사한다}
+      POSTGRES_USER: ${DB_USER:?}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+    ports:
+      - "127.0.0.1:${DB_PORT:?}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # 처음 초기화하는 동안의 임시 서버는 TCP를 받지 않으므로 -h로 확인한다
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  postgres-data:

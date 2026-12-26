@@ -2,9 +2,12 @@ package com.venfit.erp.port;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.util.List;
 import java.util.Locale;
 
 import com.venfit.erp.ApiException;
+import com.venfit.erp.port.ErpModels.CompletedReceipt;
+import com.venfit.erp.port.ErpModels.CompletedReceipts;
 
 public final class ContractValues {
 
@@ -54,6 +57,30 @@ public final class ContractValues {
 			throw ApiException.validation();
 		}
 		return digits;
+	}
+
+	public static String optionalBizNo(String value) {
+		if (value == null) {
+			return null;
+		}
+		String digits = value.replaceAll("[^0-9]", "");
+		return digits.length() == 10 ? digits : null;
+	}
+
+	public static CompletedReceipts paginateReceipts(List<CompletedReceipt> all, String cursor, int pageSize) {
+		int offset = 0;
+		if (cursor != null) {
+			if (!cursor.matches("[0-9]{1,9}")) {
+				throw ApiException.validation();
+			}
+			offset = Integer.parseInt(cursor);
+		}
+		if (offset >= all.size()) {
+			return new CompletedReceipts(List.of(), null);
+		}
+		int end = Math.min(all.size(), offset + pageSize);
+		String nextCursor = end < all.size() ? Integer.toString(end) : null;
+		return new CompletedReceipts(all.subList(offset, end), nextCursor);
 	}
 
 	public static LocalDate boundaryDate(String value) {

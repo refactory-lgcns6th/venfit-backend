@@ -1,0 +1,268 @@
+package com.venfit.erp.tck;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.containing;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+
+import java.util.ArrayList;
+
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.http.Fault;
+import org.junit.jupiter.api.AfterAll;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+@SpringBootTest
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE)
+class VdfAdapterTckTests extends AbstractErpAdapterTck {
+
+	private static final String PR_PATH = "/sap/opu/odata/sap/API_PURCHASEREQ_PROCESS_SRV/A_PurchaseRequisitionHeader";
+	private static final String QUOTE_PATH = "/sap/opu/odata/sap/ZMOCK_PROCUREMENT_SRV/SupplierQuotationS4Request_In";
+
+	private static WireMockServer erp;
+
+	@DynamicPropertySource
+	static void configure(DynamicPropertyRegistry registry) {
+		erp = new WireMockServer(wireMockConfig().dynamicPort());
+		erp.start();
+		String baseUrl = "http://127.0.0.1:" + erp.port();
+		registry.add("venfit.erp.connector", () -> "VDF");
+		registry.add("venfit.erp.site-code", () -> "IC");
+		registry.add("spring.http.serviceclient.vdf.base-url", () -> baseUrl);
+		registry.add("spring.http.serviceclient.vdf.read-timeout", () -> "500ms");
+		registry.add("spring.http.serviceclient.vdf-quote.base-url", () -> baseUrl);
+		registry.add("spring.http.serviceclient.vdf-quote.read-timeout", () -> "500ms");
+		registry.add("venfit.erp.quote-batch-deadline", () -> "350ms");
+	}
+
+	@AfterAll
+	static void stop() {
+		if (erp != null) {
+			erp.stop();
+		}
+	}
+
+	@Override
+	protected WireMockServer wireMock() {
+		return erp;
+	}
+
+	@Override
+	protected String prCreatePath() {
+		return PR_PATH;
+	}
+
+	@Override
+	protected String quoteSubmitPath() {
+		return QUOTE_PATH;
+	}
+
+	@Override
+	protected String validPrCreateBody() {
+		return """
+			{"requester":"M20101","lines":[{"lineNo":1,"itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
+			"spec":"알루미나","qty":"2.000","unit":"EA","desiredDate":"2027-01-20"}]}
+			""";
+	}
+
+	@Override
+	protected String singleQuoteBody() {
+		return """
+			{"approvalRef":"approval-1","prNo":"0010001047","quotes":[
+				{"transferKey":"q-1","lineNo":"00001","supplierCode":"V14","rfqNo":"7000000107",
+				"quotedOn":"2026-12-25","qty":"2.000","uom":"EA","finalAmount":"196000.00","leadTimeDays":5}
+			]}
+			""";
+	}
+
+	@Override
+	protected String threeQuotesBody() {
+		return """
+			{"approvalRef":"approval-1","prNo":"0010001047","quotes":[
+				{"transferKey":"q-1","lineNo":"00001","supplierCode":"V14","rfqNo":"7000000107",
+				"quotedOn":"2026-12-25","qty":"2.000","uom":"EA","finalAmount":"196000.00","leadTimeDays":5},
+				{"transferKey":"q-2","lineNo":"00001","supplierCode":"V01","rfqNo":"7000000107",
+				"quotedOn":"2026-12-25","qty":"2.000","uom":"EA","finalAmount":"198000.00","leadTimeDays":5},
+				{"transferKey":"q-3","lineNo":"00001","supplierCode":"V16","rfqNo":"7000000107",
+				"quotedOn":"2026-12-25","qty":"2.000","uom":"EA","finalAmount":"200000.00","leadTimeDays":5}
+			]}
+			""";
+	}
+
+	@Override
+	protected boolean expectedContactDirectorySupported() {
+		return true;
+	}
+
+	@Override
+	protected String mailStatusMessageId() {
+		return "55";
+	}
+
+	@Override
+	protected String expectedMailRfqNo() {
+		return "7000000107";
+	}
+
+	@Override
+	protected void stubItemsStatus(int status) {
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"))
+			.willReturn(aResponse().withStatus(status).withHeader("Content-Type", "application/json").withBody("{}")));
+	}
+
+	@Override
+	protected void stubPrCreateFault(Fault fault) {
+		stubCsrf("/sap/opu/odata/sap/API_PURCHASEREQ_PROCESS_SRV");
+		erp.stubFor(post(urlPathEqualTo(PR_PATH)).willReturn(aResponse().withFault(fault)));
+	}
+
+	@Override
+	protected void stubPrCreateDelay(int delayMs) {
+		stubCsrf("/sap/opu/odata/sap/API_PURCHASEREQ_PROCESS_SRV");
+		erp.stubFor(post(urlPathEqualTo(PR_PATH))
+			.willReturn(aResponse().withStatus(201).withFixedDelay(delayMs)
+				.withHeader("Content-Type", "application/json").withBody("{}")));
+	}
+
+	@Override
+	protected void stubPrCreateConflictMismatch() {
+		stubCsrf("/sap/opu/odata/sap/API_PURCHASEREQ_PROCESS_SRV");
+		erp.stubFor(post(urlPathEqualTo(PR_PATH))
+			.willReturn(aResponse().withStatus(409)
+				.withHeader("Content-Type", "application/json")
+				.withBody("{\"error\":{\"code\":\"PR_EXTERNAL_REFERENCE_EXISTS\",\"details\":{\"PurchaseRequisition\":\"0010001046\"}}}")));
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/API_PURCHASEREQ_PROCESS_SRV/A_PurchaseRequisitionItem"))
+			.willReturn(aResponse().withStatus(200)
+				.withHeader("Content-Type", "application/json")
+				.withBody("""
+					{"d":{"results":[{"PurchaseRequisition":"0010001046","PurchaseRequisitionItem":"00001",
+					"Material":"MAT-100110","PurchaseRequisitionItemText":"글라스 리프트 핀","RequestedQuantity":"99",
+					"BaseUnit":"EA","DeliveryDate":"2027-01-20T00:00:00Z","ProcurementStatus":"Approved","IsDeleted":""}]}}
+					""")));
+	}
+
+	@Override
+	protected void stubQuoteSubmitFault(Fault fault) {
+		stubCsrf("/sap/opu/odata/sap/ZMOCK_PROCUREMENT_SRV");
+		erp.stubFor(post(urlPathEqualTo(QUOTE_PATH)).willReturn(aResponse().withFault(fault)));
+	}
+
+	@Override
+	protected void stubQuoteSubmitDelay(int delayMs) {
+		stubCsrf("/sap/opu/odata/sap/ZMOCK_PROCUREMENT_SRV");
+		erp.stubFor(post(urlPathEqualTo(QUOTE_PATH))
+			.willReturn(aResponse().withStatus(201).withFixedDelay(delayMs)
+				.withHeader("Content-Type", "application/json")
+				.withBody("{\"SupplierQuotation\":\"8000000107\",\"Revision\":1,\"Status\":\"accepted\"}")));
+	}
+
+	@Override
+	protected void stubQuoteSubmitReferenceConflict() {
+		stubCsrf("/sap/opu/odata/sap/ZMOCK_PROCUREMENT_SRV");
+		erp.stubFor(post(urlPathEqualTo(QUOTE_PATH))
+			.willReturn(aResponse().withStatus(409)
+				.withHeader("Content-Type", "application/json")
+				.withBody("{\"error\":{\"code\":\"EXTERNAL_REFERENCE_CONFLICT\"}}")));
+	}
+
+	@Override
+	protected void stubSubmissionNotFound(String transferKey) {
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/ZMOCK_PROCUREMENT_SRV/A_IntegrationDocument"))
+			.withQueryParam("$filter", containing(transferKey))
+			.willReturn(aResponse().withStatus(404).withHeader("Content-Type", "application/json").withBody("{}")));
+	}
+
+	@Override
+	protected void stubSupplierRegisteredAndUnregistered(String registeredBizNo, String unregisteredBizNo) {
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_BusinessPartnerTaxNumber"))
+			.withQueryParam("$filter", equalTo("BPTaxNumber eq '" + registeredBizNo + "'"))
+			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+				.withBody("{\"d\":{\"results\":[{\"BusinessPartner\":\"V01\",\"BPTaxNumber\":\"" + registeredBizNo + "\"}]}}")));
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_BusinessPartnerTaxNumber"))
+			.withQueryParam("$filter", equalTo("BPTaxNumber eq '" + unregisteredBizNo + "'"))
+			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+				.withBody("{\"d\":{\"results\":[]}}")));
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_Supplier"))
+			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+				.withBody("{\"d\":{\"results\":[{\"Supplier\":\"V01\",\"PurchasingIsBlocked\":false}]}}")));
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_SupplierPurchasingOrg"))
+			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+				.withBody("{\"d\":{\"results\":[{\"PurchasingIsBlockedForSupplier\":false}]}}")));
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/ZMOCK_PROCUREMENT_SRV/A_SupplierContact"))
+			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+				.withBody("{\"d\":{\"results\":[{\"ContactCode\":\"C1\",\"ContactName\":\"담당\",\"EmailAddress\":\"sales@vendor.example\"}]}}")));
+	}
+
+	@Override
+	protected void stubMailStatusSent(String messageId) {
+		erp.stubFor(get(urlPathEqualTo("/api/mail/documents/" + messageId))
+			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+				.withBody("""
+					{"id":55,"delivery_status":"accepted","request_for_quotation":"7000000107",
+					"sent_at":"2026-12-25T10:00:00Z"}
+					""")));
+	}
+
+	@Override
+	protected void stubCompletedReceiptsReversalAndPartial() {
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_BusinessPartnerTaxNumber"))
+			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+				.withBody("{\"d\":{\"results\":[{\"BusinessPartner\":\"V01\",\"BPTaxNumber\":\"123-45-67890\"}]}}")));
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/ZMOCK_PROCUREMENT_SRV/A_PurchaseOrderHistory"))
+			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+				.withBody("""
+					{"d":{"results":[
+						{"PurchaseOrder":"PO-REV","PurchaseOrderItem":"00001","Supplier":"V01","Material":"MAT-1",
+						"OrderDate":"2026-12-01","OrderQuantity":"10",
+						"GoodsReceipts":[
+							{"PostingDate":"2026-12-10","Quantity":"10","GoodsMovementType":"101","IsReversal":false},
+							{"PostingDate":"2026-12-12","Quantity":"4","GoodsMovementType":"102","IsReversal":true},
+							{"PostingDate":"2026-12-18","Quantity":"4","GoodsMovementType":"101","IsReversal":false}
+						]},
+						{"PurchaseOrder":"PO-PARTIAL-CLOSED","PurchaseOrderItem":"00001","Supplier":"V01","Material":"MAT-2",
+						"OrderDate":"2026-12-01","OrderQuantity":"10",
+						"GoodsReceipts":[
+							{"PostingDate":"2026-12-10","Quantity":"10","GoodsMovementType":"101","IsReversal":false},
+							{"PostingDate":"2026-12-12","Quantity":"4","GoodsMovementType":"102","IsReversal":true}
+						]},
+						{"PurchaseOrder":"PO-EARLY","PurchaseOrderItem":"00001","Supplier":"V01","Material":"MAT-3",
+						"OrderDate":"2026-11-20","OrderQuantity":"5",
+						"GoodsReceipts":[
+							{"PostingDate":"2026-12-01","Quantity":"5","GoodsMovementType":"101","IsReversal":false}
+						]}
+					]}}
+					""")));
+	}
+
+	@Override
+	protected void stubCompletedReceiptsMany(int count) {
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_BusinessPartnerTaxNumber"))
+			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+				.withBody("{\"d\":{\"results\":[{\"BusinessPartner\":\"V01\",\"BPTaxNumber\":\"1234567890\"}]}}")));
+		var rows = new ArrayList<String>(count);
+		for (int i = 1; i <= count; i++) {
+			rows.add("""
+				{"PurchaseOrder":"PO-%04d","PurchaseOrderItem":"00001","Supplier":"V01","Material":"MAT-1",
+				"OrderDate":"2026-12-01","OrderQuantity":"1",
+				"GoodsReceipts":[{"PostingDate":"2026-12-15","Quantity":"1","GoodsMovementType":"101","IsReversal":false}]}
+				""".formatted(i));
+		}
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/ZMOCK_PROCUREMENT_SRV/A_PurchaseOrderHistory"))
+			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+				.withBody("{\"d\":{\"results\":[" + String.join(",", rows) + "]}}")));
+	}
+
+	private void stubCsrf(String servicePath) {
+		erp.stubFor(get(urlPathEqualTo(servicePath))
+			.withHeader("X-CSRF-Token", equalTo("Fetch"))
+			.willReturn(aResponse().withStatus(200).withHeader("X-CSRF-Token", SECRET_CSRF).withBody("{}")));
+	}
+
+}

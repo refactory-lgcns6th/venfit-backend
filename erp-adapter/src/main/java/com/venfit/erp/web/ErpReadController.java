@@ -14,6 +14,7 @@ import java.util.List;
 import com.venfit.erp.ApiException;
 import com.venfit.erp.Data;
 import com.venfit.erp.port.ConnectorRegistry;
+import com.venfit.erp.port.ErpModels.CompletedReceipts;
 import com.venfit.erp.port.ErpModels.ItemResult;
 import com.venfit.erp.port.ErpModels.PrDetail;
 import com.venfit.erp.port.ErpModels.PrLookup;
@@ -101,6 +102,19 @@ class ErpReadController {
 			throw ApiException.validation();
 		}
 		return new Data<>(registry.erp().submissions(auth, transferKeys, siteCode));
+	}
+
+	@GetMapping("/erp/v1/completed-receipts")
+	Data<CompletedReceipts> completedReceipts(
+			@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
+			@RequestParam(required = false) String since,
+			@RequestParam(required = false) String cursor) {
+		String auth = bearer(token);
+		LocalDate sinceDate = boundaryDate(since);
+		if (cursor != null && !cursor.matches("[0-9]{1,9}")) {
+			throw ApiException.validation();
+		}
+		return new Data<>(registry.erp().completedReceipts(auth, sinceDate, cursor));
 	}
 
 }

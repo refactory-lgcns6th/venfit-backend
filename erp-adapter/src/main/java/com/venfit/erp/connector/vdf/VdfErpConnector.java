@@ -11,6 +11,9 @@ import static com.venfit.erp.connector.vdf.VdfValues.text;
 import static com.venfit.erp.port.ContractValues.bizNo;
 import static com.venfit.erp.port.ContractValues.includes;
 import static com.venfit.erp.port.ContractValues.normalizedName;
+import static com.venfit.erp.port.ContractValues.optionalBizNo;
+import static com.venfit.erp.port.ContractValues.paginateReceipts;
+import static com.venfit.erp.port.ContractValues.present;
 import static com.venfit.erp.port.ContractValues.reference;
 import static com.venfit.erp.port.ContractValues.required;
 
@@ -19,19 +22,24 @@ import java.math.RoundingMode;
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
 import java.net.UnknownHostException;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import com.venfit.erp.ApiException;
 import com.venfit.erp.port.ErpConnector;
+import com.venfit.erp.port.ErpModels.CompletedReceipt;
+import com.venfit.erp.port.ErpModels.CompletedReceipts;
 import com.venfit.erp.port.ErpModels.Item;
 import com.venfit.erp.port.ErpModels.ItemResult;
 import com.venfit.erp.port.ErpModels.PackageRule;
@@ -54,8 +62,10 @@ import com.venfit.erp.port.ErpModels.SupplierContact;
 import com.venfit.erp.port.ErpModels.SupplierResult;
 import com.venfit.erp.port.ErpModels.Transaction;
 import com.venfit.erp.port.ErpModels.TransactionHistory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
+import org.springframework.util.Assert;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
@@ -66,15 +76,23 @@ import tools.jackson.databind.JsonNode;
 class VdfErpConnector implements ErpConnector {
 
 	private static final String PARTNER = "API_BUSINESS_PARTNER";
+	private static final int RECEIPT_PAGE_SIZE = 200;
 
 	private final VdfApi vdf;
 	private final VdfQuoteApi quoteApi;
 	private final VdfWrites writes;
+	private final String siteCode;
+	private final Duration quoteBatchDeadline;
 
-	VdfErpConnector(VdfApi vdf, VdfQuoteApi quoteApi, VdfWrites writes) {
+	VdfErpConnector(VdfApi vdf, VdfQuoteApi quoteApi, VdfWrites writes,
+			@Value("${venfit.erp.site-code:}") String siteCode,
+			@Value("${venfit.erp.quote-batch-deadline:20s}") Duration quoteBatchDeadline) {
+		Assert.state(quoteBatchDeadline != null && quoteBatchDeadline.toNanos() > 0, "quote-batch-deadline은 양수여야 합니다.");
 		this.vdf = vdf;
 		this.quoteApi = quoteApi;
 		this.writes = writes;
+		this.siteCode = siteCode == null ? "" : siteCode.trim();
+		this.quoteBatchDeadline = quoteBatchDeadline;
 	}
 
 	@Override
@@ -193,7 +211,16 @@ class VdfErpConnector implements ErpConnector {
 		if (rows.stream().anyMatch(row -> !number.equals(row.get("PurchaseRequisition")))) {
 			throw ApiException.unavailable();
 		}
-		List<PrDetailLine> lines = rows.stream().map(row -> detailLine(auth, row)).toList();
+		var missingNameCodes = new HashSet<String>();
+		for (var row : rows) {
+			PrLineRef ref = lineRef(row);
+			String name = nullableText(row, "PurchaseRequisitionItemText");
+			if ((name == null || name.isBlank()) && ref.itemCode() != null) {
+				missingNameCodes.add(ref.itemCode());
+			}
+		}
+		Map<String, String> descriptions = productDescriptions(auth, missingNameCodes);
+		List<PrDetailLine> lines = rows.stream().map(row -> detailLine(row, descriptions)).toList();
 		boolean ready = lines.stream().allMatch(line -> "Approved".equals(line.status()) && !Boolean.TRUE.equals(line.deleted()));
 		Map<String, Object> condition = ready ? Map.of("ready", true) : Map.of("ready", false, "reason", "NOT_APPROVED");
 		return new PrDetail(number, null, lines, null, null, condition);
@@ -243,13 +270,23 @@ class VdfErpConnector implements ErpConnector {
 		if (itemCode != null) {
 			filter += " and " + equal("Material", itemCode);
 		}
-		var names = new HashMap<String, String>();
-		var records = new ArrayList<Transaction>();
+		var matchingRows = new ArrayList<Map<String, Object>>();
+		var neededCodes = new HashSet<String>();
 		for (var row : vdf.read(PROCUREMENT, "A_PurchaseOrderHistory", auth, filter)) {
 			LocalDate ordered = date(text(row, "OrderDate"));
 			if ((start != null && ordered.isBefore(start)) || (end != null && ordered.isAfter(end))) {
 				continue;
 			}
+			matchingRows.add(row);
+			String code = nullableText(row, "Material");
+			if (code != null && !code.isBlank()) {
+				neededCodes.add(code);
+			}
+		}
+		Map<String, String> names = productDescriptions(auth, neededCodes);
+		var records = new ArrayList<Transaction>(matchingRows.size());
+		for (var row : matchingRows) {
+			LocalDate ordered = date(text(row, "OrderDate"));
 			// 카탈로그에 없는 품목은 VDF가 Material을 비워 준다.
 			String code = nullableText(row, "Material");
 			String qty = VdfValues.qty(decimal(row, "OrderQuantity"));
@@ -262,7 +299,7 @@ class VdfErpConnector implements ErpConnector {
 				? decimal(row, "NetPriceAmount").divide(priceBasis, 2, RoundingMode.HALF_UP).toPlainString() : null;
 			String delivery = nullableText(row, "AgreedDeliveryDate");
 			Long leadTime = delivery == null ? null : ChronoUnit.DAYS.between(ordered, date(delivery));
-			String name = code == null || code.isBlank() ? "미확인" : names.computeIfAbsent(code, material -> itemName(auth, material));
+			String name = code == null || code.isBlank() ? "미확인" : names.getOrDefault(code, "미확인");
 			records.add(new Transaction(ordered, code, name, qty, unitPrice, leadTime, ordered));
 		}
 		return new TransactionHistory(records.isEmpty() ? "NONE" : "FOUND", records);
@@ -283,10 +320,17 @@ class VdfErpConnector implements ErpConnector {
 		String pr = number(batch.prNo(), 10);
 		String approval = required(batch.approvalRef());
 		var quotes = batch.quotes().stream().map(quote -> prepareQuote(approval, pr, quote)).toList();
+		var csrfSession = writes.session(() -> quoteApi.fetchCsrf(auth, "Fetch"));
+		long deadlineNanos = System.nanoTime() + quoteBatchDeadline.toNanos();
 		var results = new ArrayList<Submission>(quotes.size());
 		for (int index = 0; index < quotes.size(); index++) {
+			if (System.nanoTime() - deadlineNanos >= 0) {
+				quotes.subList(index, quotes.size())
+					.forEach(quote -> results.add(quote.failed("BATCH_DEADLINE_EXCEEDED")));
+				break;
+			}
 			try {
-				results.add(sendQuote(auth, quotes.get(index)));
+				results.add(sendQuote(auth, csrfSession, quotes.get(index)));
 			}
 			catch (HttpClientErrorException.Unauthorized | HttpClientErrorException.Forbidden e) {
 				if (index == 0) {
@@ -304,6 +348,83 @@ class VdfErpConnector implements ErpConnector {
 		return new Submissions(transferKeys.stream().map(key -> lookupSubmission(auth, key)).toList());
 	}
 
+	@Override
+	public CompletedReceipts completedReceipts(String auth, LocalDate since, String cursor) {
+		var historyRows = vdf.read(PROCUREMENT, "A_PurchaseOrderHistory", auth, null);
+		if (historyRows.isEmpty()) {
+			return paginateReceipts(List.of(), cursor, RECEIPT_PAGE_SIZE);
+		}
+		var bizNoBySupplier = new HashMap<String, String>();
+		for (var taxRow : vdf.read(PARTNER, "A_BusinessPartnerTaxNumber", auth, null)) {
+			String partner = text(taxRow, "BusinessPartner");
+			String digits = optionalBizNo(nullableText(taxRow, "BPTaxNumber"));
+			if (digits != null) {
+				bizNoBySupplier.putIfAbsent(partner, digits);
+			}
+		}
+		var completed = new ArrayList<CompletedReceipt>();
+		for (var row : historyRows) {
+			Object rawReceiptsObj = row.get("GoodsReceipts");
+			if (rawReceiptsObj == null) {
+				continue;
+			}
+			if (!(rawReceiptsObj instanceof List<?> rawReceipts)) {
+				throw ApiException.unavailable();
+			}
+			if (rawReceipts.isEmpty()) {
+				continue;
+			}
+			BigDecimal ordered = decimal(row, "OrderQuantity");
+			if (ordered.signum() <= 0) {
+				continue;
+			}
+			var movements = new ArrayList<ReceiptMovement>(rawReceipts.size());
+			for (Object entry : rawReceipts) {
+				if (!(entry instanceof Map<?, ?> gr)) {
+					throw ApiException.unavailable();
+				}
+				String movementType = text(gr, "GoodsMovementType");
+				BigDecimal qty = decimal(gr, "Quantity").abs();
+				BigDecimal delta = switch (movementType) {
+					case "101" -> qty;
+					case "102" -> qty.negate();
+					default -> null;
+				};
+				if (delta != null) {
+					movements.add(new ReceiptMovement(date(text(gr, "PostingDate")), delta));
+				}
+			}
+			movements.sort(Comparator.comparing(ReceiptMovement::postingDate));
+			BigDecimal cumulative = BigDecimal.ZERO;
+			LocalDate completedOn = null;
+			for (var movement : movements) {
+				BigDecimal prev = cumulative;
+				cumulative = cumulative.add(movement.delta());
+				if (prev.compareTo(ordered) < 0 && cumulative.compareTo(ordered) >= 0) {
+					completedOn = movement.postingDate();
+				}
+			}
+			if (cumulative.compareTo(ordered) < 0 || completedOn == null) {
+				continue;
+			}
+			if (since != null && completedOn.isBefore(since)) {
+				continue;
+			}
+			String orderNo = text(row, "PurchaseOrder");
+			String lineNo = text(row, "PurchaseOrderItem");
+			String supplierCode = text(row, "Supplier");
+			String itemCode = present(nullableText(row, "Material"));
+			String rowSite = present(nullableText(row, "Plant"));
+			String resolvedSite = rowSite != null ? rowSite : (siteCode.isBlank() ? "DEFAULT" : siteCode);
+			completed.add(new CompletedReceipt(resolvedSite, orderNo, lineNo, supplierCode,
+				bizNoBySupplier.get(supplierCode), itemCode, completedOn));
+		}
+		completed.sort(Comparator.comparing(CompletedReceipt::completedOn)
+			.thenComparing(CompletedReceipt::orderNo)
+			.thenComparing(CompletedReceipt::lineNo));
+		return paginateReceipts(completed, cursor, RECEIPT_PAGE_SIZE);
+	}
+
 	private Map<String, String> fields(String service, String entity, String field, String auth, String filter) {
 		var values = new LinkedHashMap<String, String>();
 		for (var row : vdf.read(service, entity, auth, filter)) {
@@ -314,12 +435,19 @@ class VdfErpConnector implements ErpConnector {
 		return values;
 	}
 
-	private PrDetailLine detailLine(String auth, Map<String, Object> row) {
+	private Map<String, String> productDescriptions(String auth, Set<String> codes) {
+		if (codes.isEmpty()) {
+			return Map.of();
+		}
+		String filter = codes.size() == 1 ? equal("Product", codes.iterator().next()) : null;
+		return fields(PRODUCT, "A_ProductDescription", "ProductDescription", auth, filter);
+	}
+
+	private PrDetailLine detailLine(Map<String, Object> row, Map<String, String> descriptions) {
 		PrLineRef ref = lineRef(row);
 		String name = nullableText(row, "PurchaseRequisitionItemText");
 		if ((name == null || name.isBlank()) && ref.itemCode() != null) {
-			var matches = items(auth, ref.itemCode(), null, null, null).items();
-			name = matches.size() == 1 ? matches.getFirst().standardName() : null;
+			name = descriptions.get(ref.itemCode());
 		}
 		Boolean deleted = "X".equals(row.get("IsDeleted")) ? Boolean.TRUE : null;
 		return new PrDetailLine(ref.lineNo(), ref.itemCode(), name, VdfValues.qty(decimal(row, "RequestedQuantity")),
@@ -391,17 +519,9 @@ class VdfErpConnector implements ErpConnector {
 			supplier.blocked() ? "PURCHASING_BLOCKED" : null, true, contacts);
 	}
 
-	private String itemName(String auth, String code) {
-		var matches = items(auth, code, null, null, null).items();
-		if (matches.size() == 1 && matches.getFirst().standardName() != null) {
-			return matches.getFirst().standardName();
-		}
-		return "미확인";
-	}
-
-	private Submission sendQuote(String auth, PreparedQuote quote) {
+	private Submission sendQuote(String auth, VdfWrites.CsrfSession csrfSession, PreparedQuote quote) {
 		try {
-			var response = writes.post(() -> quoteApi.fetchCsrf(auth, "Fetch"), quote.body(),
+			var response = csrfSession.post(quote.body(),
 				(csrf, payload) -> quoteApi.submit(auth, csrf, quote.ifMatch(), payload));
 			JsonNode body = response.getBody();
 			if (body != null && (response.getStatusCode().value() == 200 || response.getStatusCode().value() == 201)) {
@@ -770,6 +890,13 @@ class VdfErpConnector implements ErpConnector {
 		Submission result(String status) {
 			return new Submission(key, supplier, status, null, null, null, null);
 		}
+
+		Submission failed(String reason) {
+			return new Submission(key, supplier, "FAILED", null, null, null, reason);
+		}
+	}
+
+	private record ReceiptMovement(LocalDate postingDate, BigDecimal delta) {
 	}
 
 }

@@ -28,12 +28,29 @@ dependencies {
 	runtimeOnly 'org.flywaydb:flyway-database-postgresql'
 	runtimeOnly 'org.postgresql:postgresql'
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+	testImplementation 'com.tngtech.archunit:archunit:1.5.1'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+// GitHub 검사에는 떠 있는 DB도 .env도 없으므로 시험 전에 띄운다. 노트북에서는 개발자가 직접 띄운다
+tasks.register('ciDatabase', Exec) {
+	enabled = System.getenv('GITHUB_ACTIONS') == 'true'
+	commandLine 'docker', 'compose', '--env-file', '.env.example', 'up', '-d', '--wait'
+}
+
+// Windows에서 JAVA_HOME이 17이면 Gradle이 옛 한글 인코딩을 넘겨 시험 데이터의 한글이 깨진다
+tasks.withType(JavaForkOptions).configureEach {
+	defaultCharacterEncoding = 'UTF-8'
+}
+
 tasks.named('test') {
+	dependsOn 'ciDatabase'
 	useJUnitPlatform()
 	jvmArgs '-XX:TieredStopAtLevel=1', '-XX:+UseSerialGC' // 시험 JVM을 빨리 띄운다
+}
+
+tasks.named('bootRun') {
+	systemProperty 'spring.profiles.active', 'local'
 }
 
 // Dockerfile이 고정된 이름으로 복사한다

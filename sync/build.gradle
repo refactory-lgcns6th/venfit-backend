@@ -2,6 +2,7 @@ plugins {
 	id 'java'
 	id 'org.springframework.boot' version '4.2.0'
 	id 'io.spring.dependency-management' version '1.1.7'
+	id 'com.diffplug.spotless' version '8.12.0'
 }
 
 group = 'com.venfit'
@@ -27,6 +28,17 @@ dependencies {
 	testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
 	testImplementation 'org.testcontainers:testcontainers-postgresql'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// 컴파일 경고를 오류로 본다. 빼는 항목은 루트 build.gradle과 같다
+tasks.withType(JavaCompile).configureEach {
+	options.compilerArgs += ['-Xlint:all,-serial,-try', '-Werror']
+}
+
+spotless {
+	java {
+		googleJavaFormat('2.0.0').aosp()
+	}
 }
 
 tasks.named('test') {

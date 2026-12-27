@@ -15,7 +15,7 @@ VDF는 재문의와 통지를 같은 종류(`INQUIRY`)로 저장하므로, 종�
 | `MAIL_CONNECTOR` | ERP에 맞춤 | 메일 (`VDF_MAIL` 또는 `MAILPIT`). 비우면 VDF는 `VDF_MAIL`, 도담은 `MAILPIT` |
 | `MAIL_MAILBOX_ID` | `purchase` | 이 어댑터가 맡는 메일함. 다른 메일함으로 온 요청은 404 |
 | `ERP_BASE_URL` | `http://127.0.0.1:8101` (VDF) / 미설정 (`DODAM`일 때 필수) | ERP gateway 주소 |
-| `ERP_SITE_CODE` | 없음 (필수) | 어댑터가 맡는 사업장 하나 (`[A-Za-z0-9_-]+`). `siteCode`를 생략하면 이 사업장이고 다르면 422 |
+| `ERP_SITE_CODE` | 미설정 (`DODAM`일 때 필수) | 어댑터가 맡는 사업장 하나 (`[A-Za-z0-9_-]+`). `siteCode`를 생략하면 이 사업장이고 다르면 422 |
 | `ERP_TOKEN_ISSUER` | 미설정 | 메일 요청의 토큰을 어댑터가 직접 검증할 때 쓰는 발급자(`iss`). 비우면 도담 gateway에 물어봄. 도담이 아닌 ERP에 `MAILPIT`을 쓰면 필수 |
 | `ERP_TOKEN_JWKS_URL` | 발급자 주소에서 만듦 | 토큰 검증용 공개키 주소. 넣으려면 `ERP_TOKEN_ISSUER`도 필요 |
 | `ERP_TOKEN_AUDIENCE` | `erp-dodam` | 토큰의 대상(`aud`) |

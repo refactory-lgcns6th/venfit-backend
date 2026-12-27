@@ -14,7 +14,7 @@ class DodamConfigTests {
 
 	@Test
 	void loadsOnlySelectedErpAdapter() {
-		try (var vdf = start("--venfit.erp.type=VDF", "--venfit.erp.site-code=1000")) {
+		try (var vdf = start("--venfit.erp.type=VDF")) {
 			assertTrue(vdf.getBeansOfType(VdfApi.class).size() == 1);
 			assertTrue(vdf.getBeansOfType(DodamApi.class).isEmpty());
 		}
@@ -32,7 +32,6 @@ class DodamConfigTests {
 		assertThrows(RuntimeException.class, () -> start("--venfit.erp.type=OTHER"));
 		assertThrows(RuntimeException.class, () -> start("--venfit.erp.connector=OTHER"));
 		assertThrows(RuntimeException.class, () -> start("--venfit.erp.connector=VDF", "--venfit.mail.connector=UNKNOWN"));
-		assertThrows(RuntimeException.class, () -> start("--venfit.erp.connector=VDF", "--venfit.erp.site-code="));
 		assertThrows(RuntimeException.class, () -> start("--venfit.erp.type=DODAM", "--venfit.erp.site-code=",
 			"--venfit.mail.address=procurement@dodam.example",
 			"--spring.http.serviceclient.dodam.base-url=http://127.0.0.1:8201",

@@ -32,10 +32,11 @@ pipeline {
               // ECR 태그는 덮어쓸 수 없어 빌드마다 새로 붙인다
               env.IMAGE = "${env.ECR_REGISTRY}/venfit-customer-a/${env.APP}:${env.BUILD_NUMBER}-${scmVars.GIT_COMMIT.take(7)}"
               // 새 커밋을 스스로 찾아 도는 빌드는 마지막 성공 뒤 이미지에 들어가는 파일(.dockerignore)이 바뀌었을 때만 만든다.
-              // Build Now는 늘 만든다. 비교할 커밋이 없어졌으면(git 오류) 만든다
+              // Build Now는 늘 만든다(대기 중인 자동 빌드와 합쳐져도). 비교할 커밋이 없어졌으면(git 오류) 만든다.
+              // 앞 빌드가 성공이 아니면 만든다. 이미지는 올라가고 배포 PR만 실패했을 때 코드를 되돌리면, 마지막 성공과는 차이가 없기 때문이다
               env.PREVIOUS = scmVars.GIT_PREVIOUS_SUCCESSFUL_COMMIT ?: ''
-              def polled = currentBuild.getBuildCauses('hudson.triggers.SCMTrigger$SCMTriggerCause')
-              env.CHANGED = !polled || !env.PREVIOUS || sh(returnStatus: true, script: '''
+              def polled = currentBuild.getBuildCauses().every { it._class == 'hudson.triggers.SCMTrigger$SCMTriggerCause' }
+              env.CHANGED = !polled || !env.PREVIOUS || currentBuild.previousBuild?.result != 'SUCCESS' || sh(returnStatus: true, script: '''
                 git diff --quiet "$PREVIOUS" HEAD -- Jenkinsfile .trivyignore.yaml "$DIR/Dockerfile" "$DIR/.dockerignore" \
                   "$DIR/src/main" "$DIR/gradle" "$DIR/gradlew" "$DIR/build.gradle" "$DIR/settings.gradle"
               ''') != 0

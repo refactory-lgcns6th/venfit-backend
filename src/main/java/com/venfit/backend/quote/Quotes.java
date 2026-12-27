@@ -179,6 +179,7 @@ public class Quotes {
 			UUID existing = jdbc.sql("""
 					SELECT quote_id FROM venfit.quote
 					WHERE tenant_id = ? AND mail_message_id = ? AND rfq_vendor_id = ?
+					ORDER BY version_no DESC
 					LIMIT 1""")
 				.params(tenantId, mailMessageId, rfqVendorId)
 				.query(UUID.class)
@@ -502,6 +503,9 @@ public class Quotes {
 			throw new ApiException(ErrorCode.VENDOR_NOT_ELIGIBLE, "제외되거나 종료된 업체의 견적은 반영을 정할 수 없습니다.");
 		}
 		QuoteTarget target = loadQuoteTarget(quoteId, ref.rfqVendorId(), tenantId);
+		if (!quoteId.equals(currentOf(quoteId))) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF를 바꿔 새 견적으로 대체된 견적입니다.", List.of("quoteId"));
+		}
 		String previous = target.lateDecision();
 		if (previous == null) {
 			throw new ApiException(ErrorCode.NOT_LATE, "회신 기한 안에 도착한 견적입니다.");
@@ -564,12 +568,17 @@ public class Quotes {
 			.update();
 	}
 
+	/** 같은 회신에서 PDF만 바꾼 견적판 모두. 반영 결정은 앞 판에 기록돼 있을 수 있다. */
+	private static final String SAME_REPLY = """
+			SELECT s.quote_id FROM venfit.quote s JOIN venfit.quote t ON t.rfq_vendor_id = s.rfq_vendor_id AND t.mail_message_id = s.mail_message_id
+			WHERE t.quote_id = ?""";
+
 	/** 반영한 뒤에 밀려난 견적. 반영하기 전에 이미 밀려나 있던 것은 빼서 담당자의 확정(U-128)을 지킨다. */
-	private static final String DISPLACED = """
-			q.rfq_vendor_id = ? AND q.quote_id <> ? AND q.status = 'SUPERSEDED' AND (q.late_decision IS NULL OR q.late_decision = 'ACCEPTED')
+	private static final String DISPLACED = " NOT" + QuoteComparisons.replaced("q") + """
+			  AND q.rfq_vendor_id = ? AND q.quote_id <> ? AND q.status = 'SUPERSEDED' AND (q.late_decision IS NULL OR q.late_decision = 'ACCEPTED')
 			  AND q.updated_at >= (SELECT max(CAST(w.detail ->> 'decided_at' AS timestamptz)) FROM venfit.work_record w
-			                       WHERE w.tenant_id = q.tenant_id AND w.target_type = 'QUOTE' AND w.target_id = ? AND w.detail ->> 'action' = 'LATE_DECIDED'
-			                         AND w.detail ->> 'late_decision' = 'ACCEPTED')""";
+			                       WHERE w.tenant_id = q.tenant_id AND w.target_type = 'QUOTE' AND w.target_id IN (""" + SAME_REPLY + """
+			                         ) AND w.detail ->> 'action' = 'LATE_DECIDED' AND w.detail ->> 'late_decision' = 'ACCEPTED')""";
 
 	/** 반영을 취소한 견적이 최신이었으면 그 견적에 밀려난 것을 받은 순서대로 다시 판정한다. */
 	private void restoreSuperseded(UUID quoteId, UUID rfqVendorId, LineInfo line) {
@@ -579,8 +588,8 @@ public class Quotes {
 					  AND NOT EXISTS (SELECT 1 FROM venfit.work_record c WHERE c.tenant_id = q.tenant_id AND c.target_type = 'QUOTE'
 					                  AND c.detail ->> 'action' = 'LATEST_QUOTE_CONFIRMED' AND c.detail ->> 'rfq_vendor_id' = q.rfq_vendor_id::text
 					                  AND c.created_at >= (SELECT max(CAST(w.detail ->> 'decided_at' AS timestamptz)) FROM venfit.work_record w
-					                                       WHERE w.tenant_id = q.tenant_id AND w.target_type = 'QUOTE' AND w.target_id = ?
-					                                         AND w.detail ->> 'late_decision' = 'ACCEPTED'))""")
+					                                       WHERE w.tenant_id = q.tenant_id AND w.target_type = 'QUOTE' AND w.target_id IN (""" + SAME_REPLY + """
+					                                         ) AND w.detail ->> 'late_decision' = 'ACCEPTED'))""")
 				.params(rfqVendorId, quoteId, quoteId, quoteId)
 				.update();
 			return;
@@ -595,6 +604,7 @@ public class Quotes {
 		jdbc.sql("""
 				SELECT q.quote_id FROM venfit.quote q JOIN venfit.mail_message m ON m.mail_message_id = q.mail_message_id
 				WHERE q.rfq_vendor_id = ? AND q.status = 'SUPERSEDED' AND (q.late_decision IS NULL OR q.late_decision = 'ACCEPTED')
+				  AND NOT""" + QuoteComparisons.replaced("q") + """
 				  AND NOT EXISTS (SELECT 1 FROM venfit.quote c WHERE c.rfq_vendor_id = q.rfq_vendor_id AND c.is_latest)
 				ORDER BY m.received_at, q.version_no""")
 			.param(rfqVendorId)
@@ -609,9 +619,11 @@ public class Quotes {
 				UPDATE venfit.rfq_vendor v SET first_valid_quote_id = (
 				    SELECT f.quote_id FROM venfit.quote f JOIN venfit.mail_message m ON m.mail_message_id = f.mail_message_id
 				    WHERE f.rfq_vendor_id = v.rfq_vendor_id AND f.status IN ('VALID', 'SUPERSEDED') AND f.missing_fields IS NULL AND f.final_amount IS NOT NULL
+				      AND NOT""" + QuoteComparisons.replaced("f") + """
+
 				      AND (f.late_decision IS NULL OR f.late_decision = 'ACCEPTED')
 				    ORDER BY m.received_at, f.version_no LIMIT 1) FROM venfit.quote q
-				WHERE v.rfq_vendor_id = ? AND q.quote_id = ? AND v.first_valid_quote_id = q.quote_id AND (q.late_decision = 'DECLINED' OR q.status = 'REVIEWING')""")
+				WHERE v.rfq_vendor_id = ? AND q.quote_id = ? AND v.first_valid_quote_id = q.quote_id AND (q.late_decision = 'DECLINED' OR""" + QuoteComparisons.replaced("q") + ")")
 			.params(rfqVendorId, decidedQuoteId)
 			.update();
 		LatestQuote valid = jdbc.sql("""
@@ -649,7 +661,12 @@ public class Quotes {
 			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "견적을 찾을 수 없습니다."));
 	}
 
-	/** PDF가 여러 개인 회신에서 견적서를 고른다. 이미 읽은 견적의 PDF를 바꾸면 읽은 값을 지우고 다시 추출하게 한다. */
+	/** 같은 회신에서 PDF를 바꿔 만든 것까지 통틀어 지금 쓰는 견적판. */
+	private UUID currentOf(UUID quoteId) {
+		return jdbc.sql(SAME_REPLY + " ORDER BY s.version_no DESC LIMIT 1").param(quoteId).query(UUID.class).single();
+	}
+
+	/** PDF가 여러 개인 회신에서 견적서를 고른다. 이미 읽은 견적의 PDF를 바꾸면 읽은 값은 앞 견적판에 남기고, 새 견적판을 만들어 추출하게 한다. */
 	@Transactional
 	public SourceSelectionResponse selectSource(UUID quoteId, SourceSelectionRequest req) {
 		CurrentUser buyer = support.requireBuyer();
@@ -674,6 +691,14 @@ public class Quotes {
 		}
 		QuoteTarget target = loadQuoteTarget(quoteId, ref.rfqVendorId(), tenantId);
 		String previousStatus = target.row().status();
+		UUID current = currentOf(quoteId);
+		if (!quoteId.equals(current)) {
+			// 응답을 받지 못해 같은 요청을 다시 보냈으면 그때 만든 견적판을 준다.
+			if (req.rawDocId().equals(loadSource(current, tenantId).rawDocId())) {
+				return new SourceSelectionResponse(current, req.rawDocId(), loadQuoteRow(current, tenantId).status());
+			}
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF를 바꿔 새 견적으로 대체된 견적입니다. 새 견적에서 골라 주세요.", List.of("quoteId"));
+		}
 		// 읽지 못한 견적은 같은 PDF로도 다시 읽게 한다.
 		if (req.rawDocId().equals(source.rawDocId()) && !"EXTRACT_FAILED".equals(previousStatus)) {
 			return new SourceSelectionResponse(quoteId, source.rawDocId(), previousStatus);
@@ -689,16 +714,29 @@ public class Quotes {
 			throw new ApiException(ErrorCode.SOURCE_SELECTION_LOCKED, "최종 검토나 ERP 전송에 쓰인 견적의 PDF는 바꿀 수 없습니다.");
 		}
 
-		jdbc.sql("""
-				UPDATE venfit.quote
-				SET raw_doc_id = ?, md_raw_doc_id = NULL, convert_status = 'PENDING', status = 'REVIEWING', is_latest = false,
-				    vendor_quote_no = NULL, raw_item_text = NULL, item_match = NULL, quoted_qty = NULL, uom = NULL, final_amount = NULL, unit_price = NULL,
-				    delivery_date = NULL, lead_time_days = NULL, lead_time_basis = NULL, delivery_raw = NULL,
-				    moq = NULL, price_terms = NULL, payment_terms = NULL, valid_until = NULL,
-				    source_locations = '{}'::jsonb, field_status = '{}'::jsonb, missing_fields = NULL, updated_at = clock_timestamp()
-				WHERE quote_id = ? AND tenant_id = ?""")
-			.params(req.rawDocId(), quoteId, tenantId)
-			.update();
+		// 읽은 값이 있으면 값, 담당자의 보완, 근거와 원문 위치를 앞 견적판에 그대로 남긴다.
+		boolean replaces = isExtracted(previousStatus);
+		UUID selected = quoteId;
+		if (replaces) {
+			jdbc.sql("UPDATE venfit.quote SET status = 'SUPERSEDED', is_latest = false, updated_at = clock_timestamp() WHERE quote_id = ?").param(quoteId).update();
+			selected = jdbc.sql("""
+					INSERT INTO venfit.quote (tenant_id, rfq_vendor_id, version_no, prev_quote_id, relation, mail_message_id, raw_doc_id, convert_status,
+					    source_locations, field_status, status, is_latest, late_decision, late_decided_by, created_at, updated_at)
+					SELECT tenant_id, rfq_vendor_id, (SELECT max(v.version_no) + 1 FROM venfit.quote v WHERE v.rfq_vendor_id = q.rfq_vendor_id), quote_id, relation,
+					    mail_message_id, ?, 'PENDING', '{}'::jsonb, '{}'::jsonb, 'REVIEWING', false, late_decision, late_decided_by, clock_timestamp(), clock_timestamp()
+					FROM venfit.quote q WHERE q.quote_id = ?
+					RETURNING quote_id""")
+				.params(req.rawDocId(), quoteId)
+				.query(UUID.class)
+				.single();
+		}
+		else {
+			jdbc.sql("""
+					UPDATE venfit.quote SET raw_doc_id = ?, md_raw_doc_id = NULL, convert_status = 'PENDING', status = 'REVIEWING', updated_at = clock_timestamp()
+					WHERE quote_id = ?""")
+				.params(req.rawDocId(), quoteId)
+				.update();
+		}
 		if (target.row().isLatest()) {
 			restoreSuperseded(quoteId, ref.rfqVendorId(), line);
 		}
@@ -708,14 +746,17 @@ public class Quotes {
 		if (source.rawDocId() != null) {
 			detail.put("previous_raw_doc_id", source.rawDocId().toString());
 		}
-		support.appendWork(line.purchaseRequestId(), line.lineId(), "STATUS_CHANGED", "USER", buyer.empNo(), "QUOTE", quoteId, previousStatus, "REVIEWING", detail);
-		enqueueExtract("USER_ACTION", UUID.randomUUID().toString(), quoteId, req.rawDocId(), line.lineId(), buyer.empNo());
-		if (isExtracted(previousStatus) && !isLateBlocked(target.lateDecision())) {
+		if (replaces) {
+			detail.put("prev_quote_id", quoteId.toString());
+		}
+		support.appendWork(line.purchaseRequestId(), line.lineId(), "STATUS_CHANGED", "USER", buyer.empNo(), "QUOTE", selected, previousStatus, "REVIEWING", detail);
+		enqueueExtract("USER_ACTION", UUID.randomUUID().toString(), selected, req.rawDocId(), line.lineId(), buyer.empNo());
+		if (replaces && !isLateBlocked(target.lateDecision())) {
 			refreshVendor(ref.rfqVendorId(), quoteId);
 			tasks.enqueue(new Tasks.TaskCommand("USER_ACTION", UUID.randomUUID().toString(), "QUOTE_COMPARE", line.lineId(), buyer.empNo(),
-					Map.of("quoteId", quoteId.toString(), "rfqVendorId", ref.rfqVendorId().toString())));
+					Map.of("quoteId", selected.toString(), "rfqVendorId", ref.rfqVendorId().toString())));
 		}
-		return new SourceSelectionResponse(quoteId, req.rawDocId(), "REVIEWING");
+		return new SourceSelectionResponse(selected, req.rawDocId(), "REVIEWING");
 	}
 
 	/** U-127: 견적 값 불일치 표시(MISMATCH) 및 근거와 함께 보완(BUYER_CONFIRMED). */

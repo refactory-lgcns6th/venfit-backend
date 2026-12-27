@@ -76,7 +76,8 @@ class Reinquiries {
 		UUID draftId = drafts.rewrite(vendorId, "REINQUIRY_MAIL");
 		jdbc.sql("""
 				UPDATE venfit.draft SET context = jsonb_build_object('missingFields', ?::jsonb) || COALESCE(
-				    (SELECT jsonb_build_object('quoteId', quote_id, 'sourceLocations', source_locations) FROM venfit.quote WHERE rfq_vendor_id = ? ORDER BY version_no DESC LIMIT 1), '{}')
+				    (SELECT jsonb_build_object('quoteId', q.quote_id, 'sourceLocations', q.source_locations) FROM venfit.quote q JOIN venfit.mail_message m ON m.mail_message_id = q.mail_message_id
+				     WHERE q.rfq_vendor_id = ? ORDER BY m.received_at DESC, q.version_no DESC LIMIT 1), '{}')
 				WHERE draft_id = ?""").params(json.writeValueAsString(fields), vendorId, draftId).update();
 		UUID task = tasks.enqueue(new TaskCommand("USER_ACTION", key, TASK, lineId, buyer,
 				Map.of("draftId", draftId, "rfqVendorId", vendorId, "missingFields", fields)));

@@ -35,6 +35,21 @@ class ReinquiryTests extends NegotiationApiTest {
 		assertThat(reinquire(key(), vendor, "moq").data().path("draftId").asString()).isNotEqualTo(draftId);
 	}
 
+	/** 먼저 온 회신의 PDF를 나중에 바꿔 판 번호가 더 커졌어도, 가장 늦게 받은 회신의 견적을 두고 묻는다. */
+	@Test
+	void asksAboutTheReplyReceivedLast() {
+		String latest = value("SELECT latest_quote_id FROM venfit.rfq_vendor WHERE rfq_vendor_id = '" + vendor + "'");
+		jdbc.sql("""
+				WITH mail AS (INSERT INTO venfit.mail_message SELECT (jsonb_populate_record(m, jsonb_build_object(
+				        'mail_message_id', gen_random_uuid(), 'message_id', '<earlier@test>', 'received_at', m.received_at - interval '1 day'))).*
+				    FROM venfit.mail_message m JOIN venfit.quote q ON q.mail_message_id = m.mail_message_id WHERE q.quote_id = ?::uuid RETURNING mail_message_id)
+				INSERT INTO venfit.quote SELECT (jsonb_populate_record(q, jsonb_build_object(
+				        'quote_id', gen_random_uuid(), 'mail_message_id', (SELECT mail_message_id FROM mail), 'version_no', q.version_no + 1,
+				        'status', 'INCOMPLETE', 'is_latest', false))).* FROM venfit.quote q WHERE q.quote_id = ?::uuid""").params(latest, latest).update();
+		assertThat(reinquire(key(), vendor, "moq").status()).isEqualTo(202);
+		assertThat(value("SELECT context ->> 'quoteId' FROM venfit.draft WHERE kind = 'REINQUIRY_MAIL'")).isEqualTo(latest);
+	}
+
 	@Test
 	void refusesWrongRequests() {
 		assertThat(reinquire(key(), vendor).code()).isEqualTo("VALIDATION_FAILED");

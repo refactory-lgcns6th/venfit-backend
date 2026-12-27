@@ -131,42 +131,103 @@ class SourceSelectionTests {
 		assertThat(select(quote, quotation).code()).isEqualTo("422 VENDOR_NOT_ELIGIBLE");
 	}
 
+	/** 읽은 견적의 PDF를 바꾸면 값과 담당자의 보완은 앞 견적판에 남고, 새 견적판을 처음부터 읽는다. */
 	@Test
-	void changingThePdfClearsWhatWasReadAndReadsAgain() {
+	void changingThePdfKeepsWhatWasReadAndReadsANewVersion() {
 		UUID first = quotes.open(reply(NOW.minusHours(2), pdf("견적서.pdf", rawDoc())));
 		extract(first, "200,000");
-		UUID revised = quotes.open(reply(NOW.minusHours(1), pdf("지난 견적서.pdf", license), pdf("견적서.pdf", quotation)));
-		select(revised, license);
-		extract(revised, "210,000");
+		UUID mail = reply(NOW.minusHours(1), pdf("지난 견적서.pdf", license), pdf("견적서.pdf", quotation));
+		UUID old = quotes.open(mail);
+		select(old, license);
+		extract(old, "210,000");
+		confirmAmount(old);
 		assertThat(state(first)).isEqualTo("SUPERSEDED/false");
+		var before = quotes.detail(old);
 		int tasks = compareTasks();
 
-		assertThat(select(revised, quotation).status()).isEqualTo(200);
-		assertThat(state(revised)).isEqualTo("REVIEWING/false");
-		var cleared = quotes.detail(revised);
-		assertThat(cleared.finalAmount()).isNull();
-		assertThat(cleared.fieldStatus()).isEmpty();
-		assertThat(cleared.sourceLocations()).isEmpty();
-		// 다시 읽는 동안은 앞 견적이 최신이되 더 늦은 회신을 읽는 중이라 견적 완료가 아니다.
+		UUID revised = replaced(old, quotation);
+		assertThat(revised).isNotEqualTo(old);
+		assertThat(state(old)).isEqualTo("SUPERSEDED/false");
+		var kept = quotes.detail(old);
+		assertThat(kept.finalAmount()).isEqualTo("196000.00");
+		assertThat(kept.fieldStatus()).isEqualTo(before.fieldStatus()).containsKey("finalAmount");
+		assertThat(kept.sourceLocations()).isEqualTo(before.sourceLocations()).isNotEmpty();
+		assertThat(kept.sourceDocId()).isEqualTo(license);
+		var started = quotes.detail(revised);
+		assertThat(started.finalAmount()).isNull();
+		assertThat(started.fieldStatus()).isEmpty();
+		assertThat(started.sourceLocations()).isEmpty();
+		assertThat(started.sourceDocId()).isEqualTo(quotation);
+		assertThat(extractTasks(revised)).containsExactly("USER_ACTION " + quotation);
+		assertThat(jdbc.sql("SELECT detail ->> 'prev_quote_id' FROM venfit.work_record WHERE target_id = ? AND detail ->> 'action' = 'SOURCE_SELECTED'")
+			.param(revised).query(String.class).single()).isEqualTo(old.toString());
+		// 다시 읽는 동안은 앞 회신의 견적이 최신이되 더 늦은 회신을 읽는 중이라 견적 완료가 아니다.
 		assertThat(state(first)).isEqualTo("VALID/true");
 		assertThat(vendorStatus()).isEqualTo("QUOTE_REVIEW");
 		assertThat(compareTasks()).isEqualTo(tasks + 1);
 
-		extract(revised, "196,000");
+		extract(revised, "190,000");
 		assertThat(state(revised)).isEqualTo("VALID/true");
 		assertThat(state(first)).isEqualTo("SUPERSEDED/false");
-		assertThat(quotes.detail(revised).finalAmount()).isEqualTo("196000.00");
+		assertThat(state(old)).isEqualTo("SUPERSEDED/false");
 		assertThat(vendorStatus()).isEqualTo("QUOTED");
 		assertThat(compareTasks()).isEqualTo(tasks + 2);
+		assertThat(quotes.open(mail)).isEqualTo(revised);
 	}
 
+	/** 같은 요청을 다시 보내면 이미 만든 견적판을 주고, 대체된 견적으로는 더 바꿀 수 없다. */
 	@Test
-	void changingThePdfOfTheOnlyQuoteLeavesNoReferenceToIt() {
-		UUID quote = quotes.open(reply(NOW, pdf("사업자등록증.pdf", license), pdf("견적서.pdf", quotation)));
-		select(quote, license);
-		extract(quote, "210,000");
-		select(quote, quotation);
+	void aReplacedQuoteCannotBeChangedAnyMore() {
+		UUID old = quotes.open(reply(NOW, pdf("사업자등록증.pdf", license), pdf("견적서.pdf", quotation)));
+		select(old, license);
+		extract(old, "210,000");
+		UUID current = replaced(old, quotation);
+		assertThat(replaced(old, quotation)).isEqualTo(current);
+		assertThat(jdbc.sql("SELECT count(*) FROM venfit.quote").query(Integer.class).single()).isEqualTo(2);
+		assertThat(select(old, license).code()).isEqualTo("422 VALIDATION_FAILED");
+		assertThatThrownBy(() -> confirmAmount(old)).isInstanceOf(ApiException.class);
+	}
+
+	/** 늦은 회신의 반영 결정은 새 견적판이 이어받고, 결정을 취소하면 밀려난 견적만 돌아온다. */
+	@Test
+	void theLateDecisionMovesToTheNewVersion() {
+		jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = ? WHERE rfq_vendor_id = ?").params(NOW.minusMinutes(90), vendor).update();
+		UUID first = quotes.open(reply(NOW.minusHours(2), pdf("견적서.pdf", rawDoc())));
+		extract(first, "200,000");
+		UUID old = quotes.open(reply(NOW.minusHours(1), pdf("사업자등록증.pdf", license), pdf("견적서.pdf", quotation)));
+		select(old, license);
+		extract(old, "210,000");
+		decideLate(old, "ACCEPTED");
+		assertThat(state(old)).isEqualTo("VALID/true");
+
+		UUID current = replaced(old, quotation);
+		assertThatThrownBy(() -> decideLate(old, "DECLINED")).isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED"));
+		extract(current, "196,000");
+		assertThat(state(current)).isEqualTo("VALID/true");
+		assertThat(state(first)).isEqualTo("SUPERSEDED/false");
+
+		decideLate(current, "DECLINED");
+		assertThat(state(current)).isEqualTo("VALID/false");
+		assertThat(state(first)).isEqualTo("VALID/true");
+		assertThat(state(old)).isEqualTo("SUPERSEDED/false");
+		assertThat(jdbc.sql("SELECT latest_quote_id FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?").param(vendor).query(UUID.class).single()).isEqualTo(first);
+	}
+
+	/** 대체된 견적은 최신이 없을 때도 비교 대상이나 최초 유효 견적이 되지 않는다. */
+	@Test
+	void aReplacedQuoteIsNeverUsedAgain() {
+		jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = ? WHERE rfq_vendor_id = ?").params(NOW.minusMinutes(90), vendor).update();
+		UUID old = quotes.open(reply(NOW.minusHours(1), pdf("사업자등록증.pdf", license), pdf("견적서.pdf", quotation)));
+		select(old, license);
+		extract(old, "210,000");
+		decideLate(old, "ACCEPTED");
+		UUID current = replaced(old, quotation);
 		assertThat(jdbc.sql("SELECT count(*) FROM venfit.rfq_vendor WHERE latest_quote_id IS NOT NULL OR first_valid_quote_id IS NOT NULL").query(Integer.class).single()).isZero();
+		extract(current, "196,000");
+		decideLate(current, "DECLINED");
+		assertThat(state(old)).isEqualTo("SUPERSEDED/false");
+		assertThat(jdbc.sql("SELECT count(*) FROM venfit.rfq_vendor WHERE latest_quote_id IS NOT NULL OR first_valid_quote_id IS NOT NULL").query(Integer.class).single()).isZero();
+		assertThat(comparisons.activeQuoteByVendor(QuoteFixtures.LINE).get(vendor)).isNull();
 	}
 
 	/** 추출하는 사이에 다른 PDF로 바꾸면 앞 PDF에서 읽은 값도 실패도 남기지 않는다. */
@@ -290,6 +351,17 @@ class SourceSelectionTests {
 		catch (Exception e) {
 			throw new IllegalStateException(e);
 		}
+	}
+
+	/** 다른 PDF를 고르고 지금 쓰는 견적판을 받는다. */
+	private UUID replaced(UUID quote, UUID rawDocId) {
+		var picked = select(quote, rawDocId);
+		assertThat(picked.status()).isEqualTo(200);
+		return UUID.fromString(picked.body().at("/data/quoteId").asString());
+	}
+
+	private void decideLate(UUID quote, String decision) {
+		quotes.decideLate(quote, UUID.randomUUID().toString().replace("-", ""), new Quotes.LateDecisionRequest(decision, "담당자 확인"));
 	}
 
 	private void extract(UUID quote, String amount) {

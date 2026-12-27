@@ -46,6 +46,7 @@ class ChatTests {
     @Autowired JdbcClient jdbc;
     @Autowired JsonMapper json;
     @Autowired ChatStreams streams;
+    @Autowired ChatTurns turns;
 
     @DynamicPropertySource
     static void agent(DynamicPropertyRegistry registry) {
@@ -284,7 +285,7 @@ class ChatTests {
     }
 
     @Test
-    void abandonedRunIsTakenOverOnce() throws Exception {
+    void abandonedRunIsTakenOver() throws Exception {
         String conversation = open();
         String id = UUID.randomUUID().toString();
         AGENT.status = 503;
@@ -296,6 +297,26 @@ class ChatTests {
                 .update();
         assertThat(send(conversation, id, TEXT).getContentAsString()).contains("turn.completed");
         assertThat(statuses()).containsExactly("DONE");
+    }
+
+    @Test
+    void lateEndOfTheEarlierAttemptChangesNothing() throws Exception {
+        String conversation = open();
+        UUID id = UUID.fromString(conversation);
+        String key = key();
+        var earlier = turns.begin(id, key, TEXT, "t1");
+        jdbc.sql("UPDATE venfit.task_run SET started_at = now() - interval '1 hour'").update();
+        var later = turns.begin(id, key, TEXT, "t2");
+        assertThat(later.mine()).isTrue();
+
+        assertThat(turns.complete(id, earlier, new ChatTurns.Answer("늦은 답", List.of()))).isFalse();
+        turns.fail(earlier);
+        assertThat(statuses()).containsExactly("RUNNING");
+
+        assertThat(turns.complete(id, later, new ChatTurns.Answer("답", List.of()))).isTrue();
+        turns.fail(earlier);
+        assertThat(statuses()).containsExactly("DONE");
+        assertThat(messages(conversation)).containsExactly("USER " + TEXT, "ASSISTANT 답");
     }
 
     @Test

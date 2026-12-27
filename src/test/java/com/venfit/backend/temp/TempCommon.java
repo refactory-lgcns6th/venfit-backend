@@ -10,16 +10,12 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
-import com.venfit.backend.common.Executions;
-import com.venfit.backend.common.Tasks;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.client.RestClient;
-import tools.jackson.databind.json.JsonMapper;
 
-/** 임시: 공통 코드(로그인, 토큰 교환, 실행 이력, 작업 등록)를 대신한다. 공통 코드 PR이 오면 temp 패키지를 통째로 지운다. */
+/** 임시: 로그인과 토큰 교환을 대신한다. 로그인 PR이 오면 temp 패키지를 통째로 지운다. */
 @TestConfiguration
 public class TempCommon {
 
@@ -61,63 +57,6 @@ public class TempCommon {
 				return tokenUrl.isEmpty() ? "token-" + emp + (write ? "-write" : "")
 						: RestClient.create(tokenUrl).get().uri("?emp={e}&write={w}", emp, write ? "1" : "").retrieve().body(Map.class).get("token").toString();
 			}
-		};
-	}
-
-	@Bean
-	Executions executions(JdbcClient jdbc, Access access, JsonMapper json) {
-		return new Executions() {
-			@Override
-			public ExecutionResult start(ExecutionCommand c) {
-				int n = jdbc.sql("""
-						INSERT INTO venfit.execution (tenant_id, action, target_type, target_id, request_key, payload_hash, approval_id, status, started_at, actor)
-						VALUES (?, ?, ?, ?, ?, ?, ?, 'STARTED', now(), ?) ON CONFLICT DO NOTHING""")
-					.params(access.tenantId(), c.action().name(), c.targetType().name(), c.targetId(), c.requestKey(), c.payloadHash(), c.approvalId(), c.actor())
-					.update();
-				return jdbc.sql("""
-						SELECT execution_id, status, external_ref, payload_hash FROM venfit.execution
-						WHERE tenant_id = ? AND action = ? AND target_type = ? AND target_id = ? AND request_key = ?""")
-					.params(access.tenantId(), c.action().name(), c.targetType().name(), c.targetId(), c.requestKey())
-					.query((rs, i) -> {
-						if (!rs.getString("payload_hash").equals(c.payloadHash())) {
-							throw new ApiException(ErrorCode.IDEMPOTENCY_CONFLICT, "같은 요청 키로 다른 내용이 실행되었습니다.");
-						}
-						return new ExecutionResult(rs.getObject("execution_id", UUID.class), ExecutionStatus.valueOf(rs.getString("status")),
-								rs.getString("external_ref"), n == 1);
-					})
-					.single();
-			}
-
-			@Override
-			public ExecutionResult finish(UUID id, ExecutionStatus status, String externalRef, Map<String, Object> result) {
-				jdbc.sql("""
-						UPDATE venfit.execution SET status = ?, external_ref = COALESCE(?, external_ref), result = COALESCE(?::jsonb, result),
-						       last_checked_at = now(), updated_at = now()
-						WHERE execution_id = ? AND status NOT IN ('SUCCEEDED', 'REJECTED')""")
-					.params(status.name(), externalRef, result == null ? null : json.writeValueAsString(result), id)
-					.update();
-				return jdbc.sql("SELECT status, external_ref FROM venfit.execution WHERE execution_id = ?")
-					.param(id)
-					.query((rs, i) -> new ExecutionResult(id, ExecutionStatus.valueOf(rs.getString(1)), rs.getString(2), false))
-					.single();
-			}
-		};
-	}
-
-	@Bean
-	Tasks tasks(JdbcClient jdbc, Access access, JsonMapper json) {
-		return c -> {
-			jdbc.sql("""
-					INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_id, purchase_request_line_id, actor, payload)
-					VALUES (?, ?, ?, ?, 'PENDING', (SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?), ?, ?, ?::jsonb)
-					ON CONFLICT DO NOTHING""")
-				.params(access.tenantId(), c.startKind(), c.eventId(), c.task(), c.purchaseRequestLineId(), c.purchaseRequestLineId(), c.actor(),
-						json.writeValueAsString(c.payload()))
-				.update();
-			return jdbc.sql("SELECT task_run_id FROM venfit.task_run WHERE tenant_id = ? AND event_id = ? AND task = ?")
-				.params(access.tenantId(), c.eventId(), c.task())
-				.query(UUID.class)
-				.single();
 		};
 	}
 

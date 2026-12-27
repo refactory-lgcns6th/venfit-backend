@@ -13,16 +13,29 @@ import com.venfit.backend.common.ErrorCode;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.client.RestClient;
 
-/** 임시: 로그인과 토큰 교환을 대신한다. 로그인 PR이 오면 temp 패키지를 통째로 지운다. */
+/** 임시: 로그인과 토큰 교환을 대신한다. ERP용 토큰 교환 PR이 오면 temp 패키지를 통째로 지운다. */
 @TestConfiguration
 public class TempCommon {
 
 	/** 시험이 바꾸는 로그인 사용자. null이면 로그인하지 않은 상태다. */
 	public static volatile CurrentUser user = new CurrentUser("P20101", Set.of(Role.BUYER));
 
+	/** 로그인 화면 없이 위 사용자로 업무 API를 쓴다. */
 	@Bean
+	@Order(Ordered.HIGHEST_PRECEDENCE)
+	SecurityFilterChain open(HttpSecurity http) throws Exception {
+		return http.securityMatcher(request -> true).csrf(c -> c.disable()).authorizeHttpRequests(a -> a.anyRequest().permitAll()).build();
+	}
+
+	@Bean
+	@Primary
 	Access access(@Value("${venfit.tenant-id}") UUID tenant, @Value("${venfit.temp.token-url:}") String tokenUrl,
 			@Value("${venfit.temp.reader:VENFIT_COMM}") String reader) {
 		return new Access() {

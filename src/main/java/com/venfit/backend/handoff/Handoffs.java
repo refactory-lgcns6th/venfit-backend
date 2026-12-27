@@ -118,6 +118,11 @@ public class Handoffs {
 		// 3단계: ERP 쓰기 토큰 확인 및 A-03 erpCondition.ready 확인(트랜잭션 밖).
 		String erpWriteToken = access.erpToken(true);
 		ensureErpReadyForSend(erpWriteToken, pre.line());
+		// 미접수로 푼 뒤 ERP가 늦게 접수했으면 접수로 되돌리고 보내지 않는다. 다시 보내면 두 번 접수된다.
+		if (reconcilerProvider.getObject().restoreLateReceipts(pre.line().lineId(),
+				pre.targets().stream().map(q -> UUID.fromString(q.get("rfqVendorId").toString())).toList())) {
+			throw new ApiException(ErrorCode.ALREADY_COMPLETED, "미접수로 풀었던 견적이 ERP에 접수돼 있어 접수로 되돌렸습니다. 전송 대상을 다시 확인해 주세요.");
+		}
 
 		// 4~5단계: 잠금·재검증 후 승인·실행·접수행 저장(선정 결과는 바꾸지 않는다).
 		CommitResult committed = tx.execute(s -> commitReapproval(draftId, tenantId, buyer.empNo(), key, reqHash, req));
@@ -237,7 +242,8 @@ public class Handoffs {
 			}
 			else {
 				finalReceiptNo = validated.receiptNo();
-				finalRevision = validated.revision();
+				// ERP가 확인해 주지 않은 판 번호는 저장하지 않는다. 비워 두면 정정할 때 접수번호와 함께 ERP 값으로 채운다.
+				finalRevision = null;
 				finalMatched = Boolean.TRUE;
 			}
 		}
@@ -257,7 +263,7 @@ public class Handoffs {
 
 		// 3단계: 잠금·조건부 UNKNOWN 전이·묶음/실행 집계·감사 기록을 한 트랜잭션으로 커밋한다.
 		ResolvedValues values = new ResolvedValues(confirmedReceived, finalReceiptStatus, finalReceiptNo,
-				finalRevision, finalMatched, lookup.status());
+				finalRevision, finalMatched, lookup.status(), validated.revision());
 		return tx.execute(s -> commitManualResolve(draftId, handoffReceiptId, tenantId, buyer.empNo(),
 				key, reqHash, validated.evidenceNote(), values));
 	}
@@ -389,6 +395,9 @@ public class Handoffs {
 		}
 		if (values.erpRevision() != null) {
 			detail.put("erp_revision", values.erpRevision());
+		}
+		if (values.enteredRevision() != null) {
+			detail.put("entered_revision", values.enteredRevision());
 		}
 		if (values.matched() != null) {
 			detail.put("matched", values.matched());
@@ -1855,7 +1864,7 @@ public class Handoffs {
 	}
 
 	private record ResolvedValues(boolean confirmedReceived, String receiptStatus, String receiptNo,
-			Integer erpRevision, Boolean matched, String erpLookupStatus) {
+			Integer erpRevision, Boolean matched, String erpLookupStatus, Integer enteredRevision) {
 	}
 
 }

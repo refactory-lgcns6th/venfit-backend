@@ -25,7 +25,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** ERP 견적 접수 확인(A-09 대사) 및 선택적 배경 폴링. 쓰기 토큰은 절대 쓰지 않는다. */
+/** ERP 견적 접수 확인(A-09 대사) 및 선택적 배경 폴링. 대사는 조회 전용 토큰으로 하고, 쓰기 토큰은 절대 쓰지 않는다. */
 @Service
 public class TransferReconciler {
 
@@ -66,19 +66,70 @@ public class TransferReconciler {
 
 	private List<ErpClient.Submission> fetchSubmissions(String readToken, List<String> keys) {
 		try {
-			var res = erp.submissions(readToken, keys);
-			return (res == null || res.data() == null || res.data().results() == null)
-					? List.of() : res.data().results();
-		}
-		catch (ApiException e) {
-			if (e.code() == ErrorCode.ERP_UNAVAILABLE) {
-				throw e;
-			}
-			throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 접수 상태 조회에 실패했습니다.");
+			return submissions(readToken, keys);
 		}
 		catch (RuntimeException e) {
-			throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 접수 상태 조회에 실패했습니다.");
+			throw unavailable(e);
 		}
+	}
+
+	private List<ErpClient.Submission> submissions(String token, List<String> keys) {
+		var res = erp.submissions(token, keys);
+		return (res == null || res.data() == null || res.data().results() == null)
+				? List.of() : res.data().results();
+	}
+
+	private static ApiException unavailable(RuntimeException e) {
+		return e instanceof ApiException a && a.code() == ErrorCode.ERP_UNAVAILABLE ? a
+				: new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 접수 상태 조회에 실패했습니다.");
+	}
+
+	/** 담당자가 미접수로 푼 접수를 A-09로 다시 물어 ERP가 접수했으면 접수로 되돌린다. 하나라도 확인하지 못하면 ERP_UNAVAILABLE. */
+	boolean restoreLateReceipts(UUID lineId, List<UUID> rfqVendorIds) {
+		UUID tenantId = support.tenantId();
+		List<ReconcileScope> scopes = tx.execute(s -> jdbc.sql("""
+				SELECT d.draft_id, dv.draft_version_id, dv.content::text AS content,
+				       r.handoff_receipt_id, r.rfq_vendor_id, r.execution_id, r.status, r.matched
+				FROM venfit.handoff_receipt r
+				JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
+				JOIN venfit.draft d ON d.draft_id = dv.draft_id
+				WHERE d.purchase_request_line_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'
+				  AND r.rfq_vendor_id = ANY(?)
+				  AND r.status = 'FAILED' AND r.reject_reason = 'MANUAL_CONFIRMED_NOT_RECEIVED'""")
+			.params(lineId, tenantId, rfqVendorIds.toArray(UUID[]::new))
+			.query((rs, i) -> new ReconcileScope(
+					new DraftMeta(rs.getObject("draft_id", UUID.class), lineId, rs.getObject("draft_version_id", UUID.class), rs.getString("content")),
+					List.of(new TargetReceipt(rs.getObject("handoff_receipt_id", UUID.class), rs.getObject("rfq_vendor_id", UUID.class),
+							rs.getObject("execution_id", UUID.class), rs.getString("status"), rs.getObject("matched", Boolean.class)))))
+			.list());
+		if (scopes.isEmpty()) {
+			return false;
+		}
+		List<ErpClient.Submission> submissions;
+		try {
+			submissions = submissions(access.erpToken(false), scopes.stream().map(s -> s.targets().getFirst().receiptId().toString()).toList());
+		}
+		catch (RuntimeException e) {
+			throw HandoffSupport.refused(e) ? e : unavailable(e);
+		}
+		Map<String, String> statuses = new LinkedHashMap<>();
+		submissions.forEach(s -> statuses.put(HandoffSupport.normalizeKey(s.transferKey()), String.valueOf(s.status())));
+		boolean restored = false;
+		boolean unknown = false;
+		for (ReconcileScope scope : scopes) {
+			String status = statuses.get(HandoffSupport.normalizeKey(scope.targets().getFirst().receiptId().toString()));
+			if ("RECEIVED".equals(status)) {
+				tx.executeWithoutResult(s -> applySubmissions(scope, submissions, tenantId));
+				restored = true;
+			}
+			else if (!"REJECTED".equals(status) && !"NOT_FOUND".equals(status)) {
+				unknown = true;
+			}
+		}
+		if (unknown && !restored) {
+			throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "미접수로 풀었던 견적의 ERP 접수 여부를 확인하지 못했습니다. 조회가 되면 다시 시도해 주세요.");
+		}
+		return restored;
 	}
 
 	/** 배경 실행 대상 행을 SKIP LOCKED + 30초 리스로 선점해 트랜잭션 밖에서 A-09를 부르고 결과를 반영한다. */
@@ -215,18 +266,26 @@ public class TransferReconciler {
 		for (TargetReceipt target : scope.targets()) {
 			executionId = target.executionId();
 			CurrentReceipt cur = jdbc.sql("""
-					SELECT status, matched FROM venfit.handoff_receipt WHERE handoff_receipt_id = ? FOR UPDATE""")
+					SELECT status, matched, COALESCE(reject_reason = 'MANUAL_CONFIRMED_NOT_RECEIVED', false) AS manual,
+					       EXISTS (SELECT 1 FROM venfit.work_record w
+					               WHERE w.target_type = 'HANDOFF_RECEIPT' AND w.target_id = handoff_receipt_id
+					                 AND w.detail->>'action' = 'MANUAL_RESOLVE_RECEIVED' AND w.detail->>'erp_lookup_status' <> 'RECEIVED') AS unconfirmed
+					FROM venfit.handoff_receipt WHERE handoff_receipt_id = ? FOR UPDATE""")
 				.param(target.receiptId())
-				.query((rs, i) -> new CurrentReceipt(rs.getString("status"), rs.getObject("matched", Boolean.class)))
+				.query((rs, i) -> new CurrentReceipt(rs.getString("status"), rs.getObject("matched", Boolean.class), rs.getBoolean("manual"), rs.getBoolean("unconfirmed")))
 				.single();
 
+			ErpClient.Submission sub = byKey.get(HandoffSupport.normalizeKey(target.receiptId().toString()));
+			// 조회하는 사이 담당자가 미접수로 풀었어도 ERP가 접수됨으로 답했으면 접수다. 버리면 다시 보낼 때 두 번 접수된다.
+			boolean receivedAfterManual = "FAILED".equals(cur.status()) && cur.manual() && sub != null && "RECEIVED".equals(sub.status());
+			// 조회하는 사이 담당자가 ERP 확인 없이 접수로 풀었으면 ERP의 답이 우선이다. 버리면 거절되거나 다른 금액으로 접수된 견적이 완료로 남는다.
+			boolean unconfirmedManual = "RECEIVED".equals(cur.status()) && cur.unconfirmed();
 			// 이미 확정된 행(검증 완료 RECEIVED, REJECTED, FAILED)은 되돌리지 않는다.
-			if ("REJECTED".equals(cur.status()) || "FAILED".equals(cur.status())
-					|| ("RECEIVED".equals(cur.status()) && cur.matched() != null)) {
+			if ("REJECTED".equals(cur.status()) || ("FAILED".equals(cur.status()) && !receivedAfterManual)
+					|| ("RECEIVED".equals(cur.status()) && cur.matched() != null && !unconfirmedManual)) {
 				continue;
 			}
 
-			ErpClient.Submission sub = byKey.get(HandoffSupport.normalizeKey(target.receiptId().toString()));
 			if (sub == null || "NOT_FOUND".equals(sub.status())) {
 				// NOT_FOUND만으로 성공·거절·미처리를 단정하지 않고 UNKNOWN 유지(이미 RECEIVED면 유지).
 				if ("PENDING".equals(cur.status()) || "UNKNOWN".equals(cur.status())) {
@@ -254,27 +313,43 @@ public class TransferReconciler {
 						    receipt_no = COALESCE(?, receipt_no),
 						    erp_revision = COALESCE(?, erp_revision),
 						    matched = ?,
+						    reject_reason = NULL,
 						    last_checked_at = now(),
 						    updated_at = now()
 						WHERE handoff_receipt_id = ?""")
 					.params(sub.receiptNo(), sub.revision(), matched, target.receiptId())
 					.update();
+				if (receivedAfterManual || unconfirmedManual) {
+					recordAfterManual(scope, target, cur.status(), "RECEIVED", matched);
+				}
 			}
 			else if ("REJECTED".equals(sub.status())) {
 				jdbc.sql("""
 						UPDATE venfit.handoff_receipt
 						SET status = 'REJECTED',
 						    reject_reason = ?,
+						    receipt_no = CASE WHEN ? THEN NULL ELSE receipt_no END,
+						    matched = NULL,
 						    last_checked_at = now(),
 						    updated_at = now()
 						WHERE handoff_receipt_id = ?""")
-					.params(sub.rejectReason(), target.receiptId())
+					.params(sub.rejectReason(), unconfirmedManual, target.receiptId())
 					.update();
+				if (unconfirmedManual) {
+					recordAfterManual(scope, target, cur.status(), "REJECTED", false);
+				}
 			}
 		}
 
 		LineInfo line = support.findLine(scope.meta().lineId(), null);
 		handoffs.rollupStatuses(draftId, scope.meta().draftVersionId(), executionId, line, tenantId);
+	}
+
+	/** 담당자가 푼 접수를 ERP의 답으로 바꾼 기록. */
+	private void recordAfterManual(ReconcileScope scope, TargetReceipt target, String from, String to, boolean matched) {
+		LineInfo info = support.findLine(scope.meta().lineId(), null);
+		support.appendWork(info.purchaseRequestId(), info.lineId(), "STATUS_CHANGED", "TOOL", "erp.transfer", "HANDOFF_RECEIPT", target.receiptId(),
+				from, to, Map.of("action", to + "_AFTER_MANUAL_RESOLVE", "matched", matched, "draft_id", scope.meta().draftId().toString()));
 	}
 
 	private Map<UUID, Map<String, Object>> indexApprovedQuotes(String contentJson) {
@@ -414,7 +489,7 @@ public class TransferReconciler {
 	private record ReconcileScope(DraftMeta meta, List<TargetReceipt> targets) {
 	}
 
-	private record CurrentReceipt(String status, Boolean matched) {
+	private record CurrentReceipt(String status, Boolean matched, boolean manual, boolean unconfirmed) {
 	}
 
 	@Configuration

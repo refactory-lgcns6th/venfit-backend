@@ -206,6 +206,25 @@ class HandoffSupport {
 			.update();
 	}
 
+	/** 같은 대상에 여러 번 남길 수 있는 업무 기록. */
+	void appendWork(UUID purchaseRequestId, UUID purchaseRequestLineId, String kind, String actorKind, String actor,
+			String targetType, UUID targetId, String fromStatus, String toStatus, Map<String, Object> detail) {
+		jdbc.sql("""
+				INSERT INTO venfit.work_record (
+				    tenant_id, purchase_request_id, purchase_request_line_id,
+				    kind, actor_kind, actor, target_type, target_id,
+				    from_status, to_status, detail
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)""")
+			.params(tenantId(), purchaseRequestId, purchaseRequestLineId, kind, actorKind, actor, targetType, targetId,
+					fromStatus, toStatus, toJson(detail))
+			.update();
+	}
+
+	/** 담당자 토큰으로 ERP를 조회하다 로그인이 끝났거나 ERP 권한이 없어 막혔는지. 일반 조회 장애와 달리 다시 시도해도 풀리지 않는다. */
+	static boolean refused(RuntimeException e) {
+		return e instanceof ApiException a && (a.code() == ErrorCode.AUTH_REQUIRED || a.code() == ErrorCode.ERP_FORBIDDEN);
+	}
+
 	static String money(BigDecimal value) {
 		return value == null ? null : value.setScale(2, RoundingMode.HALF_UP).toPlainString();
 	}

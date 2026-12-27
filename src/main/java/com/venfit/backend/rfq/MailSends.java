@@ -341,7 +341,7 @@ class MailSends {
 			mail = deliver(token, send);
 		}
 		catch (ApiException e) {
-			settle(executionId, e.code().status < 500 ? ExecutionStatus.REJECTED : ExecutionStatus.UNKNOWN, null, e.code().name());
+			settle(executionId, e.code().status < 500 || e.details().contains(ErpClient.NOT_PROCESSED) ? ExecutionStatus.REJECTED : ExecutionStatus.UNKNOWN, null, e.code().name());
 			return;
 		}
 		catch (RuntimeException e) {

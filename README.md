@@ -33,13 +33,13 @@
    ./gradlew clean build
    ```
 
-6. **앱 실행**: 로그인 같은 공통 코드가 아직 없어 임시 사용자로 띄운다. DB는 시험과 같은 `venfit_test`이고 8080에 뜬다.
+6. **앱 실행**: 로그인 화면 없이 임시 사용자로 띄운다. DB는 시험과 같은 `venfit_test`이고 8080에 뜬다.
 
    ```sh
    ./gradlew bootTestRun
    ```
 
-   공통 코드와 업무 표가 `src/main`에 들어오면 `./gradlew bootRun`으로 띄운다. `local` 프로필로 개발용 `venfit`에 붙는다.
+   업무 표가 `src/main`에 들어오면 `./gradlew bootRun`으로 띄운다. `local` 프로필로 개발용 `venfit`에 붙는다.
 
 7. **상태 확인**
 
@@ -59,11 +59,41 @@
 
 | 어디서 | 설정 파일 | DB 접속 정보 |
 |---|---|---|
-| 노트북(`bootRun`, 공통 코드가 온 뒤) | `application.properties` + `application-local.properties` | 레포 루트의 `.env`(`DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`). Compose와 앱이 같은 파일을 읽으므로 따로 내보낼 필요가 없다. 같은 이름의 환경 변수가 있으면 그 값이 우선이다 |
+| 노트북(`bootRun`, 업무 표가 들어온 뒤) | `application.properties` + `application-local.properties` | 레포 루트의 `.env`(`DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`). Compose와 앱이 같은 파일을 읽으므로 따로 내보낼 필요가 없다. 같은 이름의 환경 변수가 있으면 그 값이 우선이다 |
 | 시험, `bootTestRun` | `application.properties` + `src/test/resources/config/application.properties` | `.env`와 같고 DB만 `venfit_test`. `.env`가 없으면 `.env.example` 값. GitHub 검사(`check`)에서는 Gradle이 시험 전에 DB를 띄운다 |
 | 배포 | `application.properties` | 환경 변수 `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` |
 
 `.env`의 DB 이름·계정·비밀번호는 볼륨을 처음 만들 때만 쓰인다. 나중에 바꾸면 `docker compose down -v` 뒤 다시 시작한다(로컬 데이터가 지워진다).
+
+## 로그인
+
+회사 로그인 서버(시연: Keycloak, `sso` 레포)로 로그인한다. 브라우저에는 세션 쿠키만 주고, 로그인 토큰은 암호화해 `venfit_auth.login_session`에 둔다.
+
+| 주소 | 하는 일 |
+|---|---|
+| `GET /api/v1/auth/login?returnTo=/화면` | 로그인 화면으로 보낸다. 끝나면 `returnTo`로 돌아온다 |
+| `GET /api/v1/auth/callback` | 로그인 서버가 돌려보내는 곳 |
+| `POST /api/v1/auth/logout` | 벤핏과 로그인 서버에서 함께 로그아웃한다 |
+| `GET /api/v1/me` | 사번, 이름, 역할 |
+
+- 화면은 POST·PUT·PATCH·DELETE마다 쿠키 `XSRF-TOKEN`의 값을 헤더 `X-XSRF-TOKEN`에 넣는다. 없거나 다르면 403이다.
+- 30분 동안 쓰지 않거나 로그인한 지 10시간이 지나면 401이다.
+- 업무 코드는 로그인한 사용자를 `Access.currentUser()`로 받는다. 
+- ERP를 부를 때는 `Access`에서 토큰을 받는다. 부를 때마다 새로 받고 저장하지 않는다.
+  - `erpToken(false)`, `erpToken(true)`: 로그인한 직원의 토큰을 연동한 ERP 전용으로 바꾼 것. `true`면 쓰기 권한(`erp.write`)까지 확인하고, 없으면 403 `ERP_FORBIDDEN`이다.
+  - `erpReadToken()`: 사람이 없는 조회 작업용 계정의 토큰. 로그인이 만료됐다고 이것으로 바꿔 쓰지 않는다.
+  - ERP가 401을 주면 `ErpClient`가 토큰을 새로 받아 한 번만 다시 부른다. 업무 코드에서 따로 처리하지 않는다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `TENANT_ID` | 고객사 번호(UUID) |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | 로그인 서버의 발급자 주소와 클라이언트 |
+| `ERP_TYPE` | 연동한 ERP(`VDF`, `DODAM`). 어댑터와 같은 값. 기본값 `VDF` |
+| `SVC_ERP_VDF_READ_CLIENT_SECRET`, `SVC_ERP_DODAM_READ_CLIENT_SECRET` | 조회 전용 계정의 비밀 값. 연동한 ERP의 것이 없으면 서버가 뜨지 않는다 |
+| `PUBLIC_BASE_URL` | 브라우저가 보는 벤핏 주소. 예: `https://localhost:8000`. 로그인 서버에 등록된 주소여야 한다 |
+| `SESSION_ENCRYPTION_KEY` | `openssl rand -base64 32`로 만든 값. 모든 파드가 같아야 하고, 바꾸면 모두 다시 로그인한다 |
+| `ALLOWED_CLIENT_CIDRS` | 업무 API를 쓸 수 있는 사내망 대역. 밖이면 403 |
+| `TRUSTED_PROXY_CIDRS` | 앞단 ALB의 대역(VPC). 여기서 온 요청만 `X-Forwarded-For`를 믿는다. 비면 아무것도 믿지 않는다 |
 
 ## DB 스키마
 
@@ -73,7 +103,7 @@
 
 노트북에서도 Docker만 있으면 만들 수 있다. 시험은 이 안에서 돌지 않는다.
 
-공통 코드와 업무 표가 `src/main`에 들어오기 전에는 이미지는 만들어져도 앱이 뜨지 않고 바로 꺼진다. 그 전에는 배포하지 않는다.
+업무 표가 `src/main`에 들어오기 전에는 이미지는 만들어져도 앱이 뜨지 않고 바로 꺼진다. 그 전에는 배포하지 않는다.
 
 ```sh
 docker build -t venfit-backend .

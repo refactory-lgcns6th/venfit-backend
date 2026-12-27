@@ -44,6 +44,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
@@ -63,10 +64,15 @@ class HandoffTests {
 			INSERT INTO venfit.work_record (tenant_id, purchase_request_id, kind, actor_kind)
 			SELECT tenant_id, purchase_request_id, 'HOLD', 'USER' FROM venfit.purchase_request LIMIT 1""";
 
+	private static final String LINE_1 = "{\"lineNo\":\"00001\",\"status\":\"Approved\"}";
+	private static final String LINE_2 = "{\"lineNo\":\"00002\",\"status\":\"Approved\"}";
+
 	static HttpServer server;
 	static final Map<String, Boolean> REGISTERED = new ConcurrentHashMap<>();
 	static volatile boolean prReady = true;
+	static volatile String prLines;
 	static volatile boolean dropOnSend;
+	static volatile boolean refuseToken;
 	static final AtomicInteger sendCalls = new AtomicInteger();
 	static final List<String> sentPayloads = new CopyOnWriteArrayList<>();
 
@@ -101,7 +107,7 @@ class HandoffTests {
 		});
 		server.createContext("/erp/v1/purchase-requests/", ex -> {
 			String cond = prReady ? "{\"ready\":true}" : "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}";
-			byte[] bytes = ("{\"data\":{\"prNo\":\"0010001046\",\"status\":\"Approved\",\"erpCondition\":" + cond + "}}")
+			byte[] bytes = ("{\"data\":{\"prNo\":\"0010001046\",\"status\":\"Approved\",\"lines\":[" + prLines + "],\"erpCondition\":" + cond + "}}")
 				.getBytes(StandardCharsets.UTF_8);
 			ex.getResponseHeaders().add("Content-Type", "application/json");
 			ex.sendResponseHeaders(200, bytes.length);
@@ -113,6 +119,13 @@ class HandoffTests {
 			String reqBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
 			sentPayloads.add(reqBody);
 			if (dropOnSend) {
+				ex.close();
+				return;
+			}
+			if (refuseToken) {
+				byte[] refused = "{\"error\":{\"code\":\"AUTH_REQUIRED\"}}".getBytes(StandardCharsets.UTF_8);
+				ex.sendResponseHeaders(401, refused.length);
+				ex.getResponseBody().write(refused);
 				ex.close();
 				return;
 			}
@@ -159,7 +172,9 @@ class HandoffTests {
 	void reset() {
 		REGISTERED.clear();
 		prReady = true;
+		prLines = LINE_1;
 		dropOnSend = false;
+		refuseToken = false;
 		sendCalls.set(0);
 		sentPayloads.clear();
 		TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
@@ -262,6 +277,55 @@ class HandoffTests {
 		assertThat(count("execution")).isZero();
 		assertThat(count("handoff_receipt")).isZero();
 		assertThat(sendCalls.get()).isZero();
+	}
+
+	/** 구매요청에 남은 행이 있으면 ready는 true다. 삭제된 행의 견적은 행의 삭제 표시로 막는다. */
+	@Test
+	void lineDeletedInErpBlocksSelectionAndReapprovalButOtherLinesDoNot() throws Exception {
+		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+		var req = new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv14(), "선정 사유",
+				draft.draftId(), draft.versionNo(), draft.payloadHash());
+
+		prLines = LINE_1.replace("}", ",\"deleted\":true}") + "," + LINE_2;
+		select(req).andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("LINE_CLOSED"));
+		prLines = LINE_2; // 응답에 이 행이 없으면 확인하지 못한 것이다.
+		select(req).andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
+		assertThat(count("quote_comparison WHERE status = 'CONFIRMED'")).isZero();
+		assertThat(count("approval")).isZero();
+		assertThat(count("handoff_receipt")).isZero();
+		assertThat(sendCalls.get()).isZero();
+
+		jdbc.sql("""
+				UPDATE venfit.quote_comparison
+				SET status = 'CONFIRMED', selected_rfq_vendor_id = ?, selected_quote_id = ?,
+				    selection_reason = '선정', selected_by = 'P20101', selected_at = now()
+				WHERE quote_comparison_id = ?""")
+			.params(setup.rv14(), setup.q14(), setup.finalReviewId())
+			.update();
+		prLines = LINE_1.replace("}", ",\"deleted\":true}") + "," + LINE_2;
+		var reapprove = new Handoffs.ReapproveRequest(draft.versionNo(), draft.payloadHash());
+		reapprove(draft.draftId(), reapprove).andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("LINE_CLOSED"));
+		assertThat(count("approval")).isZero();
+		assertThat(sendCalls.get()).isZero();
+
+		prLines = LINE_1 + "," + LINE_2.replace("}", ",\"deleted\":true}");
+		reapprove(draft.draftId(), reapprove).andExpect(status().isAccepted());
+		assertThat(sendCalls.get()).isEqualTo(1);
+	}
+
+	private ResultActions select(Handoffs.SelectRequest req) throws Exception {
+		return mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfers", HandoffFixtures.LINE)
+			.header("Idempotency-Key", KEY_1)
+			.contentType(MediaType.APPLICATION_JSON)
+			.content(json.writeValueAsString(req)));
+	}
+
+	private ResultActions reapprove(UUID draftId, Handoffs.ReapproveRequest req) throws Exception {
+		return mvc.perform(post("/api/v1/erp-transfers/{draftId}/approve", draftId)
+			.header("Idempotency-Key", KEY_1)
+			.contentType(MediaType.APPLICATION_JSON)
+			.content(json.writeValueAsString(req)));
 	}
 
 	/** 뒤에 온 회신을 아직 읽지 못했으면 이전 견적을 보내지 않는다(QTE-01). */
@@ -455,6 +519,25 @@ class HandoffTests {
 		assertThat(sendCalls.get()).isEqualTo(1);
 		assertThat(count("handoff_receipt WHERE status = 'UNKNOWN'")).isEqualTo(3);
 		assertThat(count("execution WHERE status = 'UNKNOWN'")).isEqualTo(1);
+	}
+
+	@Test
+	void refusedTokenLeavesReceiptsFailedNotUnknown() throws Exception {
+		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+		refuseToken = true;
+
+		var req = new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv14(), "최저가",
+				draft.draftId(), draft.versionNo(), draft.payloadHash());
+		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfers", HandoffFixtures.LINE)
+				.header("Idempotency-Key", KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(req)))
+			.andExpect(status().isAccepted());
+
+		assertThat(sendCalls.get()).isEqualTo(2);
+		assertThat(count("handoff_receipt WHERE status = 'FAILED'")).isEqualTo(3);
+		assertThat(count("execution WHERE status = 'UNKNOWN'")).isZero();
 	}
 
 	@Test

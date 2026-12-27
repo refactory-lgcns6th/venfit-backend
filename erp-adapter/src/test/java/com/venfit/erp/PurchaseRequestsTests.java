@@ -74,7 +74,7 @@ class PurchaseRequestsTests {
 
 	enum Scenario {
 		CREATED, AUTH, FORBIDDEN, CSRF_ONCE, CSRF_TWICE, DUPLICATE, DIFFERENT, UNKNOWN, LOOKUP_FAILURE,
-		DROPPED, BAD_INPUT, BAD_RESPONSE, FAILED, APPROVED, DELETED, ABSENT, NOT_FOUND, MULTILINE,
+		DROPPED, BAD_INPUT, BAD_RESPONSE, FAILED, APPROVED, DELETED, ONE_DELETED, ONE_DELETED_REST_WAITING, ABSENT, NOT_FOUND, MULTILINE,
 		COUNT_DIFFERENT, ITEM_DIFFERENT, UNIT_DIFFERENT, DATE_DIFFERENT, BLANK_TEXT_MULTILINE,
 		CREATED_QTY, CREATED_UNIT, CREATED_DATE, CREATED_MISSING, CREATED_EXTRA
 	}
@@ -136,6 +136,10 @@ class PurchaseRequestsTests {
 					case DATE_DIFFERENT -> ROW + "," + EXTRA_ROW.replace("2027-01-22", "2027-01-23");
 					case APPROVED -> ROW.replace("Awaiting Approval", "Approved");
 					case DELETED -> ROW.replace("Awaiting Approval", "Approved").replace("\"IsDeleted\":\"\"", "\"IsDeleted\":\"X\"");
+					case ONE_DELETED -> ROW.replace("Awaiting Approval", "Approved").replace("\"IsDeleted\":\"\"", "\"IsDeleted\":\"X\"")
+						+ "," + EXTRA_ROW.replace("\"BaseUnit\"", "\"ProcurementStatus\":\"Approved\",\"IsDeleted\":\"\",\"BaseUnit\"");
+					case ONE_DELETED_REST_WAITING -> ROW.replace("Awaiting Approval", "Approved").replace("\"IsDeleted\":\"\"", "\"IsDeleted\":\"X\"")
+						+ "," + EXTRA_ROW.replace("\"BaseUnit\"", "\"ProcurementStatus\":\"Awaiting Approval\",\"IsDeleted\":\"\",\"BaseUnit\"");
 					case BLANK_TEXT_MULTILINE -> """
 						{"PurchaseRequisition":"0010001046","PurchaseRequisitionItem":"00001","Material":"MAT-100110",
 						"PurchaseRequisitionItemText":"","RequestedQuantity":"2",
@@ -347,6 +351,16 @@ class PurchaseRequestsTests {
 		detail(NUMBER).andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.lines[0].status").value("Approved"))
 			.andExpect(jsonPath("$.data.lines[0].deleted").value(true))
+			.andExpect(jsonPath("$.data.erpCondition.ready").value(false))
+			.andExpect(jsonPath("$.data.erpCondition.reason").value("DELETED"));
+		// 남은 행이 있으면 남은 행만으로 정한다.
+		scenario = Scenario.ONE_DELETED;
+		detail(NUMBER).andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.lines[0].deleted").value(true))
+			.andExpect(jsonPath("$.data.lines[1].deleted").doesNotExist())
+			.andExpect(jsonPath("$.data.erpCondition.ready").value(true));
+		scenario = Scenario.ONE_DELETED_REST_WAITING;
+		detail(NUMBER).andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.erpCondition.ready").value(false))
 			.andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"));
 	}

@@ -377,17 +377,15 @@ public class TransferDrafts {
 
 		// A-03은 트랜잭션 밖에서 로그인한 구매 담당자 토큰으로 조회한다.
 		ErpClient.PrDetail prDetail = fetchPrCondition(access.erpToken(false), loaded.line().erpPrNo());
-		String erpStatus = prDetail.status();
-		if (erpStatus == null && prDetail.lines() != null) {
-			erpStatus = prDetail.lines().stream()
-				.filter(l -> Objects.equals(l.lineNo(), loaded.line().erpLineRef()))
-				.map(ErpClient.PrDetailLine::status)
-				.filter(Objects::nonNull)
-				.findFirst()
-				.orElse(null);
-		}
+		ErpClient.PrDetailLine erpLine = HandoffSupport.erpLine(prDetail, loaded.line());
+		String erpStatus = prDetail.status() == null ? erpLine.status() : prDetail.status();
 		boolean ready = prDetail.erpCondition() != null && prDetail.erpCondition().ready();
 		String reason = prDetail.erpCondition() == null ? null : prDetail.erpCondition().reason();
+		if (Boolean.TRUE.equals(erpLine.deleted())) {
+			// 다른 행이 남아 구매요청은 준비됐어도 이 행은 보낼 수 없다.
+			ready = false;
+			reason = "DELETED";
+		}
 
 		return new TransferTargetsResponse(
 				loaded.draftId(),

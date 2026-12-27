@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.slf4j.MDC;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -21,6 +22,7 @@ class ApiErrors {
 	ResponseEntity<Object> api(ApiException e) {
 		String trace = MDC.get("trace_id");
 		return ResponseEntity.status(e.code().status)
+			.contentType(MediaType.APPLICATION_JSON) // SSE나 PDF를 요청했어도 오류는 JSON으로 준다
 			.body(Map.of("error", Map.of("code", e.code(), "message", e.getMessage(), "details", e.details(), "traceId", trace == null ? "" : trace)));
 	}
 

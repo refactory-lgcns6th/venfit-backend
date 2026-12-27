@@ -72,13 +72,16 @@ class SourceSelectionTests {
 
 	@Test
 	void aQuoteWithTwoPdfsWaitsUntilTheBuyerPicksOne() {
-		UUID quote = quotes.open(reply(NOW, pdf("사업자등록증.pdf", license), pdf("견적서.pdf", quotation), blocked("단가표.xlsx"), blocked("image001.png")));
+		UUID mail = reply(NOW, blocked("단가표.xlsx"), pdf("사업자등록증.pdf", license), blocked("image001.png"), pdf("견적서.pdf", quotation));
+		UUID quote = quotes.open(mail);
 
 		var before = quotes.detail(quote);
 		assertThat(before.status()).isEqualTo("REVIEWING");
 		assertThat(before.sourceSelectionRequired()).isTrue();
 		assertThat(before.sourceDocId()).isNull();
-		assertThat(before.sourceCandidates()).containsExactly(new Quotes.SourceCandidate(license, "사업자등록증.pdf"), new Quotes.SourceCandidate(quotation, "견적서.pdf"));
+		assertThat(before.sourceCandidates()).containsExactly(new Quotes.SourceCandidate(license, "사업자등록증.pdf", 1), new Quotes.SourceCandidate(quotation, "견적서.pdf", 3));
+		assertThat(before.mailMessageId()).isEqualTo(mail);
+		assertThat(extractTasks(quote)).isEmpty();
 		assertThat(before.blockedAttachments()).containsExactly(new Quotes.BlockedAttachment("단가표.xlsx", "PDF 파일만 사용할 수 있습니다."));
 		assertThatThrownBy(() -> extract(quote, "196,000")).isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED"));
 		assertThatThrownBy(() -> confirmAmount(quote)).isInstanceOf(ApiException.class);
@@ -90,6 +93,7 @@ class SourceSelectionTests {
 		assertThat(picked.body().at("/data/status").asString()).isEqualTo("REVIEWING");
 		assertThat(quotes.detail(quote).sourceSelectionRequired()).isFalse();
 		assertThat(quotes.detail(quote).sourceDocId()).isEqualTo(quotation);
+		assertThat(extractTasks(quote)).containsExactly("USER_ACTION " + quotation);
 		extract(quote, "196,000");
 		assertThat(state(quote)).isEqualTo("VALID/true");
 		assertThat(records(quote)).isEqualTo(1);
@@ -97,6 +101,7 @@ class SourceSelectionTests {
 		// 같은 PDF를 다시 골라도 읽은 값을 지우지 않는다.
 		assertThat(select(quote, quotation).body().at("/data/status").asString()).isEqualTo("VALID");
 		assertThat(records(quote)).isEqualTo(1);
+		assertThat(extractTasks(quote)).hasSize(1);
 	}
 
 	@Test
@@ -106,6 +111,7 @@ class SourceSelectionTests {
 		assertThat(shown.sourceSelectionRequired()).isFalse();
 		assertThat(shown.sourceDocId()).isEqualTo(quotation);
 		assertThat(shown.blockedAttachments()).extracting(Quotes.BlockedAttachment::name).containsExactly("단가표.xlsx");
+		assertThat(extractTasks(quote)).containsExactly("MAIL_RECEIVED " + quotation);
 		extract(quote, "196,000");
 		assertThat(state(quote)).isEqualTo("VALID/true");
 	}
@@ -183,6 +189,39 @@ class SourceSelectionTests {
 		assertThat(state(quote)).isEqualTo("REVIEWING/false");
 	}
 
+	/** PDF를 바꾼 뒤에 앞 PDF의 추출 작업이 늦게 끝나도 바뀐 PDF의 값이 되지 않는다. */
+	@Test
+	void aLateResultOfThePreviousPdfIsRefused() {
+		UUID quote = quotes.open(reply(NOW, pdf("사업자등록증.pdf", license), pdf("견적서.pdf", quotation)));
+		select(quote, license);
+		select(quote, quotation);
+		assertThat(extractTasks(quote)).containsExactly("USER_ACTION " + license, "USER_ACTION " + quotation);
+		for (UUID read : Arrays.asList(license, null)) {
+			assertThatThrownBy(() -> extract(quote, "210,000", read)).isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED"));
+			assertThat(state(quote)).isEqualTo("REVIEWING/false");
+		}
+		extract(quote, "196,000", quotation);
+		assertThat(quotes.detail(quote).finalAmount()).isEqualTo("196000.00");
+	}
+
+	/** 고르기를 기다리는 동안은 읽지 못한 견적이 아니고, 고른 뒤 1시간이 지나야 읽지 못한 견적이다. */
+	@Test
+	void waitingForTheBuyerIsNotUnreadable() {
+		UUID first = quotes.open(reply(NOW.minusHours(3), pdf("견적서.pdf", rawDoc())));
+		extract(first, "200,000");
+		UUID waiting = quotes.open(reply(NOW.minusHours(2), pdf("사업자등록증.pdf", license), pdf("견적서.pdf", quotation)));
+		jdbc.sql("UPDATE venfit.quote SET created_at = now() - interval '2 hours' WHERE quote_id = ?").param(waiting).update();
+		var confirm = new Quotes.ConfirmLatestQuoteRequest(first, "원문 확인");
+		assertThatThrownBy(() -> quotes.confirmLatestQuote(vendor, confirm)).isInstanceOf(ApiException.class);
+		select(waiting, quotation);
+		assertThatThrownBy(() -> quotes.confirmLatestQuote(vendor, confirm)).isInstanceOf(ApiException.class);
+		assertThat(state(waiting)).isEqualTo("REVIEWING/false");
+
+		jdbc.sql("UPDATE venfit.work_record SET created_at = now() - interval '61 minutes' WHERE target_id = ?").param(waiting).update();
+		quotes.confirmLatestQuote(vendor, confirm);
+		assertThat(state(waiting)).isEqualTo("SUPERSEDED/false");
+	}
+
 	@Test
 	void aQuoteUsedInAFinalReviewKeepsItsPdf() {
 		UUID used = quotes.open(reply(NOW.minusHours(1), pdf("사업자등록증.pdf", license), pdf("견적서.pdf", quotation)));
@@ -191,7 +230,7 @@ class SourceSelectionTests {
 		var comparison = comparisons.compareForBuyer(QuoteFixtures.LINE, new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null));
 		finalReviews.createForBuyer(QuoteFixtures.LINE, UUID.randomUUID().toString().replace("-", ""),
 				new FinalReviews.FinalReviewRequest(comparison.quoteComparisonId(), new FinalReviews.EarlyDecisionInput("먼저 결정")));
-		assertThat(select(used, license).code()).isEqualTo("409 ALREADY_SELECTED");
+		assertThat(select(used, license).code()).isEqualTo("409 SOURCE_SELECTION_LOCKED");
 		assertThat(state(used)).isEqualTo("VALID/true");
 
 		// 고르지 않아 빠진 채로 최종 검토에 올라간 견적은 고를 수 있다.
@@ -217,13 +256,17 @@ class SourceSelectionTests {
 	}
 
 	private void extract(UUID quote, String amount) {
+		extract(quote, amount, quotes.detail(quote).sourceDocId());
+	}
+
+	private void extract(UUID quote, String amount, UUID read) {
 		quotes.extract(quote, new Quotes.ExtractRequest("""
 				견적번호: Q-1
 				품목: 글라스 리프트 핀 (알루미나 세라믹, φ6 x 120mm)
 				수량: 2 EA
 				합계: %s원
 				납기: 발주 후 9일 이내 입고 (달력일 기준)
-				""".formatted(amount), null), QuoteFixtures.LINE);
+				""".formatted(amount), null, read), QuoteFixtures.LINE);
 	}
 
 	private void confirmAmount(UUID quote) {
@@ -260,6 +303,13 @@ class SourceSelectionTests {
 
 	private int compareTasks() {
 		return jdbc.sql("SELECT count(*) FROM venfit.task_run WHERE task = 'QUOTE_COMPARE'").query(Integer.class).single();
+	}
+
+	private List<String> extractTasks(UUID quote) {
+		return jdbc.sql("""
+				SELECT start_kind || ' ' || (payload ->> 'rawDocId') FROM venfit.task_run
+				WHERE task = 'QUOTE_EXTRACT' AND payload ->> 'quoteId' = ? AND purchase_request_line_id = ? ORDER BY created_at""")
+			.params(quote.toString(), QuoteFixtures.LINE).query(String.class).list();
 	}
 
 	private int records(UUID quote) {

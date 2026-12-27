@@ -31,7 +31,6 @@ dependencies {
 
 tasks.named('test') {
 	useJUnitPlatform()
-	systemProperty 'venfit.erp.site-code', '1000'
 }
 
 // Dockerfile이 고정된 이름으로 복사한다

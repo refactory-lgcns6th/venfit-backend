@@ -68,7 +68,7 @@ class DodamAdapterTckTests extends AbstractErpAdapterTck {
 	@Override
 	protected String validPrCreateBody() {
 		return """
-			{"requester":"E1001","lines":[{"lineNo":1,"itemCode":"CL-50","itemName":"헤룰 클램프",
+			{"requester":"E1001","lines":[{"lineNo":"1","itemCode":"CL-50","itemName":"헤룰 클램프",
 			"spec":"50A","qty":"2.000","unit":"EA","desiredDate":"2027-01-20"}]}
 			""";
 	}

@@ -1,5 +1,6 @@
 package com.venfit.erp.connector.vdf;
 
+import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
@@ -13,6 +14,7 @@ import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClientException;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -122,6 +124,15 @@ class VdfWrites {
 	}
 
 	static final class CsrfRejected extends CsrfUnavailable {
+	}
+
+	/** 등록 응답의 행을 조회(OData) 응답의 행과 같은 모양으로 바꾼다. */
+	List<Map<String, Object>> rows(JsonNode results) {
+		if (!results.valueStream().allMatch(JsonNode::isObject)) {
+			throw ApiException.unavailable();
+		}
+		return json.convertValue(results, new TypeReference<>() {
+		});
 	}
 
 	JsonNode error(HttpStatusCodeException response) {

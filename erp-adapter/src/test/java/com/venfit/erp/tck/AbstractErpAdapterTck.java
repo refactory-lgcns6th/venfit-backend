@@ -12,6 +12,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.Base64;
+import java.nio.charset.StandardCharsets;
+
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.http.Fault;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,7 +29,8 @@ import org.springframework.test.web.servlet.MockMvc;
 @ExtendWith(OutputCaptureExtension.class)
 public abstract class AbstractErpAdapterTck {
 
-	protected static final String SECRET_TOKEN = "tck-super-secret-erp-token";
+	protected static final String SECRET_TOKEN = "header." + Base64.getUrlEncoder().withoutPadding()
+		.encodeToString("{\"scope\":\"erp.write\"}".getBytes(StandardCharsets.UTF_8)) + ".signature";
 	protected static final String SECRET_CSRF = "tck-super-secret-csrf-token";
 	protected static final String KEY_1 = "00000000000000000000000000000011";
 	protected static final String KEY_2 = "00000000000000000000000000000022";

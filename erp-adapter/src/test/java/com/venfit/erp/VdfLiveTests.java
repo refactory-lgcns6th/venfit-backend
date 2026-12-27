@@ -85,7 +85,7 @@ class VdfLiveTests {
 			"{\"status\":\"RESTRICTED\",\"records\":[]}");
 
 		String request = """
-			{"requester":"M20101","lines":[{"lineNo":1,"itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
+			{"requester":"M20101","lines":[{"lineNo":"1","itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
 			"spec":"알루미나 세라믹, φ6 x 120mm, CVD 서셉터용","qty":"2.000","unit":"EA","desiredDate":"%s"}]}
 			""".formatted(due);
 		matches("A-04 미등록", get(PURCHASE_REQUESTS + "?requestKey=" + key, requester), "{\"found\":false}");

@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import com.venfit.erp.ApiException;
+import com.venfit.erp.port.ContractValues;
 import com.venfit.erp.port.MailTokenAuthorizer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -257,7 +258,7 @@ class JwksTokenVerifier implements MailTokenAuthorizer {
 			throw ApiException.authRequired();
 		}
 
-		if (requireWrite && !hasWriteScope(claims.path("scope"))) {
+		if (requireWrite && !ContractValues.hasWriteScope(claims)) {
 			throw new ApiException(403, "ERP_FORBIDDEN", "ERP 권한이 없습니다.");
 		}
 	}
@@ -271,22 +272,6 @@ class JwksTokenVerifier implements MailTokenAuthorizer {
 				if (entry.isString() && expectedAudience.equals(entry.stringValue())) {
 					return true;
 				}
-			}
-		}
-		return false;
-	}
-
-	private static boolean hasWriteScope(JsonNode scopeNode) {
-		if (!scopeNode.isString()) {
-			return false;
-		}
-		String raw = scopeNode.stringValue().trim();
-		if (raw.isEmpty()) {
-			return false;
-		}
-		for (String token : raw.split("\\s+")) {
-			if ("erp.write".equals(token)) {
-				return true;
 			}
 		}
 		return false;

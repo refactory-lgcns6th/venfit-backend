@@ -10,11 +10,13 @@ import static com.venfit.erp.connector.vdf.VdfValues.nullableText;
 import static com.venfit.erp.connector.vdf.VdfValues.text;
 import static com.venfit.erp.port.ContractValues.bizNo;
 import static com.venfit.erp.port.ContractValues.includes;
+import static com.venfit.erp.port.ContractValues.lineNumber;
 import static com.venfit.erp.port.ContractValues.normalizedName;
 import static com.venfit.erp.port.ContractValues.optionalBizNo;
 import static com.venfit.erp.port.ContractValues.paginateReceipts;
 import static com.venfit.erp.port.ContractValues.present;
 import static com.venfit.erp.port.ContractValues.reference;
+import static com.venfit.erp.port.ContractValues.requireSite;
 import static com.venfit.erp.port.ContractValues.required;
 
 import java.math.BigDecimal;
@@ -82,10 +84,12 @@ class VdfErpConnector implements ErpConnector {
 	private final VdfApi vdf;
 	private final VdfQuoteApi quoteApi;
 	private final VdfWrites writes;
+	private final String siteCode;
 	private final Duration quoteBatchDeadline;
 	private final Duration quoteCallLimit;
 
 	VdfErpConnector(VdfApi vdf, VdfQuoteApi quoteApi, VdfWrites writes,
+			@Value("${venfit.erp.site-code:}") String siteCode,
 			@Value("${venfit.erp.quote-batch-deadline:20s}") Duration quoteBatchDeadline,
 			@Value("${spring.http.serviceclient.vdf-quote.connect-timeout}") Duration connectTimeout,
 			@Value("${spring.http.serviceclient.vdf-quote.read-timeout}") Duration readTimeout) {
@@ -93,6 +97,7 @@ class VdfErpConnector implements ErpConnector {
 		this.vdf = vdf;
 		this.quoteApi = quoteApi;
 		this.writes = writes;
+		this.siteCode = siteCode == null ? "" : siteCode.trim();
 		this.quoteBatchDeadline = quoteBatchDeadline;
 		this.quoteCallLimit = connectTimeout.plus(readTimeout);
 	}
@@ -174,12 +179,11 @@ class VdfErpConnector implements ErpConnector {
 			if (!results.isArray()) {
 				throw ApiException.unavailable();
 			}
-			List<PrLineRef> refs = results.valueStream().map(VdfErpConnector::lineRef).toList();
-			if (!new HashSet<>(refs).equals(new HashSet<>(lines.stream().map(PrLine::ref).toList()))
-					|| refs.size() != lines.size()) {
+			var rows = writes.rows(results);
+			if (!sameLines(lines, rows)) {
 				throw ApiException.unavailable();
 			}
-			return new PrCreateOutcome(201, new PrReceipt(prNo, refs));
+			return new PrCreateOutcome(201, new PrReceipt(prNo, rows.stream().map(VdfErpConnector::lineRef).toList()));
 		}
 		catch (HttpClientErrorException e) {
 			return switch (e.getStatusCode().value()) {
@@ -349,6 +353,7 @@ class VdfErpConnector implements ErpConnector {
 
 	@Override
 	public Submissions submissions(String auth, List<String> transferKeys, String siteCode) {
+		requireSite(this.siteCode, siteCode);
 		return new Submissions(transferKeys.stream().map(key -> lookupSubmission(auth, key)).toList());
 	}
 
@@ -470,10 +475,14 @@ class VdfErpConnector implements ErpConnector {
 		catch (RestClientException e) {
 			throw ApiException.unavailable();
 		}
-		if (rows.size() != requested.size() || requested.stream().anyMatch(line -> rows.stream().noneMatch(line::matches))) {
+		if (!sameLines(requested, rows)) {
 			throw new ApiException(409, "IDEMPOTENCY_CONFLICT", "같은 요청 키로 다른 내용이 등록되어 있습니다.");
 		}
 		return new PrReceipt(prNo, rows.stream().map(VdfErpConnector::lineRef).toList());
+	}
+
+	private static boolean sameLines(List<PrLine> requested, List<Map<String, Object>> rows) {
+		return rows.size() == requested.size() && requested.stream().allMatch(line -> rows.stream().anyMatch(line::matches));
 	}
 
 	private List<Map<String, Object>> prRows(String auth, String filter) {
@@ -713,20 +722,11 @@ class VdfErpConnector implements ErpConnector {
 		return new PrLineRef(lineNo, nullableText(row, "Material"));
 	}
 
-	private static PrLineRef lineRef(JsonNode row) {
-		String lineNo = row.path("PurchaseRequisitionItem").stringValue("");
-		JsonNode material = row.path("Material");
-		if (!lineNo.matches("[0-9]{5}") || !(material.isNull() || material.isString())) {
-			throw ApiException.unavailable();
-		}
-		return new PrLineRef(lineNo, material.stringValue(null));
-	}
-
 	private static PrLine validateLine(PrCreateLine line, HashSet<Integer> lineNumbers) {
-		if (line == null || line.lineNo() == null || !line.lineNo().isIntegralNumber() || !line.lineNo().canConvertToInt()) {
+		if (line == null) {
 			throw ApiException.validation();
 		}
-		int number = line.lineNo().intValue();
+		int number = lineNumber(line.lineNo());
 		if (number < 1 || number > 99999 || !lineNumbers.add(number)) {
 			throw ApiException.validation();
 		}

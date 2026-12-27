@@ -163,11 +163,10 @@ class NegotiationMailTests extends NegotiationApiTest {
 	void theTargetCannotChangeWhileTheMailResultIsUnknown() {
 		String target = target(196000);
 		Draft mail = mail(writeMail(target, DELIVERY));
-		ADAPTER.send = "DROP";
+		ADAPTER.send = "UNKNOWN";
 		String execution = approve(mail, key()).data().path("executionId").asString();
 		assertThat(edit(target, Map.of("targetLeadDays", 5)).code()).isEqualTo("SEND_IN_PROGRESS");
 		assertThat(propose(value("SELECT quote_comparison_id FROM venfit.draft WHERE kind = 'NEGO_TARGET'"), null, 5).code()).isEqualTo("SEND_IN_PROGRESS");
-		ADAPTER.send = "SENT";
 		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
 		assertThat(edit(target, Map.of("targetLeadDays", 5)).status()).isEqualTo(200);
 	}

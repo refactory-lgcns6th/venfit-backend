@@ -10,6 +10,8 @@ import java.util.stream.Stream;
 import com.venfit.backend.common.CurrentUser.Role;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** U-054, U-057, U-058 */
 class MailSendTests extends RfqApiTest {
@@ -64,28 +66,23 @@ class MailSendTests extends RfqApiTest {
 		assertThat(count("approval")).isEqualTo(1);
 	}
 
-	@Test
-	void lostResponseIsRecoveredWithTheSameKey() {
+	/** 메일 번호를 모르면 VDF에는 물어볼 길이 없다. 나갔는지 모르는 메일을 다시 부르지 않는다. */
+	@ParameterizedTest
+	@ValueSource(strings = { "DROP", "LOST" })
+	void aMailWithoutAnAnswerIsNeverSentAgain(String mode) {
 		Draft draft = draft();
 		String key = key();
-		ADAPTER.send = "DROP";
+		ADAPTER.send = mode;
 		String execution = unknown(draft, key);
+		int left = ADAPTER.sent.size();
+		ADAPTER.send = "SENT";
 		assertThat(approve(draft, key).data().path("status").asString()).isEqualTo("UNKNOWN");
 		assertThat(approve(draft, key()).code()).isEqualTo("ALREADY_SENT");
+		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("UNKNOWN");
 		assertThat(ADAPTER.sends()).hasSize(1);
+		assertThat(ADAPTER.sent).hasSize(left);
 		assertThat(value("SELECT status FROM venfit.rfq_vendor")).isEqualTo("SEND_RESULT_WAIT");
 		assertThat(count("work_record WHERE kind = 'MAIL_SENT'")).isZero();
-
-		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("UNKNOWN");
-		ADAPTER.send = "SENT";
-		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
-		assertThat(ADAPTER.sends()).hasSize(3).allMatch(c -> c.key().equals(key) && c.body().equals(ADAPTER.sends().getFirst().body()));
-		assertThat(ADAPTER.sent).hasSize(1);
-		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
-		assertThat(ADAPTER.sends()).hasSize(3);
-		assertThat(count("mail_message")).isEqualTo(1);
-		assertThat(count("work_record WHERE kind = 'MAIL_SENT'")).isEqualTo(1);
-		assertThat(count("rfq_vendor WHERE status = 'REPLY_WAIT' AND erp_rfq_no = '7000000001'")).isEqualTo(1);
 	}
 
 	@Test
@@ -131,13 +128,19 @@ class MailSendTests extends RfqApiTest {
 		ADAPTER.pr = "APPROVED";
 		ADAPTER.send = "SENT";
 		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
-		assertThat(ADAPTER.sends()).hasSize(2);
+		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
+		var first = ADAPTER.sends().getFirst();
+		assertThat(ADAPTER.sends()).hasSize(2).allMatch(c -> c.key().equals(first.key()) && c.body().equals(first.body()));
+		assertThat(count("mail_message")).isEqualTo(1);
+		assertThat(count("work_record WHERE kind = 'MAIL_SENT'")).isEqualTo(1);
+		assertThat(count("rfq_vendor WHERE status = 'REPLY_WAIT' AND erp_rfq_no = '7000000001'")).isEqualTo(1);
 		assertThat(ADAPTER.sent).hasSize(1);
 	}
 
 	@Test
-	void unknownMessageOfClosedLineIsNotSentAgain() {
-		ADAPTER.send = "LOST";
+	void queuedMailOfAClosedLineIsNotSentAgain() {
+		ADAPTER.send = "QUEUED";
+		ADAPTER.result = "QUEUED";
 		String execution = unknown(draft(), key());
 		jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now()").update();
 		ADAPTER.send = "SENT";
@@ -146,8 +149,9 @@ class MailSendTests extends RfqApiTest {
 	}
 
 	@Test
-	void conditionsAreReadAgainRightBeforeTheFirstSend() {
-		ADAPTER.send = "LOST";
+	void conditionsAreReadAgainRightBeforeResuming() {
+		ADAPTER.send = "QUEUED";
+		ADAPTER.result = "QUEUED";
 		String execution = unknown(draft(), key());
 		ADAPTER.send = "SENT";
 		for (var change : List.of(List.of("UPDATE venfit.purchase_request_line SET closed_at = now()", "UPDATE venfit.purchase_request_line SET closed_at = NULL"),
@@ -166,7 +170,8 @@ class MailSendTests extends RfqApiTest {
 
 	@Test
 	void onlyAClosedMailIsARejectionWhenReconciling() {
-		ADAPTER.send = "LOST";
+		ADAPTER.send = "QUEUED";
+		ADAPTER.result = "QUEUED";
 		Draft draft = draft();
 		String execution = unknown(draft, key());
 		// 이미 나간 메일이어도 구매요청 확인에서 올 수 있는 오류다.
@@ -193,14 +198,15 @@ class MailSendTests extends RfqApiTest {
 
 	@Test
 	void startedExecutionIsTreatedAsUnknown() {
-		ADAPTER.send = "DROP";
+		ADAPTER.send = "UNKNOWN";
+		ADAPTER.result = "UNKNOWN";
 		Draft draft = draft();
 		String execution = unknown(draft, key());
 		jdbc.sql("UPDATE venfit.execution SET status = 'STARTED'").update();
 		assertThat(approve(draft, key()).code()).isEqualTo("ALREADY_SENT");
 		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("UNKNOWN");
 		assertThat(value("SELECT status FROM venfit.execution")).isEqualTo("UNKNOWN");
-		ADAPTER.send = "SENT";
+		ADAPTER.result = "SENT";
 		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
 		assertThat(ADAPTER.sent).hasSize(1);
 	}

@@ -12,6 +12,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import com.nimbusds.jose.JWSAlgorithm;
@@ -50,6 +51,9 @@ class FakeIdp {
 
 	volatile String failureText = "";
 
+	/** 만료됐거나 로그인이 끝나 교환을 거절할 로그인 토큰. */
+	volatile String refusedLogin;
+
 	/** 거짓이면 Keycloak처럼 오류 없이 erp.write만 빼고 준다. */
 	volatile boolean erpWrite = true;
 
@@ -72,6 +76,10 @@ class FakeIdp {
 		server.createContext(base + "/token", x -> {
 			var form = form(x);
 			tokenCalls.add(form);
+			if (refusedLogin != null && refusedLogin.equals(form.get("subject_token"))) {
+				reply(x, 400, "{\"error\":\"invalid_request\",\"error_description\":\"Invalid token\"}");
+				return;
+			}
 			if (failure != 0) {
 				reply(x, failure, "{\"error\":\"" + failureCode + "\",\"error_description\":\"" + failureText + "\"}");
 				return;
@@ -108,12 +116,13 @@ class FakeIdp {
 		failure = 0;
 		failureCode = "invalid_grant";
 		failureText = "";
+		refusedLogin = null;
 		erpWrite = true;
 		erpAudience = List.of("erp-vdf");
 	}
 
 	private String access(int seconds) {
-		return sign(claims(seconds).claim("azp", azp).claim("realm_access", Map.of("roles", roles)));
+		return sign(claims(seconds).jwtID(UUID.randomUUID().toString()).claim("azp", azp).claim("realm_access", Map.of("roles", roles)));
 	}
 
 	private JWTClaimsSet.Builder claims(int seconds) {

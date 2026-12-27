@@ -67,6 +67,7 @@ class HandoffTests {
 	static final Map<String, Boolean> REGISTERED = new ConcurrentHashMap<>();
 	static volatile boolean prReady = true;
 	static volatile boolean dropOnSend;
+	static volatile boolean refuseToken;
 	static final AtomicInteger sendCalls = new AtomicInteger();
 	static final List<String> sentPayloads = new CopyOnWriteArrayList<>();
 
@@ -116,6 +117,13 @@ class HandoffTests {
 				ex.close();
 				return;
 			}
+			if (refuseToken) {
+				byte[] refused = "{\"error\":{\"code\":\"AUTH_REQUIRED\"}}".getBytes(StandardCharsets.UTF_8);
+				ex.sendResponseHeaders(401, refused.length);
+				ex.getResponseBody().write(refused);
+				ex.close();
+				return;
+			}
 			JsonNode root = mapper.readTree(reqBody);
 			List<Map<String, Object>> results = new ArrayList<>();
 			int seq = 107;
@@ -160,6 +168,7 @@ class HandoffTests {
 		REGISTERED.clear();
 		prReady = true;
 		dropOnSend = false;
+		refuseToken = false;
 		sendCalls.set(0);
 		sentPayloads.clear();
 		TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
@@ -455,6 +464,25 @@ class HandoffTests {
 		assertThat(sendCalls.get()).isEqualTo(1);
 		assertThat(count("handoff_receipt WHERE status = 'UNKNOWN'")).isEqualTo(3);
 		assertThat(count("execution WHERE status = 'UNKNOWN'")).isEqualTo(1);
+	}
+
+	@Test
+	void refusedTokenLeavesReceiptsFailedNotUnknown() throws Exception {
+		var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+		var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+		refuseToken = true;
+
+		var req = new Handoffs.SelectRequest(setup.finalReviewId(), setup.rv14(), "최저가",
+				draft.draftId(), draft.versionNo(), draft.payloadHash());
+		mvc.perform(post("/api/v1/purchase-request-lines/{id}/erp-transfers", HandoffFixtures.LINE)
+				.header("Idempotency-Key", KEY_1)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(json.writeValueAsString(req)))
+			.andExpect(status().isAccepted());
+
+		assertThat(sendCalls.get()).isEqualTo(2);
+		assertThat(count("handoff_receipt WHERE status = 'FAILED'")).isEqualTo(3);
+		assertThat(count("execution WHERE status = 'UNKNOWN'")).isZero();
 	}
 
 	@Test

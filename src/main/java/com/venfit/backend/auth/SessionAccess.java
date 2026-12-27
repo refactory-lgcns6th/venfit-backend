@@ -43,7 +43,22 @@ class SessionAccess implements Access {
 
 	@Override
 	public String erpToken(boolean write) {
-		return idp.erpToken(loginToken(), write);
+		Login login = login();
+		String token = login.tokens().access();
+		// 요청을 처리하는 동안 로그인 토큰(5분)이 만료됐으면 갱신한다
+		if (idp.verify(token).isEmpty()) {
+			return idp.erpToken(renewLogin(login.sessionId(), token), write);
+		}
+		try {
+			return idp.erpToken(token, write);
+		}
+		catch (ApiException e) {
+			if (e.code() != ErrorCode.AUTH_REQUIRED) {
+				throw e;
+			}
+			// 시계 차이로 로그인 서버만 만료로 봤을 수 있다. 정말 끝난 로그인이면 갱신도 거절된다
+			return idp.erpToken(renewLogin(login.sessionId(), token), write);
+		}
 	}
 
 	@Override
@@ -64,15 +79,11 @@ class SessionAccess implements Access {
 		}
 	}
 
-	/** 요청을 처리하는 동안 로그인 토큰(5분)이 만료됐으면 갱신한다. */
-	private String loginToken() {
-		Login login = login();
-		if (idp.verify(login.tokens().access()).isPresent()) {
-			return login.tokens().access();
-		}
-		Session session = sessions.touch(login.sessionId()).orElseThrow(SessionAccess::required);
-		if (idp.verify(session.tokens().access()).isEmpty()) {
-			session = sessions.renew(login.sessionId(), session, idp::refresh).orElseThrow(SessionAccess::required);
+	/** 다른 요청이 이미 갱신했으면 그 토큰을 쓴다. */
+	private String renewLogin(String sessionId, String old) {
+		Session session = sessions.touch(sessionId).orElseThrow(SessionAccess::required);
+		if (old.equals(session.tokens().access())) {
+			session = sessions.renew(sessionId, session, idp::refresh).orElseThrow(SessionAccess::required);
 		}
 		return session.tokens().access();
 	}

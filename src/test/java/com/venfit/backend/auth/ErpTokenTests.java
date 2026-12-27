@@ -155,17 +155,43 @@ class ErpTokenTests {
 	void secondRefusalIsNotALoginProblem() {
 		refusals = 5;
 		String token = access.erpToken(false);
-		assertCode(() -> erp.pr(token, "1"), ErrorCode.ERP_UNAVAILABLE);
+		assertNotProcessed(token);
 		assertThat(CALLS).hasSize(2);
+	}
+
+	@Test
+	void refusalFollowedByABrokenIdpIsKnownNotToBeProcessed() {
+		String token = access.erpToken(false);
+		refusals = 1;
+		IDP.failure = 500;
+		assertNotProcessed(token);
+		assertThat(CALLS).hasSize(1);
+	}
+
+	@Test
+	void loginTokenTheIdpSeesAsExpiredIsRenewedOnce() {
+		IDP.refusedLogin = loginToken();
+		assertThat(access.erpToken(true)).isNotBlank();
+		assertThat(IDP.tokenCalls).extracting(c -> c.get("grant_type")).filteredOn("refresh_token"::equals).hasSize(1);
+	}
+
+	private void assertNotProcessed(String token) {
+		assertThatThrownBy(() -> erp.pr(token, "1")).isInstanceOfSatisfying(ApiException.class, e -> {
+			assertThat(e.code()).isEqualTo(ErrorCode.ERP_UNAVAILABLE);
+			assertThat(e.details()).containsExactly(ErpClient.NOT_PROCESSED);
+		});
+	}
+
+	private static String loginToken() {
+		return ((Login) SecurityContextHolder.getContext().getAuthentication().getPrincipal()).tokens().access();
 	}
 
 	@Test
 	void endedLoginIsNotReplacedByTheReadOnlyAccount() {
 		String token = access.erpToken(false);
 		refusals = 5;
+		IDP.refusedLogin = loginToken();
 		IDP.failure = 400;
-		IDP.failureCode = "invalid_request";
-		IDP.failureText = "Invalid token";
 		assertCode(() -> erp.pr(token, "1"), ErrorCode.AUTH_REQUIRED);
 		assertThat(CALLS).hasSize(1);
 		assertThat(IDP.tokenCalls).noneMatch(c -> c.get("grant_type").equals("client_credentials"));

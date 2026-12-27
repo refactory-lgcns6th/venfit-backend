@@ -8,7 +8,7 @@ VDF·도담 ERP의 품목, 구매요청, 거래처, 거래 실적, 견적 전송
 | --- | --- | --- |
 | `ERP_TYPE` | `VDF` | 연동 ERP (`VDF` 또는 `DODAM`) |
 | `ERP_BASE_URL` | `http://127.0.0.1:8101` (VDF) / 미설정 (`DODAM`일 때 필수) | ERP gateway 주소 |
-| `ERP_SITE_CODE` | 없음 (필수) | 어댑터가 맡는 사업장 코드 (`[A-Za-z0-9_-]+`) |
+| `ERP_SITE_CODE` | 미설정 (`DODAM`일 때 필수) | 도담 기본 사업장 코드 (`[A-Za-z0-9_-]+`) |
 | `ERP_TIME_ZONE` | `Asia/Seoul` | 도담의 시간대 없는 시각을 UTC로 변환할 때 쓰는 기준 시간대 |
 | `MAIL_ADDRESS` | 미설정 (`DODAM`일 때 필수) | 도담 메일 발송·회신 수신 주소 |
 | `MAILPIT_BASE_URL` | 미설정 (`DODAM`일 때 필수) | 도담 메일 조회용 Mailpit HTTP 주소 |

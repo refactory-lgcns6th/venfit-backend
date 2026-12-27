@@ -7,17 +7,21 @@ import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.ArrayList;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.http.Fault;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
 @SpringBootTest
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
@@ -219,20 +223,20 @@ class VdfAdapterTckTests extends AbstractErpAdapterTck {
 			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
 				.withBody("""
 					{"d":{"results":[
-						{"PurchaseOrder":"PO-REV","PurchaseOrderItem":"00001","Supplier":"V01","Material":"MAT-1",
+						{"PurchaseOrder":"PO-REV","PurchaseOrderItem":"00001","Plant":"IC","Supplier":"V01","Material":"MAT-1",
 						"OrderDate":"2026-12-01","OrderQuantity":"10",
 						"GoodsReceipts":[
 							{"PostingDate":"2026-12-10","Quantity":"10","GoodsMovementType":"101","IsReversal":false},
 							{"PostingDate":"2026-12-12","Quantity":"4","GoodsMovementType":"102","IsReversal":true},
 							{"PostingDate":"2026-12-18","Quantity":"4","GoodsMovementType":"101","IsReversal":false}
 						]},
-						{"PurchaseOrder":"PO-PARTIAL-CLOSED","PurchaseOrderItem":"00001","Supplier":"V01","Material":"MAT-2",
+						{"PurchaseOrder":"PO-PARTIAL-CLOSED","PurchaseOrderItem":"00001","Plant":"IC","Supplier":"V01","Material":"MAT-2",
 						"OrderDate":"2026-12-01","OrderQuantity":"10",
 						"GoodsReceipts":[
 							{"PostingDate":"2026-12-10","Quantity":"10","GoodsMovementType":"101","IsReversal":false},
 							{"PostingDate":"2026-12-12","Quantity":"4","GoodsMovementType":"102","IsReversal":true}
 						]},
-						{"PurchaseOrder":"PO-EARLY","PurchaseOrderItem":"00001","Supplier":"V01","Material":"MAT-3",
+						{"PurchaseOrder":"PO-EARLY","PurchaseOrderItem":"00001","Plant":"IC","Supplier":"V01","Material":"MAT-3",
 						"OrderDate":"2026-11-20","OrderQuantity":"5",
 						"GoodsReceipts":[
 							{"PostingDate":"2026-12-01","Quantity":"5","GoodsMovementType":"101","IsReversal":false}
@@ -249,7 +253,7 @@ class VdfAdapterTckTests extends AbstractErpAdapterTck {
 		var rows = new ArrayList<String>(count);
 		for (int i = 1; i <= count; i++) {
 			rows.add("""
-				{"PurchaseOrder":"PO-%04d","PurchaseOrderItem":"00001","Supplier":"V01","Material":"MAT-1",
+				{"PurchaseOrder":"PO-%04d","PurchaseOrderItem":"00001","Plant":"PT","Supplier":"V01","Material":"MAT-1",
 				"OrderDate":"2026-12-01","OrderQuantity":"1",
 				"GoodsReceipts":[{"PostingDate":"2026-12-15","Quantity":"1","GoodsMovementType":"101","IsReversal":false}]}
 				""".formatted(i));
@@ -257,6 +261,24 @@ class VdfAdapterTckTests extends AbstractErpAdapterTck {
 		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/ZMOCK_PROCUREMENT_SRV/A_PurchaseOrderHistory"))
 			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
 				.withBody("{\"d\":{\"results\":[" + String.join(",", rows) + "]}}")));
+	}
+
+	/** 사업장은 입고의 중복을 가르는 값이라, 없으면 다른 값으로 채우지 않는다. */
+	@Test
+	void completedReceiptWithoutPlantIsUnavailable() throws Exception {
+		stubCompletedReceiptsMany(1);
+		mvc.perform(MockMvcRequestBuilders.get("/erp/v1/completed-receipts").header("X-ERP-Access-Token", SECRET_TOKEN))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.receipts[0].siteCode").value("PT"));
+		erp.stubFor(get(urlPathEqualTo("/sap/opu/odata/sap/ZMOCK_PROCUREMENT_SRV/A_PurchaseOrderHistory"))
+			.willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json").withBody("""
+				{"d":{"results":[{"PurchaseOrder":"PO-1","PurchaseOrderItem":"00001","Supplier":"V01","Material":"MAT-1",
+				"OrderDate":"2026-12-01","OrderQuantity":"1",
+				"GoodsReceipts":[{"PostingDate":"2026-12-15","Quantity":"1","GoodsMovementType":"101","IsReversal":false}]}]}}
+				""")));
+		mvc.perform(MockMvcRequestBuilders.get("/erp/v1/completed-receipts").header("X-ERP-Access-Token", SECRET_TOKEN))
+			.andExpect(status().isServiceUnavailable())
+			.andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
 	}
 
 	private void stubCsrf(String servicePath) {

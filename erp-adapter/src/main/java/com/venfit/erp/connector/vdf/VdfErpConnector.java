@@ -82,21 +82,17 @@ class VdfErpConnector implements ErpConnector {
 	private final VdfApi vdf;
 	private final VdfQuoteApi quoteApi;
 	private final VdfWrites writes;
-	private final String siteCode;
 	private final Duration quoteBatchDeadline;
 	private final Duration quoteCallLimit;
 
 	VdfErpConnector(VdfApi vdf, VdfQuoteApi quoteApi, VdfWrites writes,
-			@Value("${venfit.erp.site-code:}") String siteCode,
 			@Value("${venfit.erp.quote-batch-deadline:20s}") Duration quoteBatchDeadline,
 			@Value("${spring.http.serviceclient.vdf-quote.connect-timeout}") Duration connectTimeout,
 			@Value("${spring.http.serviceclient.vdf-quote.read-timeout}") Duration readTimeout) {
 		Assert.state(quoteBatchDeadline != null && quoteBatchDeadline.toNanos() > 0, "quote-batch-deadline은 양수여야 합니다.");
-		Assert.state(siteCode != null && siteCode.matches("[A-Za-z0-9_-]+"), "올바른 ERP_SITE_CODE가 필요합니다.");
 		this.vdf = vdf;
 		this.quoteApi = quoteApi;
 		this.writes = writes;
-		this.siteCode = siteCode;
 		this.quoteBatchDeadline = quoteBatchDeadline;
 		this.quoteCallLimit = connectTimeout.plus(readTimeout);
 	}
@@ -422,9 +418,7 @@ class VdfErpConnector implements ErpConnector {
 			String lineNo = text(row, "PurchaseOrderItem");
 			String supplierCode = text(row, "Supplier");
 			String itemCode = present(nullableText(row, "Material"));
-			String rowSite = present(nullableText(row, "Plant"));
-			String resolvedSite = rowSite != null ? rowSite : siteCode;
-			completed.add(new CompletedReceipt(resolvedSite, orderNo, lineNo, supplierCode,
+			completed.add(new CompletedReceipt(text(row, "Plant"), orderNo, lineNo, supplierCode,
 				bizNoBySupplier.get(supplierCode), itemCode, completedOn));
 		}
 		return paginateReceipts(completed, cursor, RECEIPT_PAGE_SIZE);

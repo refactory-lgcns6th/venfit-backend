@@ -62,7 +62,7 @@ class RfqQueries {
 
 	private List<VendorView> vendors(UUID rfqId) {
 		return jdbc.sql("""
-				SELECT v.rfq_vendor_id, v.vendor_id, c.vendor_name, v.status, CASE WHEN """ + RfqTargets.CONFIRMED + """
+				SELECT v.rfq_vendor_id, v.vendor_id, c.vendor_name, v.status, CASE WHEN\s""" + RfqTargets.CONFIRMED + """
 				        THEN v.reply_deadline END AS reply_deadline, v.needs_buyer_reply, v.exclusion_reason,
 				       (SELECT count(*) FROM venfit.mail_message m WHERE m.rfq_vendor_id = v.rfq_vendor_id AND m.direction = 'OUT' AND m.mail_kind = 'REMINDER') AS reminder,
 				       (SELECT count(*) FROM venfit.mail_message m WHERE m.rfq_vendor_id = v.rfq_vendor_id AND m.direction = 'OUT' AND m.mail_kind = 'REINQUIRY') AS reinquiry,

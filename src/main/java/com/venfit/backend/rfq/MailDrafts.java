@@ -229,7 +229,7 @@ public class MailDrafts {
 
 	private Target target(UUID rfqVendorId) {
 		return jdbc.sql("""
-				SELECT r.purchase_request_line_id, r.status AS rfq_status, v.status, v.recipient, """ + RfqTargets.CONFIRMED + """
+				SELECT r.purchase_request_line_id, r.status AS rfq_status, v.status, v.recipient,\s""" + RfqTargets.CONFIRMED + """
 				 AS confirmed FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id WHERE v.rfq_vendor_id = ? AND v.tenant_id = ?""")
 			.params(rfqVendorId, access.tenantId())
 			.query(Target.class)

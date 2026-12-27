@@ -247,17 +247,20 @@ public class Quotes {
 		if (req != null) {
 			rejectNul(req.mdStorageRef());
 		}
+		// PDF를 바꾸기 전에 시작한 추출이 늦게 와도 바뀐 PDF의 값으로 저장하지 않는다.
+		Source source = loadSource(quoteId, tenantId);
+		UUID readDocId = req == null ? null : req.rawDocId();
+		if (readDocId != null && !readDocId.equals(source.rawDocId())) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "읽은 PDF가 지금 고른 견적서가 아닙니다.", List.of("rawDocId"));
+		}
 		if (isExtracted(ctx.status())) {
 			return toExtractResponse(loadQuoteRow(quoteId, tenantId));
 		}
-		Source source = loadSource(quoteId, tenantId);
 		if (source.selectionRequired()) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF가 여러 개라 담당자가 견적서를 골라야 합니다.", List.of("rawDocId"));
 		}
-		// PDF를 바꾸기 전에 시작한 추출이 늦게 와도 바뀐 PDF의 값으로 저장하지 않는다. PDF가 여러 개면 어느 것을 읽었는지 꼭 받는다.
-		UUID readDocId = req == null ? null : req.rawDocId();
-		if ((readDocId != null || source.pdfs().size() > 1) && !Objects.equals(readDocId, source.rawDocId())) {
-			throw new ApiException(ErrorCode.VALIDATION_FAILED, "읽은 PDF가 지금 고른 견적서가 아닙니다.", List.of("rawDocId"));
+		if (readDocId == null && source.pdfs().size() > 1) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF가 여러 개라 어느 PDF를 읽었는지 필요합니다.", List.of("rawDocId"));
 		}
 
 		QuoteExtractor extractor = extractorProvider.getIfAvailable();

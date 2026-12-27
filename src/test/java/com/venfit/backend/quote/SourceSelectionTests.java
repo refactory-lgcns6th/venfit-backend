@@ -202,6 +202,7 @@ class SourceSelectionTests {
 		}
 		extract(quote, "196,000", quotation);
 		assertThat(quotes.detail(quote).finalAmount()).isEqualTo("196000.00");
+		assertThatThrownBy(() -> extract(quote, "210,000", license)).isInstanceOf(ApiException.class);
 	}
 
 	/** 고르기를 기다리는 동안은 읽지 못한 견적이 아니고, 고른 뒤 1시간이 지나야 읽지 못한 견적이다. */

@@ -38,6 +38,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
@@ -236,6 +237,7 @@ class ManualResolveTests {
 		dropOnSend = false;
 		failSubmissions = false;
 		forbidSubmissions = false;
+		TempCommon.loginEnded = false;
 		onSubmissionsLookup = null;
 		submissionTokens.clear();
 		submissionOverrides.clear();
@@ -245,6 +247,7 @@ class ManualResolveTests {
 
 	@AfterEach
 	void restore() {
+		TempCommon.loginEnded = false;
 		TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
 	}
 
@@ -847,24 +850,63 @@ class ManualResolveTests {
 		assertNotReceivedRefused(s, 503, "ERP_UNAVAILABLE");
 	}
 
-	/** ERP 권한 거절은 조회 장애와 다르다. 접수됨으로도 풀지 않고 그대로 알린다. */
-	@Test
-	void erpRefusalIsNotTreatedAsOutage() throws Exception {
+	/** 로그인 만료와 ERP 권한 거절은 조회 장애와 다르다. 접수됨으로도 풀지 않고 그대로 알린다. */
+	@ParameterizedTest
+	@EnumSource(value = ErrorCode.class, names = { "AUTH_REQUIRED", "ERP_FORBIDDEN" })
+	void erpRefusalIsNotTreatedAsOutage(ErrorCode refusal) throws Exception {
 		UnknownSetup s = setupPartialWithV16Unknown();
-		forbidSubmissions = true;
-		assertNotReceivedRefused(s, 403, "ERP_FORBIDDEN");
+		refuse(refusal);
+		assertNotReceivedRefused(s, refusal.status, refusal.name());
 		assertThatThrownBy(() -> handoffs.resolveUnknown(s.draft().draftId(), s.v16ReceiptId(), RESOLVE_KEY_1,
 				new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000999", null, true, "ERP 화면에서 접수번호 확인 완료")))
-			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.ERP_FORBIDDEN));
+			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(refusal));
 
-		forbidSubmissions = false;
+		refuse(null);
 		handoffs.resolveUnknown(s.draft().draftId(), s.v16ReceiptId(), RESOLVE_KEY_1,
 				new Handoffs.ManualResolveRequest("CONFIRMED_NOT_RECEIVED", null, null, null, "ERP 견적 목록에서 미접수 확인 완료"));
 		var v2 = transferDrafts.patchForBuyer(s.draft().draftId(), s.draft().payloadHash(), new TransferDrafts.PatchDraftRequest(List.of()));
 		submissionTokens.clear();
+		refuse(refusal);
+		assertReapproveRefused(s, new Handoffs.ReapproveRequest(v2.versionNo(), v2.payloadHash()), refusal);
+		assertThat(submissionTokens).isEqualTo(refusal == ErrorCode.ERP_FORBIDDEN ? List.of("token-P20101") : List.of());
+	}
+
+	private static void refuse(ErrorCode code) {
+		TempCommon.loginEnded = code == ErrorCode.AUTH_REQUIRED;
+		forbidSubmissions = code == ErrorCode.ERP_FORBIDDEN;
+	}
+
+	/** 정정에 쓸 ERP의 접수번호를 물을 때도 거절을 장애로 바꾸지 않는다. */
+	@Test
+	void refusalWhileFillingTheReceiptForCorrectionIsPassedOn() throws Exception {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		JsonNode patched = patchAfterResolvingWithoutRevision(s, null);
 		forbidSubmissions = true;
-		assertReapproveRefused(s, new Handoffs.ReapproveRequest(v2.versionNo(), v2.payloadHash()), ErrorCode.ERP_FORBIDDEN);
-		assertThat(submissionTokens).containsExactly("token-P20101");
+		mvc.perform(patch("/api/v1/erp-transfers/{draftId}", s.draft().draftId())
+				.header("If-Match", patched.path("payloadHash").asString())
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"excluded\":[]}"))
+			.andExpect(status().isForbidden())
+			.andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
+	}
+
+	/** 모두 접수로 풀어 실행이 성공으로 끝난 뒤 ERP가 모두 거절했음을 알게 되면 승인을 철회할 수 있다. */
+	@Test
+	void approvalCanBeRevokedWhenErpTurnsOutToHaveRejectedEverything() {
+		UnknownSetup s = setupAllThreeUnknown();
+		failSubmissions = false;
+		List.of("V14", "V01", "V16").forEach(code -> submissionOverrides.put(code, Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_BLOCKED")));
+		onSubmissionsLookup = () -> {
+			failSubmissions = true;
+			CompletableFuture.runAsync(() -> Map.of(s.v14ReceiptId(), RESOLVE_KEY_1, s.v01ReceiptId(), RESOLVE_KEY_2, s.v16ReceiptId(), RESOLVE_KEY_3)
+				.forEach((receiptId, key) -> handoffs.resolveUnknown(s.draft().draftId(), receiptId, key,
+						new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000999", null, true, "ERP 화면에서 접수번호 확인 완료")))).join();
+			failSubmissions = false;
+		};
+		handoffs.reconcileForUser(s.draft().draftId());
+		assertThat(draftStatus(s.draft().draftId())).isEqualTo("CORRECTION_WAIT");
+		assertThat(handoffs.revokeForBuyer(s.draft().draftId(), "44444444444444444444444444444443",
+				new Handoffs.RevokeRequest("ERP가 모두 거절함")).decision()).isEqualTo("WITHDRAWN");
 	}
 
 	/** 먼저 시작한 대사가 ERP의 답을 받아 오는 사이 담당자가 ERP 확인 없이 접수로 풀어 묶음이 끝났어도, ERP의 답을 반영한다. */

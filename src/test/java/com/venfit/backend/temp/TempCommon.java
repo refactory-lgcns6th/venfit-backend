@@ -26,6 +26,8 @@ public class TempCommon {
 
 	/** 시험이 바꾸는 로그인 사용자. null이면 로그인하지 않은 상태다. */
 	public static volatile CurrentUser user = new CurrentUser("P20101", Set.of(Role.BUYER));
+	/** 로그인이 끝나 ERP용 토큰을 받지 못하게 한다. */
+	public static volatile boolean loginEnded;
 
 	/** 로그인 화면 없이 위 사용자로 업무 API를 쓴다. */
 	@Bean
@@ -54,6 +56,9 @@ public class TempCommon {
 
 			@Override
 			public String erpToken(boolean write) {
+				if (loginEnded) {
+					throw new ApiException(ErrorCode.AUTH_REQUIRED, "로그인이 끝났습니다. 다시 로그인해 주세요.");
+				}
 				CurrentUser who = currentUser();
 				if (write && !who.roles().contains(Role.BUYER) && !who.roles().contains(Role.REQUESTER)) {
 					throw new ApiException(ErrorCode.ERP_FORBIDDEN, "ERP 쓰기 권한이 없습니다.");

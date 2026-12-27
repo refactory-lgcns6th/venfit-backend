@@ -1,0 +1,7 @@
+# 이미지 빌드에 필요한 것만 넣는다. .env나 .git이 섞여 들어가지 않는다
+*
+!gradle
+!gradlew
+!build.gradle
+!settings.gradle
+!src/main

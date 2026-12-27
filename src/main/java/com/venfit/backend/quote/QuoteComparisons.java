@@ -44,6 +44,17 @@ public class QuoteComparisons {
                 + ".mail_message_id))) ";
     }
 
+    /** 담당자가 PDF를 바꿔 같은 회신의 새 견적판으로 대체한 견적. 읽은 값과 근거를 보여 주려고 남길 뿐 다시 쓰지 않는다. */
+    static String replaced(String quote) {
+        return " EXISTS (SELECT 1 FROM venfit.quote rq WHERE rq.rfq_vendor_id = "
+                + quote
+                + ".rfq_vendor_id AND rq.mail_message_id = "
+                + quote
+                + ".mail_message_id AND rq.version_no > "
+                + quote
+                + ".version_no) ";
+    }
+
     /**
      * 뒤에 온 회신을 아직 확정하지 못했거나 금액·납기가 빠졌으면 앞 견적으로 돌아가지 않는다. 그 업체의 비교와 ERP 반영만 보류한다(QTE-01). 견적의 별칭은
      * q다.
@@ -807,10 +818,14 @@ public class QuoteComparisons {
                                q.delivery_date, q.lead_time_days, q.lead_time_basis, q.delivery_raw
                         FROM venfit.mail_message m
                         JOIN venfit.rfq_vendor rv ON rv.rfq_vendor_id = ?
-                        LEFT JOIN venfit.quote q ON q.mail_message_id = m.mail_message_id AND q.rfq_vendor_id = rv.rfq_vendor_id
-                        WHERE m.tenant_id = ? AND m.direction = 'IN'
-                          AND\s\
+                        LEFT JOIN venfit.quote q ON q.mail_message_id = m.mail_message_id AND q.rfq_vendor_id = rv.rfq_vendor_id AND NOT\
                         """
+                                + replaced("q")
+                                + """
+
+                                WHERE m.tenant_id = ? AND m.direction = 'IN'
+                                  AND\s\
+                                """
                                 + mailLinkedTo("m", "rv.rfq_vendor_id")
                                 + """
                                   AND CASE WHEN q.quote_id IS NULL

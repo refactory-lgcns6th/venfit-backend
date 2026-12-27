@@ -150,8 +150,10 @@ public class Quotes {
 				.optional();
 		}
 
-		PdfAttachment pdf = findAllowedPdf(mail.attachments());
-		String convertStatus = pdf.allowed() ? "PENDING" : hasBlockedDocument(mail.attachments()) ? "BLOCKED" : "CONVERTED";
+		List<Map<?, ?>> pdfs = allowedPdfs(mail.attachments());
+		// PDF가 여러 개면 어느 것이 견적서인지 담당자가 고를 때까지 비워 둔다.
+		UUID rawDocId = pdfs.size() == 1 ? rawDocId(pdfs.getFirst()) : null;
+		String convertStatus = !pdfs.isEmpty() ? "PENDING" : !blockedDocuments(mail.attachments()).isEmpty() ? "BLOCKED" : "CONVERTED";
 		// 견적서일 수 있는 첨부가 막혔으면 본문만 읽어 유효로 만들지 않는다. 담당자가 원문을 보고 값을 채운다(U-127).
 		boolean blocked = "BLOCKED".equals(convertStatus);
 		String[] missing = blocked ? evaluateValidity(false, null, null, null, null, null, null, null, null, Map.of()).missingFields().toArray(String[]::new) : null;
@@ -212,7 +214,7 @@ public class Quotes {
 					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}'::jsonb, '{}'::jsonb, ?, ?, false, ?, clock_timestamp(), clock_timestamp())
 					RETURNING quote_id""")
 				.params(tenantId, rfqVendorId, nextVersion, prevQuoteId, relation,
-						mailMessageId, pdf.rawDocId(), convertStatus, blocked ? "INCOMPLETE" : "REVIEWING", missing, lateDecision)
+						mailMessageId, rawDocId, convertStatus, blocked ? "INCOMPLETE" : "REVIEWING", missing, lateDecision)
 				.query(UUID.class)
 				.single();
 			if (blocked && decideLatestStatus(created, rfqVendorId, mail.receivedAt(), lateDecision != null, false, false).markVendorReview()) {
@@ -238,6 +240,10 @@ public class Quotes {
 		}
 		if (isExtracted(ctx.status())) {
 			return toExtractResponse(loadQuoteRow(quoteId, tenantId));
+		}
+		Source source = loadSource(quoteId, tenantId);
+		if (source.selectionRequired()) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF가 여러 개라 담당자가 견적서를 골라야 합니다.", List.of("rawDocId"));
 		}
 
 		QuoteExtractor extractor = extractorProvider.getIfAvailable();
@@ -267,15 +273,15 @@ public class Quotes {
 					.params(ctx.rfqVendorId(), tenantId).query(Integer.class).optional();
 				jdbc.sql("""
 						UPDATE venfit.quote SET status = 'EXTRACT_FAILED', updated_at = clock_timestamp()
-						WHERE quote_id = ? AND tenant_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED')""")
-					.params(quoteId, tenantId)
+						WHERE quote_id = ? AND tenant_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED') AND raw_doc_id IS NOT DISTINCT FROM ?""")
+					.params(quoteId, tenantId, source.rawDocId())
 					.update();
 			});
 			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "견적 추출 중 오류가 발생했습니다.");
 		}
 
 		rejectNulInExtracted(extracted);
-		return tx.execute(txStatus -> saveVerified(quoteId, tenantId, ctx, mailBody, markdown, extracted));
+		return tx.execute(txStatus -> saveVerified(quoteId, tenantId, ctx, source.rawDocId(), mailBody, markdown, extracted));
 	}
 
 	/** U-070: 견적판 상세 조회. */
@@ -304,6 +310,7 @@ public class Quotes {
 			.optional()
 			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "견적을 찾을 수 없습니다."));
 
+		Source source = loadSource(quoteId, support.tenantId());
 		return new QuoteDetail(
 				row.quoteId(), row.rfqVendorId(), row.versionNo(), row.prevQuoteId(), row.relation(),
 				row.convertStatus(), row.status(), row.isLatest(), row.isFirstValid(),
@@ -313,7 +320,10 @@ public class Quotes {
 				row.deliveryDate(), row.leadTimeDays(), row.leadTimeBasis(), row.deliveryRaw(),
 				QuoteSupport.qty(row.moq()), row.priceTerms(), row.paymentTerms(), row.validUntil(),
 				row.fieldStatus(), row.sourceLocations(), row.missingFields(),
-				QuoteSupport.extractMismatches(row.fieldStatus()));
+				QuoteSupport.extractMismatches(row.fieldStatus()),
+				source.rawDocId(), source.selectionRequired(),
+				source.pdfs().stream().map(a -> new SourceCandidate(rawDocId(a), firstString(a, "name"))).toList(),
+				source.blocked().stream().map(a -> new BlockedAttachment(firstString(a, "name"), firstString(a, "blockedReason"))).toList());
 	}
 
 	/** U-128: 순서가 불분명한 업체의 최신 견적을 담당자가 확정한다. */
@@ -584,7 +594,7 @@ public class Quotes {
 				    WHERE f.rfq_vendor_id = v.rfq_vendor_id AND f.status IN ('VALID', 'SUPERSEDED') AND f.missing_fields IS NULL AND f.final_amount IS NOT NULL
 				      AND (f.late_decision IS NULL OR f.late_decision = 'ACCEPTED')
 				    ORDER BY m.received_at, f.version_no LIMIT 1) FROM venfit.quote q
-				WHERE v.rfq_vendor_id = ? AND q.quote_id = ? AND v.first_valid_quote_id = q.quote_id AND q.late_decision = 'DECLINED'""")
+				WHERE v.rfq_vendor_id = ? AND q.quote_id = ? AND v.first_valid_quote_id = q.quote_id AND (q.late_decision = 'DECLINED' OR q.status = 'REVIEWING')""")
 			.params(rfqVendorId, decidedQuoteId)
 			.update();
 		LatestQuote valid = jdbc.sql("""
@@ -620,6 +630,73 @@ public class Quotes {
 					rs.getObject("purchase_request_line_id", UUID.class)))
 			.optional()
 			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "견적을 찾을 수 없습니다."));
+	}
+
+	/** PDF가 여러 개인 회신에서 견적서를 고른다. 이미 읽은 견적의 PDF를 바꾸면 읽은 값을 지우고 다시 추출하게 한다. */
+	@Transactional
+	public SourceSelectionResponse selectSource(UUID quoteId, SourceSelectionRequest req) {
+		CurrentUser buyer = support.requireBuyer();
+		UUID tenantId = support.tenantId();
+		QuoteLineRef ref = quoteLine(quoteId, buyer.empNo());
+		if (req == null || req.rawDocId() == null) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "견적서로 쓸 PDF가 필요합니다.", List.of("rawDocId"));
+		}
+
+		// 선정(Handoffs)과 같은 순서로 품목행을 먼저 잠근 뒤 업체를 잠근다.
+		LineInfo line = support.lockLineForQuoteChange(ref.lineId(), buyer.empNo(), ref.rfqVendorId());
+		String vendorStatus = jdbc.sql("SELECT status FROM venfit.rfq_vendor WHERE rfq_vendor_id = ? AND tenant_id = ? FOR UPDATE")
+			.params(ref.rfqVendorId(), tenantId)
+			.query(String.class)
+			.single();
+		if (isVendorIneligibleForEdit(vendorStatus)) {
+			throw new ApiException(ErrorCode.VENDOR_NOT_ELIGIBLE, "제외되거나 종료된 업체의 견적서는 고를 수 없습니다.");
+		}
+		Source source = loadSource(quoteId, tenantId);
+		if (source.pdfs().stream().noneMatch(a -> req.rawDocId().equals(rawDocId(a)))) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "이 회신에 붙은 허용된 PDF만 고를 수 있습니다.", List.of("rawDocId"));
+		}
+		QuoteTarget target = loadQuoteTarget(quoteId, ref.rfqVendorId(), tenantId);
+		String previousStatus = target.row().status();
+		if (req.rawDocId().equals(source.rawDocId())) {
+			return new SourceSelectionResponse(quoteId, source.rawDocId(), previousStatus);
+		}
+		if ("SUPERSEDED".equals(previousStatus)) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "뒤에 온 견적으로 바뀐 견적의 PDF는 바꿀 수 없습니다.");
+		}
+		// 값을 쓰지 않고 보류로만 올라간 최종 검토는 막지 않는다.
+		if (jdbc.sql("""
+				SELECT EXISTS (SELECT 1 FROM venfit.quote_comparison_row r JOIN venfit.quote_comparison c ON c.quote_comparison_id = r.quote_comparison_id
+				               WHERE r.quote_id = ? AND c.kind = 'FINAL_REVIEW' AND r.inclusion IN ('INCLUDED', 'REFERENCE_ONLY'))
+				    OR EXISTS (SELECT 1 FROM venfit.handoff_receipt WHERE quote_id = ?)""").params(quoteId, quoteId).query(Boolean.class).single()) {
+			throw new ApiException(ErrorCode.ALREADY_SELECTED, "최종 검토나 ERP 전송에 쓰인 견적의 PDF는 바꿀 수 없습니다.");
+		}
+
+		jdbc.sql("""
+				UPDATE venfit.quote
+				SET raw_doc_id = ?, md_raw_doc_id = NULL, convert_status = 'PENDING', status = 'REVIEWING', is_latest = false,
+				    vendor_quote_no = NULL, raw_item_text = NULL, item_match = NULL, quoted_qty = NULL, uom = NULL, final_amount = NULL, unit_price = NULL,
+				    delivery_date = NULL, lead_time_days = NULL, lead_time_basis = NULL, delivery_raw = NULL,
+				    moq = NULL, price_terms = NULL, payment_terms = NULL, valid_until = NULL,
+				    source_locations = '{}'::jsonb, field_status = '{}'::jsonb, missing_fields = NULL, updated_at = clock_timestamp()
+				WHERE quote_id = ? AND tenant_id = ?""")
+			.params(req.rawDocId(), quoteId, tenantId)
+			.update();
+		if (target.row().isLatest()) {
+			restoreSuperseded(quoteId, ref.rfqVendorId(), line);
+		}
+		Map<String, Object> detail = new LinkedHashMap<>();
+		detail.put("action", "SOURCE_SELECTED");
+		detail.put("raw_doc_id", req.rawDocId().toString());
+		if (source.rawDocId() != null) {
+			detail.put("previous_raw_doc_id", source.rawDocId().toString());
+		}
+		support.appendWork(line.purchaseRequestId(), line.lineId(), "STATUS_CHANGED", "USER", buyer.empNo(), "QUOTE", quoteId, previousStatus, "REVIEWING", detail);
+		if (isExtracted(previousStatus) && !isLateBlocked(target.lateDecision())) {
+			refreshVendor(ref.rfqVendorId(), quoteId);
+			tasks.enqueue(new Tasks.TaskCommand("USER_ACTION", UUID.randomUUID().toString(), "QUOTE_COMPARE", line.lineId(), buyer.empNo(),
+					Map.of("quoteId", quoteId.toString(), "rfqVendorId", ref.rfqVendorId().toString())));
+		}
+		return new SourceSelectionResponse(quoteId, req.rawDocId(), "REVIEWING");
 	}
 
 	/** U-127: 견적 값 불일치 표시(MISMATCH) 및 근거와 함께 보완(BUYER_CONFIRMED). */
@@ -1258,7 +1335,7 @@ public class Quotes {
 			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "견적을 찾을 수 없습니다."));
 	}
 
-	private ExtractResponse saveVerified(UUID quoteId, UUID tenantId, QuoteContext ctx,
+	private ExtractResponse saveVerified(UUID quoteId, UUID tenantId, QuoteContext ctx, UUID rawDocId,
 			String mailBody, String markdown, Extracted extracted) {
 		// U-127·U-128·Handoffs와 같은 순서로 품목행을 먼저 잠근 뒤 업체를 잠근다.
 		jdbc.sql("SELECT 1 FROM venfit.purchase_request_line WHERE purchase_request_line_id = ? AND tenant_id = ? FOR UPDATE")
@@ -1273,6 +1350,9 @@ public class Quotes {
 		QuoteRow current = loadQuoteRow(quoteId, tenantId);
 		if (isExtracted(current.status())) {
 			return toExtractResponse(current);
+		}
+		if (!Objects.equals(rawDocId, loadSource(quoteId, tenantId).rawDocId())) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "읽는 동안 담당자가 견적서 PDF를 바꿨습니다. 바뀐 PDF로 다시 추출해 주세요.", List.of("rawDocId"));
 		}
 
 		Fields mail = extracted == null ? null : extracted.mail();
@@ -1398,9 +1478,12 @@ public class Quotes {
 
 		if (decision.updateVendorAsLatest()) {
 			updateVendorForLatestValid(ctx.rfqVendorId(), quoteId, ctx.receivedAt());
+			// PDF를 바꿔 다시 읽었으면 새 사건이다. 같은 ID를 쓰면 비교표를 다시 만들지 않는다.
+			boolean again = jdbc.sql("SELECT EXISTS (SELECT 1 FROM venfit.work_record WHERE tenant_id = ? AND kind = 'QUOTE_EXTRACTED' AND target_id = ?)")
+				.params(tenantId, quoteId).query(Boolean.class).single();
 			tasks.enqueue(new Tasks.TaskCommand(
 					"MAIL_RECEIVED",
-					quoteId.toString(),
+					(again ? UUID.randomUUID() : quoteId).toString(),
 					"QUOTE_COMPARE",
 					ctx.lineId(),
 					"SYSTEM",
@@ -1433,7 +1516,7 @@ public class Quotes {
 		if (!missingFields.isEmpty()) {
 			workDetail.put("missing_fields", missingFields);
 		}
-		support.recordWork(ctx.purchaseRequestId(), ctx.lineId(), "QUOTE_EXTRACTED", "TOOL", "quote.extract",
+		support.appendWork(ctx.purchaseRequestId(), ctx.lineId(), "QUOTE_EXTRACTED", "TOOL", "quote.extract",
 				"QUOTE", quoteId, current.status(), newStatus, workDetail);
 
 		return new ExtractResponse(
@@ -2021,37 +2104,44 @@ public class Quotes {
 		return null;
 	}
 
-	private PdfAttachment findAllowedPdf(String attachmentsJson) {
-		Object parsed = support.parseAny(attachmentsJson);
-		if (!(parsed instanceof List<?> list)) {
-			return new PdfAttachment(false, null);
-		}
-		for (Object item : list) {
-			if (item instanceof Map<?, ?> map) {
-				// 회신 수집은 PDF로 확인한 첨부만 ALLOWED로 저장한다.
-				if ("ALLOWED".equals(map.get("scanStatus"))) {
-					String rawId = firstString(map, "rawDocId", "raw_doc_id");
-					UUID docId = null;
-					if (rawId != null && !rawId.isBlank()) {
-						try {
-							docId = UUID.fromString(rawId.trim());
-						}
-						catch (IllegalArgumentException ignored) {
-						}
-					}
-					return new PdfAttachment(true, docId);
-				}
-			}
-		}
-		return new PdfAttachment(false, null);
+	/** 회신 수집은 PDF로 확인한 첨부만 ALLOWED로 저장한다. */
+	private List<Map<?, ?>> allowedPdfs(String attachmentsJson) {
+		return attachments(attachmentsJson).filter(a -> "ALLOWED".equals(a.get("scanStatus"))).toList();
 	}
 
-	/** 막힌 첨부가 견적서일 수 있는지. 스캔한 견적서일 수 있어 그림도 막힌 것으로 본다. */
+	/** 막힌 첨부 중 견적서일 수 있는 것. 스캔한 견적서일 수 있어 그림도 막힌 것으로 본다. */
 	// shortcut: 메일 프로그램이 붙이는 서명 그림(image001.png)·전자서명·일정·명함만 이름으로 뺀다, 첨부 검사기가 생기면 그 판단을 쓴다
-	private boolean hasBlockedDocument(String attachmentsJson) {
-		return support.parseAny(attachmentsJson) instanceof List<?> list && list.stream()
-			.anyMatch(item -> item instanceof Map<?, ?> map && "BLOCKED".equals(map.get("scanStatus"))
-					&& !String.valueOf(map.get("name")).toLowerCase(Locale.ROOT).matches("image\\d+\\.(png|jpe?g|gif)|.*\\.(p7s|ics|vcf)"));
+	private List<Map<?, ?>> blockedDocuments(String attachmentsJson) {
+		return attachments(attachmentsJson)
+			.filter(a -> "BLOCKED".equals(a.get("scanStatus"))
+					&& !String.valueOf(a.get("name")).toLowerCase(Locale.ROOT).matches("image\\d+\\.(png|jpe?g|gif)|.*\\.(p7s|ics|vcf)"))
+			.toList();
+	}
+
+	private Stream<Map<?, ?>> attachments(String attachmentsJson) {
+		return support.parseAny(attachmentsJson) instanceof List<?> list
+				? list.stream().filter(Map.class::isInstance).map(a -> (Map<?, ?>) a)
+				: Stream.empty();
+	}
+
+	private static UUID rawDocId(Map<?, ?> attachment) {
+		String id = firstString(attachment, "rawDocId", "raw_doc_id");
+		try {
+			return id == null ? null : UUID.fromString(id.trim());
+		}
+		catch (IllegalArgumentException e) {
+			return null;
+		}
+	}
+
+	private Source loadSource(UUID quoteId, UUID tenantId) {
+		return jdbc.sql("""
+				SELECT q.raw_doc_id, m.attachments::text AS attachments
+				FROM venfit.quote q JOIN venfit.mail_message m ON m.mail_message_id = q.mail_message_id
+				WHERE q.quote_id = ? AND q.tenant_id = ?""")
+			.params(quoteId, tenantId)
+			.query((rs, i) -> new Source(rs.getObject("raw_doc_id", UUID.class), allowedPdfs(rs.getString("attachments")), blockedDocuments(rs.getString("attachments"))))
+			.single();
 	}
 
 	private static String firstString(Map<?, ?> map, String... keys) {
@@ -2274,7 +2364,23 @@ public class Quotes {
 			Map<String, Object> fieldStatus,
 			Map<String, Object> sourceLocations,
 			List<String> missingFields,
-			List<Mismatch> mismatches) {
+			List<Mismatch> mismatches,
+			UUID sourceDocId,
+			boolean sourceSelectionRequired,
+			List<SourceCandidate> sourceCandidates,
+			List<BlockedAttachment> blockedAttachments) {
+	}
+
+	public record SourceCandidate(UUID rawDocId, String name) {
+	}
+
+	public record BlockedAttachment(String name, String reason) {
+	}
+
+	public record SourceSelectionRequest(UUID rawDocId) {
+	}
+
+	public record SourceSelectionResponse(UUID quoteId, UUID rawDocId, String status) {
 	}
 
 	private record MailRow(UUID mailMessageId, UUID rfqVendorId, String direction, String processStatus,
@@ -2287,7 +2393,13 @@ public class Quotes {
 	private record PrevQuote(UUID quoteId, int versionNo) {
 	}
 
-	private record PdfAttachment(boolean allowed, UUID rawDocId) {
+	/** 견적의 원본 PDF와 그 회신의 첨부. */
+	private record Source(UUID rawDocId, List<Map<?, ?>> pdfs, List<Map<?, ?>> blocked) {
+
+		boolean selectionRequired() {
+			return rawDocId == null && pdfs.size() > 1;
+		}
+
 	}
 
 	private record LatestQuote(UUID quoteId, OffsetDateTime receivedAt) {

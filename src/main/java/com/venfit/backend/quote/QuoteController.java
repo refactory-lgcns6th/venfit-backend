@@ -45,6 +45,13 @@ class QuoteController {
 		return documents.quote(quoteId, format);
 	}
 
+	@PutMapping("/quotes/{quoteId}/source-selection")
+	Data<Quotes.SourceSelectionResponse> selectQuoteSource(
+			@PathVariable UUID quoteId,
+			@RequestBody(required = false) Quotes.SourceSelectionRequest body) {
+		return new Data<>(quotes.selectSource(quoteId, body));
+	}
+
 	@PatchMapping("/quotes/{quoteId}/fields")
 	Data<Quotes.PatchFieldsResponse> patchQuoteFields(
 			@PathVariable UUID quoteId,

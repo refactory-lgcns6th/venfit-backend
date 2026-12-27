@@ -24,7 +24,7 @@ class ArchitectureTests {
 	/** 정해진 통신을 새로 구현하면 그 패키지를 여기에 더한다. 정해지지 않은 경로는 인프라와 먼저 정한다. */
 	@Test
 	void onlyKnownPackagesCallOut() {
-		noClasses().that().resideOutsideOfPackage("..erpclient..").should().dependOnClassesThat()
+		noClasses().that().resideOutsideOfPackages("..erpclient..", "..auth..").should().dependOnClassesThat()
 				.haveNameMatching("org\\.springframework\\.web\\.client\\.(RestClient|RestTemplate|RestOperations)(\\$.*)?"
 						+ "|org\\.springframework\\.web\\.service\\..*"
 						+ "|java\\.net\\.http\\..*|java\\.net\\.(Http)?URLConnection"

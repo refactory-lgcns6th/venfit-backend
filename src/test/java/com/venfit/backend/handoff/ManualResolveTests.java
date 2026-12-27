@@ -89,7 +89,7 @@ class ManualResolveTests {
 			ex.close();
 		});
 		server.createContext("/erp/v1/purchase-requests/", ex -> {
-			byte[] bytes = "{\"data\":{\"prNo\":\"0010001046\",\"status\":\"Approved\",\"erpCondition\":{\"ready\":true}}}"
+			byte[] bytes = "{\"data\":{\"prNo\":\"0010001046\",\"status\":\"Approved\",\"lines\":[{\"lineNo\":\"00001\",\"status\":\"Approved\"}],\"erpCondition\":{\"ready\":true}}}"
 				.getBytes(StandardCharsets.UTF_8);
 			ex.getResponseHeaders().add("Content-Type", "application/json");
 			ex.sendResponseHeaders(200, bytes.length);

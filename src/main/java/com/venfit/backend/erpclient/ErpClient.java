@@ -114,7 +114,7 @@ public interface ErpClient {
 	record Closed(String at, String by, String reason) {
 	}
 
-	/** reason: NOT_APPROVED | CLOSED */
+	/** reason: NOT_APPROVED | CLOSED | DELETED */
 	record Condition(boolean ready, String reason) {
 	}
 

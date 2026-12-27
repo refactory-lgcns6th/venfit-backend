@@ -7,13 +7,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.net.URI;
 import java.net.URLDecoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.ErrorCode;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,8 +28,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -34,7 +42,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.web.util.UriComponentsBuilder;
 
 /** 임시 사용자 없이 실제 보안 설정으로 도는 시험. */
-@SpringBootTest
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 @ExtendWith(OutputCaptureExtension.class)
 class LoginTests {
@@ -46,6 +54,12 @@ class LoginTests {
 
 	@Autowired
 	JdbcClient jdbc;
+
+	@Autowired
+	LoginSessions sessions;
+
+	@LocalServerPort
+	int port;
 
 	@DynamicPropertySource
 	static void properties(DynamicPropertyRegistry registry) {
@@ -122,6 +136,9 @@ class LoginTests {
 		mvc.perform(get("/api/v1/me")).andExpect(status().isUnauthorized()).andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
 		mvc.perform(post(LoginController.LOGOUT)).andExpect(status().isUnauthorized());
 		mvc.perform(get("/api/v1/me").cookie(new Cookie(Cookies.SESSION, "made-up"))).andExpect(status().isUnauthorized());
+		mvc.perform(get(LoginController.LOGIN + "/idp")).andExpect(status().isUnauthorized());
+		mvc.perform(get("/api/v1/me").accept("text/event-stream")).andExpect(status().isUnauthorized())
+			.andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
 		mvc.perform(get("/readyz")).andExpect(status().isOk());
 	}
 
@@ -144,7 +161,7 @@ class LoginTests {
 	}
 
 	@Test
-	void expiredTokenIsRenewedOnceForConcurrentRequests() throws Exception {
+	void concurrentRequestsSurviveTokenRenewal() throws Exception {
 		IDP.life = -1;
 		Cookie session = login();
 		IDP.life = 300;
@@ -156,8 +173,9 @@ class LoginTests {
 				assertThat(f.get()).isEqualTo(200);
 			}
 		}
-		assertThat(IDP.tokenCalls).filteredOn(c -> c.get("grant_type").equals("refresh_token")).singleElement()
-			.satisfies(c -> assertThat(c).containsEntry("refresh_token", "refresh-1"));
+		int calls = IDP.tokenCalls.size();
+		mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isOk());
+		assertThat(IDP.tokenCalls).hasSize(calls);
 	}
 
 	@Test
@@ -171,6 +189,21 @@ class LoginTests {
 		IDP.failure = 400;
 		IDP.failureCode = "invalid_grant";
 		mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isUnauthorized());
+		assertThat(sessionCount()).isZero();
+	}
+
+	/** 갱신 토큰을 한 번만 쓰게 한 로그인 서버에서는 늦은 요청이 거절되지만, 먼저 온 요청이 저장한 토큰으로 이어 간다. */
+	@Test
+	void loserOfARenewalUsesTheWinnersTokens() throws Exception {
+		String id = login().getValue();
+		var old = sessions.touch(id).orElseThrow();
+		assertThat(sessions.renew(id, old, t -> new LoginSessions.Tokens("new", "new"))).isPresent();
+		assertThat(sessions.renew(id, old, t -> {
+			throw new ApiException(ErrorCode.AUTH_REQUIRED, "");
+		}).orElseThrow().tokens().access()).isEqualTo("new");
+		assertThat(sessions.renew(id, old, t -> new LoginSessions.Tokens("late", "late")).orElseThrow().tokens().access()).isEqualTo("new");
+		sessions.delete(id);
+		assertThat(sessions.renew(id, old, t -> new LoginSessions.Tokens("late", "late"))).isEmpty();
 		assertThat(sessionCount()).isZero();
 	}
 
@@ -212,10 +245,24 @@ class LoginTests {
 		assertThat(IDP.logoutCalls).isEmpty();
 	}
 
+	/** MockMvc는 톰캣의 오류 화면 이동을 하지 않아 실제 포트로 부른다. */
+	@Test
+	void serverErrorsAreNotTurnedIntoLoginErrors() throws Exception {
+		Cookie session = login();
+		var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/nothing")).header("Cookie", session.getName() + "=" + session.getValue());
+		try (var http = HttpClient.newHttpClient()) {
+			assertThat(http.send(request.build(), BodyHandlers.discarding()).statusCode()).isEqualTo(404);
+		}
+	}
+
 	@Test
 	void onlyTheCompanyNetworkGetsIn() throws Exception {
 		mvc.perform(from("203.0.113.5")).andExpect(status().isForbidden()).andExpect(jsonPath("$.error.code").value("NETWORK_NOT_ALLOWED"));
 		mvc.perform(from("203.0.113.5").header("X-Forwarded-For", "10.40.0.10")).andExpect(status().isForbidden());
+		mvc.perform(get(URI.create("/%61pi/v1/auth/login")).with(r -> {
+			r.setRemoteAddr("203.0.113.5");
+			return r;
+		})).andExpect(status().isForbidden());
 		mvc.perform(from("10.30.1.7")).andExpect(status().isForbidden());
 		mvc.perform(from("10.30.1.7").header("X-Forwarded-For", "10.40.0.10, 203.0.113.5")).andExpect(status().isForbidden());
 		mvc.perform(from("10.30.1.7").header("X-Forwarded-For", "not-an-address")).andExpect(status().isForbidden());

@@ -41,7 +41,7 @@ class SessionFilter extends OncePerRequestFilter {
 	@Override
 	protected boolean shouldNotFilter(HttpServletRequest request) {
 		String path = request.getRequestURI();
-		return !path.startsWith("/api/") || path.equals(LoginController.LOGIN) || path.equals(LoginController.CALLBACK);
+		return !SecurityConfig.API.matches(request) || path.equals(LoginController.LOGIN) || path.equals(LoginController.CALLBACK);
 	}
 
 	@Override
@@ -70,8 +70,7 @@ class SessionFilter extends OncePerRequestFilter {
 	private Login login(String id, Session session) {
 		Jwt token = idp.verify(session.tokens().access()).orElse(null);
 		if (token == null) {
-			// 기다리는 동안 다른 요청이 갱신했으면 그 토큰을 쓴다
-			session = sessions.renew(id, t -> idp.verify(t.access()).isPresent() ? t : idp.refresh(t)).orElseThrow(SessionFilter::ended);
+			session = sessions.renew(id, session, idp::refresh).orElseThrow(SessionFilter::ended);
 			token = idp.verify(session.tokens().access()).orElseThrow(SessionFilter::ended);
 		}
 		if (!session.empNo().equals(token.getClaimAsString("empNo"))) {

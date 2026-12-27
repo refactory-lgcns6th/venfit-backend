@@ -6,11 +6,14 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
 
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.ErrorCode;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -68,24 +71,33 @@ class LoginSessions {
 			.flatMap(s -> s);
 	}
 
-	/** 토큰만 바꾸고 활동 시각은 그대로 둔다. 행을 잠가, 동시에 온 요청이 같은 갱신 토큰을 두 번 쓰지 않게 한다. */
-	@Transactional
-	Optional<Session> renew(String id, UnaryOperator<Tokens> renewal) {
+	/**
+	 * 토큰만 바꾸고 활동 시각은 그대로 둔다. 로그인 서버가 느려도 DB 연결이 묶이지 않게 잠그지 않고 부른 뒤, 그사이 바뀌지 않았을 때만 저장한다.
+	 * 다른 요청이 먼저 갱신했으면 그 토큰을, 로그아웃했으면 빈 값을 돌려준다.
+	 */
+	Optional<Session> renew(String id, Session old, UnaryOperator<Tokens> refresh) {
 		byte[] hash = hash(id);
-		Optional<Session> found = jdbc.sql("SELECT emp_no, token_ciphertext FROM venfit_auth.login_session" + ACTIVE + " FOR UPDATE")
+		try {
+			Tokens renewed = refresh.apply(old.tokens());
+			byte[] sealed = seal(renewed, hash);
+			int updated = jdbc.sql("UPDATE venfit_auth.login_session SET token_ciphertext = ? WHERE tenant_id = ? AND session_key_hash = ? AND token_ciphertext = ?")
+				.params(sealed, tenantId, hash, old.sealed())
+				.update();
+			if (updated == 1) {
+				return Optional.of(new Session(old.empNo(), renewed, sealed));
+			}
+		}
+		catch (ApiException e) {
+			if (e.code() != ErrorCode.AUTH_REQUIRED) {
+				throw e;
+			}
+		}
+		return jdbc.sql("SELECT emp_no, token_ciphertext FROM venfit_auth.login_session" + ACTIVE)
 			.params(tenantId, hash)
 			.query((rs, i) -> open(rs.getString(1), rs.getBytes(2), hash))
 			.optional()
-			.flatMap(s -> s);
-		return found.map(session -> {
-			Tokens renewed = renewal.apply(session.tokens());
-			if (renewed != session.tokens()) {
-				jdbc.sql("UPDATE venfit_auth.login_session SET token_ciphertext = ? WHERE tenant_id = ? AND session_key_hash = ?")
-					.params(seal(renewed, hash), tenantId, hash)
-					.update();
-			}
-			return new Session(session.empNo(), renewed);
-		});
+			.flatMap(s -> s)
+			.filter(s -> !Arrays.equals(s.sealed(), old.sealed()));
 	}
 
 	void delete(String id) {
@@ -108,7 +120,7 @@ class LoginSessions {
 	/** 암호화 키가 바뀌어 풀 수 없으면 끝난 세션으로 본다. */
 	private Optional<Session> open(String empNo, byte[] sealed, byte[] hash) {
 		try {
-			return Optional.of(new Session(empNo, json.readValue(cipher.decrypt(sealed, hash), Tokens.class)));
+			return Optional.of(new Session(empNo, json.readValue(cipher.decrypt(sealed, hash), Tokens.class), sealed));
 		}
 		catch (GeneralSecurityException e) {
 			return Optional.empty();
@@ -124,7 +136,7 @@ class LoginSessions {
 		}
 	}
 
-	record Session(String empNo, Tokens tokens) {
+	record Session(String empNo, Tokens tokens, byte[] sealed) {
 	}
 
 	/** 로그에 실수로 찍혀도 토큰이 나오지 않게 한다. */

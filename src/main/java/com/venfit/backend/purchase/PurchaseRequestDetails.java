@@ -1,6 +1,7 @@
 package com.venfit.backend.purchase;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
@@ -70,7 +71,32 @@ class PurchaseRequestDetails {
             @JsonInclude(JsonInclude.Include.NON_NULL) String closedReason,
             @JsonInclude(JsonInclude.Include.NON_NULL) Instant closedAt) {}
 
-    private record Header(String erpPrNo, String status) {}
+    /** 구매 담당자에게 보이는 상세. 명세의 lines[].selection과 nextActions[]는 하위 필드가 정해지지 않아 아직 없다(#87). */
+    record BuyerDetail(
+            UUID purchaseRequestId,
+            String erpPrNo,
+            String status,
+            String erpScope,
+            String erpDocStatus,
+            List<BuyerLine> lines,
+            Instant asOf) {}
+
+    /**
+     * evalRunStatus는 최신 추천 실행의 eval_run.status다. rfqVendorStatuses는 업체를 고른 순서이며 해제한 업체도 U-051처럼
+     * 보인다.
+     */
+    record BuyerLine(
+            UUID purchaseRequestLineId,
+            String erpLineRef,
+            String erpItemCode,
+            @JsonUnwrapped Line line,
+            String lineStatus,
+            String evalRunStatus,
+            List<String> rfqVendorStatuses,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer latestComparisonVersionNo,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String erpTransferStatus) {}
+
+    private record Header(String erpPrNo, String status, String erpScope) {}
 
     /** erpDocStatus는 A-03으로 확인한 값이다. 확인하지 못했으면 null을 받는다. */
     RequesterDetail requesterDetail(UUID purchaseRequestId, String erpDocStatus) {
@@ -78,15 +104,35 @@ class PurchaseRequestDetails {
             throw RfqLines.notFound();
         }
         Instant asOf = Instant.now();
-        Header header =
-                jdbc.sql(
-                                "SELECT erp_pr_no, status FROM venfit.purchase_request WHERE purchase_request_id = ? AND tenant_id = ?")
-                        .params(purchaseRequestId, access.tenantId())
-                        .query(Header.class)
-                        .single();
-        List<Line> lines = lines(purchaseRequestId);
+        Header header = header(purchaseRequestId);
+        List<Line> lines = lines(purchaseRequestId).stream().map(BuyerLine::line).toList();
         return new RequesterDetail(
                 header.erpPrNo(), header.status(), erpDocStatus, slowest(lines), lines, asOf);
+    }
+
+    /** erpDocStatus는 requesterDetail과 같다. */
+    BuyerDetail buyerDetail(UUID purchaseRequestId, String erpDocStatus) {
+        if (!viewer(purchaseRequestId).buyer()) {
+            throw RfqLines.notFound();
+        }
+        Instant asOf = Instant.now();
+        Header header = header(purchaseRequestId);
+        return new BuyerDetail(
+                purchaseRequestId,
+                header.erpPrNo(),
+                header.status(),
+                header.erpScope(),
+                erpDocStatus,
+                lines(purchaseRequestId),
+                asOf);
+    }
+
+    private Header header(UUID purchaseRequestId) {
+        return jdbc.sql(
+                        "SELECT erp_pr_no, status, erp_scope FROM venfit.purchase_request WHERE purchase_request_id = ? AND tenant_id = ?")
+                .params(purchaseRequestId, access.tenantId())
+                .query(Header.class)
+                .single();
     }
 
     /** 본인 요청도 담당 요청도 아니면 없는 것으로 답한다. */
@@ -119,11 +165,22 @@ class PurchaseRequestDetails {
      * 품목행마다 도달한 가장 앞선 단계. ERP 전송은 접수를 모두 확인해 끝난 묶음이 있고, 보낸 뒤 아직 끝나지 않은 묶음이 없을 때다. 담당자가 뺀 업체와 견적 일치는
      * 묶음을 DONE으로 바꿀 때 이미 따졌다. 보류는 같은 범위(품목행 또는 구매요청 전체)의 HOLD 뒤에 RESUME이 없는 것이다.
      */
-    List<Line> lines(UUID purchaseRequestId) {
+    List<BuyerLine> lines(UUID purchaseRequestId) {
         return jdbc.sql(
                         """
                         SELECT l.line_no, l.item_name, l.specs, l.requested_qty, l.requested_uom, l.erp_qty, l.erp_uom, l.conversion_evidence,
-                               l.requested_delivery_date, l.closed_reason, l.closed_at,
+                               l.requested_delivery_date, l.closed_reason, l.closed_at, l.purchase_request_line_id, l.erp_line_ref, l.erp_item_code, l.line_status,
+                               (SELECT e.status FROM venfit.eval_run e WHERE e.purchase_request_line_id = l.purchase_request_line_id
+                                ORDER BY e.created_at DESC, e.eval_run_id DESC LIMIT 1) AS eval_run_status,
+                               ARRAY(SELECT v.status FROM venfit.rfq_vendor v
+                                     WHERE v.rfq_id = (SELECT q.rfq_id FROM venfit.rfq q WHERE q.purchase_request_line_id = l.purchase_request_line_id
+                                                       ORDER BY q.created_at DESC, q.rfq_id DESC LIMIT 1)
+                                     ORDER BY v.selected_at, v.vendor_id) AS rfq_vendor_statuses,
+                               (SELECT max(c.version_no) FROM venfit.quote_comparison c
+                                WHERE c.purchase_request_line_id = l.purchase_request_line_id AND c.kind = 'COMPARISON') AS comparison_version_no,
+                               (SELECT d.status FROM venfit.draft d WHERE d.purchase_request_line_id = l.purchase_request_line_id AND d.kind = 'ERP_TRANSFER'
+                                ORDER BY (d.status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT')) DESC,
+                                         d.created_at DESC, d.draft_id DESC LIMIT 1) AS erp_transfer_status,
                                EXISTS (SELECT 1 FROM venfit.work_record h
                                        WHERE h.kind = 'HOLD' AND h.purchase_request_id = l.purchase_request_id
                                          AND (h.purchase_request_line_id = l.purchase_request_line_id OR h.purchase_request_line_id IS NULL)
@@ -150,11 +207,24 @@ class PurchaseRequestDetails {
                         WHERE l.purchase_request_id = ? AND l.tenant_id = ? ORDER BY l.line_no\
                         """)
                 .params(purchaseRequestId, access.tenantId())
-                .query(this::line)
+                .query(this::buyerLine)
                 .list();
     }
 
-    private Line line(ResultSet rs, int row) throws SQLException {
+    private BuyerLine buyerLine(ResultSet rs, int row) throws SQLException {
+        return new BuyerLine(
+                rs.getObject("purchase_request_line_id", UUID.class),
+                rs.getString("erp_line_ref"),
+                rs.getString("erp_item_code"),
+                line(rs),
+                rs.getString("line_status"),
+                rs.getString("eval_run_status"),
+                List.of((String[]) rs.getArray("rfq_vendor_statuses").getArray()),
+                rs.getObject("comparison_version_no", Integer.class),
+                rs.getString("erp_transfer_status"));
+    }
+
+    private Line line(ResultSet rs) throws SQLException {
         String stage = rs.getString("stage");
         var closedAt = rs.getObject("closed_at", OffsetDateTime.class);
         return new Line(

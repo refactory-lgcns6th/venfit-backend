@@ -99,12 +99,7 @@ class PurchaseRequestDetailsTests {
     @Test
     void transferCountsOnlyWhenEverySentVendorIsReceived() {
         record("COMPARISON_CREATED");
-        UUID rfq =
-                jdbc.sql(
-                                "INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, created_by, status) VALUES (?, ?, 'STANDARD', '{}', now(), 'P20101', 'OPEN') RETURNING rfq_id")
-                        .params(TENANT, LINE)
-                        .query(UUID.class)
-                        .single();
+        UUID rfq = rfq();
         UUID first = transfer("PARTIAL");
         receipt(first, rfq, 1014, "RECEIVED");
         receipt(first, rfq, 1001, "UNKNOWN");
@@ -132,14 +127,14 @@ class PurchaseRequestDetailsTests {
                         .query(UUID.class)
                         .single();
         record("MAIL_SENT");
-        assertThat(details.lines(PR)).extracting(Line::stage).containsExactly(Stage.RFQ, null);
-        assertThat(slowest(details.lines(PR))).isNull();
+        assertThat(lines()).extracting(Line::stage).containsExactly(Stage.RFQ, null);
+        assertThat(slowest(lines())).isNull();
 
         jdbc.sql(
                         "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED' WHERE purchase_request_line_id = ?")
                 .param(second)
                 .update();
-        assertThat(slowest(details.lines(PR))).isEqualTo(Stage.RFQ);
+        assertThat(slowest(lines())).isEqualTo(Stage.RFQ);
     }
 
     @Test
@@ -148,7 +143,7 @@ class PurchaseRequestDetailsTests {
         jdbc.sql(
                         "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'PR_DELETED'")
                 .update();
-        assertThat(slowest(details.lines(PR))).isEqualTo(Stage.RFQ);
+        assertThat(slowest(lines())).isEqualTo(Stage.RFQ);
         assertThat(slowest(List.of())).isNull();
     }
 
@@ -210,6 +205,99 @@ class PurchaseRequestDetailsTests {
     }
 
     @Test
+    void buyerDetailShowsEachLinesProgress() {
+        jdbc.sql("UPDATE venfit.purchase_request SET erp_scope = 'IC'").update();
+        jdbc.sql(
+                        "INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, line_status) VALUES (?, ?, 2, '둘째 행', 'REGISTERED')")
+                .params(TENANT, PR)
+                .update();
+        UUID rfq = rfq();
+        UUID done = transfer("DONE");
+        receipt(done, rfq, 1014, "RECEIVED");
+        receipt(done, rfq, 1001, "RECEIVED");
+        jdbc.sql("UPDATE venfit.rfq_vendor SET status = 'DECLINED' WHERE vendor_id = 1001")
+                .update();
+        // 비교표와 최종 검토판은 판 번호를 함께 쓴다.
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.quote_comparison (tenant_id, purchase_request_line_id, version_no, kind, basis_qty, basis_uom, assumed_order_date, calendar_key, status)
+                        SELECT ?, ?, n, kind, 2, 'EA', '2026-12-25', 'KR_DEFAULT:v1', 'READY'
+                        FROM (VALUES (1, 'COMPARISON'), (2, 'COMPARISON'), (3, 'FINAL_REVIEW')) c(n, kind)\
+                        """)
+                .params(TENANT, LINE)
+                .update();
+        // 추가 조건으로 다시 돌린 추천이 최신이다.
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, request_key, status, criteria, created_at)
+                        VALUES (?, ?, 'ADDED_CONDITION', 'again', 'RANKING', '{}', now() + interval '1 second')\
+                        """)
+                .params(TENANT, LINE)
+                .update();
+
+        var body = json.valueToTree(details.buyerDetail(PR, "APPROVED"));
+        assertThat(body.propertyNames())
+                .containsExactlyInAnyOrder(
+                        "purchaseRequestId",
+                        "erpPrNo",
+                        "status",
+                        "erpScope",
+                        "erpDocStatus",
+                        "lines",
+                        "asOf");
+        assertThat(body.path("erpScope").asString()).isEqualTo("IC");
+        var line = body.path("lines").path(0);
+        assertThat(line.propertyNames())
+                .containsExactlyInAnyOrder(
+                        "purchaseRequestLineId",
+                        "erpLineRef",
+                        "lineNo",
+                        "erpItemCode",
+                        "itemName",
+                        "specs",
+                        "requestedQty",
+                        "requestedUom",
+                        "erpQty",
+                        "erpUom",
+                        "conversionEvidence",
+                        "requestedDeliveryDate",
+                        "lineStatus",
+                        "stage",
+                        "onHold",
+                        "evalRunStatus",
+                        "rfqVendorStatuses",
+                        "latestComparisonVersionNo",
+                        "erpTransferStatus");
+        assertThat(line.path("erpLineRef").asString()).isEqualTo("00001");
+        assertThat(line.path("erpItemCode").asString()).isEqualTo("MAT-100110");
+        assertThat(line.path("lineStatus").asString()).isEqualTo("REGISTERED");
+        assertThat(line.path("evalRunStatus").asString()).isEqualTo("RANKING");
+        assertThat(line.path("rfqVendorStatuses").toString())
+                .isEqualTo("[\"QUOTED\",\"DECLINED\"]");
+        assertThat(line.path("latestComparisonVersionNo").asInt()).isEqualTo(2);
+        assertThat(line.path("erpTransferStatus").asString()).isEqualTo("DONE");
+
+        // 첫 행의 진행이 둘째 행에 섞이지 않는다.
+        var second = body.path("lines").path(1);
+        assertThat(second.path("evalRunStatus").isNull()).isTrue();
+        assertThat(second.path("rfqVendorStatuses").toString()).isEqualTo("[]");
+        assertThat(second.has("latestComparisonVersionNo")).isFalse();
+        assertThat(second.has("erpTransferStatus")).isFalse();
+
+        transfer("APPROVAL_WAIT");
+        assertThat(details.lines(PR).getFirst().erpTransferStatus()).isEqualTo("APPROVAL_WAIT");
+    }
+
+    @Test
+    void requesterDoesNotGetTheBuyerDetail() {
+        login("M20101", Role.REQUESTER);
+        assertThatThrownBy(() -> details.buyerDetail(PR, null))
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        e -> assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND));
+    }
+
+    @Test
     void buyerDoesNotGetTheRequesterDetail() {
         assertThatThrownBy(() -> details.requesterDetail(PR, null))
                 .isInstanceOfSatisfying(
@@ -229,11 +317,15 @@ class PurchaseRequestDetailsTests {
     }
 
     private Stage stage() {
-        return details.lines(PR).getFirst().stage();
+        return lines().getFirst().stage();
+    }
+
+    private List<Line> lines() {
+        return details.lines(PR).stream().map(PurchaseRequestDetails.BuyerLine::line).toList();
     }
 
     private boolean onHold() {
-        return details.lines(PR).getFirst().onHold();
+        return lines().getFirst().onHold();
     }
 
     private void record(String kind) {
@@ -245,6 +337,14 @@ class PurchaseRequestDetailsTests {
                         "INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind) VALUES (?, ?, ?, ?, 'SYSTEM')")
                 .params(TENANT, PR, lineId, kind)
                 .update();
+    }
+
+    private UUID rfq() {
+        return jdbc.sql(
+                        "INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, created_by, status) VALUES (?, ?, 'STANDARD', '{}', now(), 'P20101', 'OPEN') RETURNING rfq_id")
+                .params(TENANT, LINE)
+                .query(UUID.class)
+                .single();
     }
 
     private UUID transfer(String status) {

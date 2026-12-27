@@ -164,14 +164,15 @@ class QuoteSupport {
 		}
 	}
 
-	/** 아직 끝나지 않은 전송 묶음에서 이 업체의 마지막 접수가 보낸 것과 다른지. */
+	/** 아직 끝나지 않은 전송 묶음이 있고, 이 업체의 마지막 접수가 보낸 것과 다른지. 앞 묶음의 접수도 추가 묶음에서 정정한다. */
 	private boolean correcting(UUID lineId, UUID rfqVendorId) {
 		return rfqVendorId != null && jdbc.sql("""
 				SELECT EXISTS (SELECT 1 FROM venfit.draft d
 				    WHERE d.purchase_request_line_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER' AND d.status IN ('APPROVAL_WAIT', 'CORRECTION_WAIT')
 				      AND NOT (SELECT r.matched FROM venfit.handoff_receipt r JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
-				               WHERE dv.draft_id = d.draft_id AND r.rfq_vendor_id = ? AND r.status = 'RECEIVED'
-				               ORDER BY dv.version_no DESC, r.created_at DESC, r.handoff_receipt_id DESC LIMIT 1))""")
+				               JOIN venfit.draft p ON p.draft_id = dv.draft_id
+				               WHERE p.purchase_request_line_id = d.purchase_request_line_id AND p.kind = 'ERP_TRANSFER' AND r.rfq_vendor_id = ? AND r.status = 'RECEIVED'
+				               ORDER BY p.created_at DESC, dv.version_no DESC, r.created_at DESC, r.handoff_receipt_id DESC LIMIT 1))""")
 			.params(lineId, tenantId(), rfqVendorId)
 			.query(Boolean.class)
 			.single();

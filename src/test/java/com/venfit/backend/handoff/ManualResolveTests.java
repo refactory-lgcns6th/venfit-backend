@@ -31,6 +31,7 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.quote.Quotes;
 import com.venfit.backend.temp.TempCommon;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -210,6 +211,8 @@ class ManualResolveTests {
 	TransferDrafts transferDrafts;
 	@Autowired
 	Handoffs handoffs;
+	@Autowired
+	Quotes quotes;
 	@Autowired
 	JdbcClient jdbc;
 	@Autowired
@@ -968,6 +971,48 @@ class ManualResolveTests {
 		submissionOverrides.clear();
 		dropOnSend = false;
 		assertThat(handoffs.reapprove(extra.draftId(), "33333333333333333333333333333333",
+				new Handoffs.ReapproveRequest(correction.versionNo(), correction.payloadHash())).status()).isEqualTo("DONE");
+	}
+
+	/** 추가 묶음의 다른 업체가 다 접수돼도, 뺀 업체의 틀린 견적이 ERP에 남아 있으면 끝내지 않는다. */
+	@Test
+	void additionalDraftStaysOpenWhileAnExcludedVendorIsWrongInErp() {
+		UnknownSetup s = setupAllThreeUnknown();
+		erpKnowsNothing();
+		submissionOverrides.remove("V14");
+		handoffs.reconcileForUser(s.draft().draftId());
+		var notReceived = new Handoffs.ManualResolveRequest("CONFIRMED_NOT_RECEIVED", null, null, null, "ERP 견적 목록에서 미접수 확인 완료");
+		handoffs.resolveUnknown(s.draft().draftId(), s.v01ReceiptId(), RESOLVE_KEY_1, notReceived);
+		handoffs.resolveUnknown(s.draft().draftId(), s.v16ReceiptId(), RESOLVE_KEY_2, notReceived);
+		UUID rv01 = s.fixtures().rv01();
+		UUID rv16 = s.fixtures().rv16();
+		transferDrafts.patchForBuyer(s.draft().draftId(), s.draft().payloadHash(), new TransferDrafts.PatchDraftRequest(
+				List.of(new TransferDrafts.BuyerExclusion(rv01, "나중에 보냄"), new TransferDrafts.BuyerExclusion(rv16, "나중에 보냄"))));
+		var extra = transferDrafts.createAdditionalForBuyer(HandoffFixtures.LINE, RESOLVE_KEY_3, new TransferDrafts.CreateAdditionalDraftRequest(List.of(rv01, rv16)));
+
+		submissionOverrides.clear();
+		submissionOverrides.put(s.v01ReceiptId().toString(), Map.of("status", "NOT_FOUND"));
+		submissionOverrides.put(s.v16ReceiptId().toString(), Map.of("status", "RECEIVED", "receiptNo", "8000000888", "revision", 1,
+				"content", Map.of("supplierCode", "V16", "finalAmount", "1.00")));
+		assertReapproveRefused(extra.draftId(), new Handoffs.ReapproveRequest(extra.versionNo(), extra.payloadHash()), ErrorCode.ALREADY_COMPLETED);
+
+		dropOnSend = false;
+		var onlyV01 = transferDrafts.patchForBuyer(extra.draftId(), extra.payloadHash(),
+				new TransferDrafts.PatchDraftRequest(List.of(new TransferDrafts.BuyerExclusion(rv16, "보내지 않음"))));
+		assertThat(handoffs.reapprove(extra.draftId(), "33333333333333333333333333333331",
+				new Handoffs.ReapproveRequest(onlyV01.versionNo(), onlyV01.payloadHash())).status()).isEqualTo("CORRECTION_WAIT");
+		var still = transferDrafts.patchForBuyer(extra.draftId(), onlyV01.payloadHash(),
+				new TransferDrafts.PatchDraftRequest(List.of(new TransferDrafts.BuyerExclusion(rv16, "보내지 않음"))));
+		assertThat(draftStatus(extra.draftId())).isEqualTo("APPROVAL_WAIT");
+
+		// 값이 빠진 새 회신이 와도 담당자가 채워서 정정할 수 있다.
+		UUID revised = HandoffFixtures.insertValidQuote(jdbc, rv16, "<revised@t>", "Q2", new BigDecimal("190000.00"), new BigDecimal("95000.00"), 8,
+				OffsetDateTime.now(ZoneOffset.UTC));
+		jdbc.sql("UPDATE venfit.quote SET status = 'INCOMPLETE', final_amount = NULL WHERE quote_id = ?").param(revised).update();
+		quotes.patchFields(revised, new Quotes.PatchFieldsRequest(List.of(new Quotes.FieldPatch("finalAmount", "BUYER_CONFIRMED", 190000, "원문 확인"))));
+		var correction = transferDrafts.patchForBuyer(extra.draftId(), still.payloadHash(), new TransferDrafts.PatchDraftRequest(List.of()));
+		assertThat(correction.targets()).hasSize(1);
+		assertThat(handoffs.reapprove(extra.draftId(), "33333333333333333333333333333332",
 				new Handoffs.ReapproveRequest(correction.versionNo(), correction.payloadHash())).status()).isEqualTo("DONE");
 	}
 

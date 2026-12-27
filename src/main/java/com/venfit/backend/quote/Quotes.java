@@ -253,14 +253,14 @@ public class Quotes {
 		if (readDocId != null && !readDocId.equals(source.rawDocId())) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "읽은 PDF가 지금 고른 견적서가 아닙니다.", List.of("rawDocId"));
 		}
-		if (isExtracted(ctx.status())) {
-			return toExtractResponse(loadQuoteRow(quoteId, tenantId));
-		}
 		if (source.selectionRequired()) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF가 여러 개라 담당자가 견적서를 골라야 합니다.", List.of("rawDocId"));
 		}
 		if (readDocId == null && source.pdfs().size() > 1) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF가 여러 개라 어느 PDF를 읽었는지 필요합니다.", List.of("rawDocId"));
+		}
+		if (isExtracted(ctx.status())) {
+			return toExtractResponse(loadQuoteRow(quoteId, tenantId));
 		}
 
 		QuoteExtractor extractor = extractorProvider.getIfAvailable();

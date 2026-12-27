@@ -890,17 +890,26 @@ class ManualResolveTests {
 			.andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
 	}
 
-	/** 모두 접수로 풀어 실행이 성공으로 끝난 뒤 ERP가 모두 거절했음을 알게 되면 승인을 철회할 수 있다. */
-	@Test
-	void approvalCanBeRevokedWhenErpTurnsOutToHaveRejectedEverything() {
+	/** 접수로 풀어 실행이 성공으로 끝난 뒤 ERP가 거절했음을 알게 돼 접수된 업체가 없으면 승인을 철회할 수 있다. */
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	void approvalCanBeRevokedWhenErpTurnsOutToHaveReceivedNothing(boolean v16NeverSent) {
 		UnknownSetup s = setupAllThreeUnknown();
+		Map<UUID, String> resolveKeys = new LinkedHashMap<>(Map.of(s.v14ReceiptId(), RESOLVE_KEY_1, s.v01ReceiptId(), RESOLVE_KEY_2));
+		if (v16NeverSent) {
+			jdbc.sql("UPDATE venfit.handoff_receipt SET status = 'FAILED' WHERE handoff_receipt_id = ?").param(s.v16ReceiptId()).update();
+		}
+		else {
+			resolveKeys.put(s.v16ReceiptId(), RESOLVE_KEY_3);
+		}
 		failSubmissions = false;
 		List.of("V14", "V01", "V16").forEach(code -> submissionOverrides.put(code, Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_BLOCKED")));
 		onSubmissionsLookup = () -> {
 			failSubmissions = true;
-			CompletableFuture.runAsync(() -> Map.of(s.v14ReceiptId(), RESOLVE_KEY_1, s.v01ReceiptId(), RESOLVE_KEY_2, s.v16ReceiptId(), RESOLVE_KEY_3)
+			CompletableFuture.runAsync(() -> resolveKeys
 				.forEach((receiptId, key) -> handoffs.resolveUnknown(s.draft().draftId(), receiptId, key,
 						new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000999", null, true, "ERP 화면에서 접수번호 확인 완료")))).join();
+			assertThat(jdbc.sql("SELECT status FROM venfit.execution").query(String.class).single()).isEqualTo("SUCCEEDED");
 			failSubmissions = false;
 		};
 		handoffs.reconcileForUser(s.draft().draftId());

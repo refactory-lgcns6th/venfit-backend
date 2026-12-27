@@ -617,10 +617,10 @@ public class Handoffs {
 			return new RevokeOutcome(false, new RevokeResponse(existingWithdrawn, "WITHDRAWN"));
 		}
 
-		// 접수로 푼 뒤 ERP가 모두 거절한 것으로 밝혀져도 끝난 실행의 상태는 바뀌지 않으므로 접수를 보고 판단한다.
+		// 접수로 푼 뒤 ERP가 거절한 것으로 밝혀져도 끝난 실행의 상태는 바뀌지 않으므로, 접수된 업체가 남았는지 보고 판단한다.
 		String execStatus = jdbc.sql("""
-				SELECT CASE WHEN (SELECT bool_and(r.status = 'REJECTED') FROM venfit.handoff_receipt r WHERE r.execution_id = e.execution_id)
-				            THEN 'REJECTED' ELSE e.status END
+				SELECT CASE WHEN (SELECT bool_and(r.status IN ('REJECTED', 'FAILED')) FROM venfit.handoff_receipt r WHERE r.execution_id = e.execution_id)
+				            THEN 'FAILED' ELSE e.status END
 				FROM venfit.execution e
 				WHERE e.tenant_id = ? AND e.approval_id = ?
 				ORDER BY e.started_at DESC, e.execution_id DESC

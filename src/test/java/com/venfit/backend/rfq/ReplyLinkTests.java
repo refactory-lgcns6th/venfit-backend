@@ -138,6 +138,22 @@ class ReplyLinkTests extends RfqApiTest {
 		assertThat(count("rfq_vendor WHERE last_reply_at IS NOT NULL AND rfq_vendor_id = '" + vendors.get(1) + "'")).isEqualTo(1);
 	}
 
+	/** 회신을 보낸 업체가 후보에 없어도 가리킨 업체의 상태를 막지 않는다. */
+	@Test
+	void aConflictingReplyDoesNotHoldTheReferencedVendor() {
+		String status = "SELECT status FROM venfit.rfq_vendor WHERE rfq_vendor_id = '" + vendors.get(0) + "'";
+		jdbc.sql("UPDATE venfit.rfq_vendor SET recipient = 'sales@hangyeol.example' WHERE sent_at IS NULL").update();
+		String mail = receive("sales@hangyeol.example", "1");
+		var candidates = read("/api/v1/received-messages/" + mail).data().path("candidateBindings");
+		assertThat(candidates.valueStream().map(c -> c.path("rfqVendorId").asString() + c.path("conflict").asString("")).toList())
+			.containsExactly(vendors.get(0) + "발신자가 다른 업체");
+		assertThat(value(status)).isEqualTo("REPLY_WAIT");
+		jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = now() - interval '1 hour' WHERE sent_at IS NOT NULL").update();
+		collector.collect();
+		assertThat(value(status)).isEqualTo("NO_REPLY");
+		assertThat(link(mail, "ACK", vendors.get(0)).status()).isEqualTo(200);
+	}
+
 	@Test
 	void anUnknownAddressDoesNotBlockTheReferencedReply() {
 		receive("new-contact@v14.example", "1");

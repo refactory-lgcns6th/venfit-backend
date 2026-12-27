@@ -30,10 +30,12 @@ class ReplyCollector {
 
 	private static final Logger log = LoggerFactory.getLogger(ReplyCollector.class);
 	private static final String SYSTEM = "SYSTEM";
-	/** 업체 v가 후보인, 아직 연결하지 않은 회신이 있는지 보는 SQL 조건. */
+	private static final String NO_SUCH_REQUEST = "0".repeat(32);
+	/** 업체 v가 후보인, 아직 연결하지 않은 회신이 있는지 보는 SQL 조건. 단서가 충돌한 후보는 담당자가 풀 방법이 없을 수 있어 뺀다. */
 	static final String UNLINKED = " " + """
-			EXISTS (SELECT 1 FROM venfit.mail_message u WHERE u.tenant_id = v.tenant_id AND u.direction = 'IN' AND u.process_status = 'LINK_WAIT'
-			        AND u.candidate_bindings @> jsonb_build_array(jsonb_build_object('rfqVendorId', v.rfq_vendor_id)))""" + " ";
+			EXISTS (SELECT 1 FROM venfit.mail_message u CROSS JOIN LATERAL jsonb_array_elements(u.candidate_bindings) b
+			        WHERE u.tenant_id = v.tenant_id AND u.direction = 'IN' AND u.process_status = 'LINK_WAIT'
+			          AND b ->> 'rfqVendorId' = CAST(v.rfq_vendor_id AS text) AND b ->> 'conflict' IS NULL)""" + " ";
 	/** 보낸 사람 주소가 업체 v의 지금 주소이거나 메일을 보낸 적이 있는 주소인지 보는 SQL 조건. */
 	private static final String FROM_VENDOR = " " + """
 			(lower(v.recipient) = lower(:sender) OR EXISTS (
@@ -244,7 +246,10 @@ class ReplyCollector {
 			return List.of();
 		}
 		try {
-			return erp.inbox(access.erpToken(false), mailboxId, since.getFirst()[0]).data().messages().stream().map(m -> "IN:" + m.messageId()).toList();
+			String token = access.erpToken(false);
+			// 메일 서버는 사업장 권한을 보지 않을 수 있다. 권한이 없으면 ERP 조회(A-04)가 403을 준다.
+			erp.findPr(token, NO_SUCH_REQUEST);
+			return erp.inbox(token, mailboxId, since.getFirst()[0]).data().messages().stream().map(m -> "IN:" + m.messageId()).toList();
 		}
 		catch (ApiException e) {
 			if (e.code() == ErrorCode.ERP_FORBIDDEN) {

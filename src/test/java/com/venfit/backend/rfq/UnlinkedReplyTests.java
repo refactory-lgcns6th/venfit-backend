@@ -81,6 +81,20 @@ class UnlinkedReplyTests extends RfqApiTest {
 		assertThat(ids(read(LIST))).containsExactly(id("10"), id("7"));
 	}
 
+	/** 메일 서버가 ERP 권한을 보지 않아도, 사업장 권한이 없는 담당자에게는 보이지 않는다. */
+	@Test
+	void repliesAreHiddenWithoutErpPermission() {
+		ADAPTER.forbidden.add("P99999");
+		String mail = LIST + "/" + id("8");
+		var body = Map.of("rfqVendorIds", List.of(value("SELECT rfq_vendor_id FROM venfit.rfq_vendor")), "replyType", "ACK");
+		login("P99999", Role.BUYER);
+		assertThat(ids(read(LIST))).isEmpty();
+		assertThat(read(mail).status()).isEqualTo(404);
+		assertThat(write(mail + "/links", null, body).status()).isEqualTo(404);
+		login("P20101", Role.BUYER);
+		assertThat(ids(read(LIST))).containsExactly(id("10"), id("8"), id("7"));
+	}
+
 	/** ERP에 물어보지 못하면 빼고 보여 주지 않고 실패로 답한다. 후보가 있는 회신은 묻지 않는다. */
 	@Test
 	void asksTheErpOnlyForRepliesWithoutCandidates() {

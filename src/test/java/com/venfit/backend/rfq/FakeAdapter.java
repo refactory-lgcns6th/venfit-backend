@@ -58,6 +58,8 @@ public class FakeAdapter {
 	volatile String submissionsJson;
 	/** 다른 사업장의 메일이라 ERP가 보여 주지 않는 것. "사번/메일 번호" */
 	final Set<String> hidden = ConcurrentHashMap.newKeySet();
+	/** 맡은 사업장의 ERP 권한이 없는 사번. 메일은 볼 수 있다. */
+	final Set<String> forbidden = ConcurrentHashMap.newKeySet();
 	volatile Runnable duringRaw;
 	volatile Runnable duringPr;
 	/** A-06의 records. DOWN이면 조회 실패 */
@@ -103,6 +105,7 @@ public class FakeAdapter {
 		inboxDown = false;
 		submissionsJson = "{\"results\":[]}";
 		hidden.clear();
+		forbidden.clear();
 		duringRaw = null;
 		duringPr = null;
 		trades = "";
@@ -142,6 +145,14 @@ public class FakeAdapter {
 		}
 		else if (path.equals("/erp/v1/submissions")) {
 			data(ex, submissionsJson);
+		}
+		else if (path.equals("/erp/v1/purchase-requests")) {
+			if (forbidden.contains(ex.getRequestHeaders().getFirst("X-ERP-Access-Token").replace("token-", ""))) {
+				error(ex, 403, "ERP_FORBIDDEN");
+			}
+			else {
+				data(ex, "{\"found\":false}");
+			}
 		}
 		else if (path.startsWith("/erp/v1/purchase-requests/")) {
 			if (duringPr != null) {

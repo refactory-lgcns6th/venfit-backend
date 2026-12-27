@@ -49,7 +49,7 @@ curl -fsS http://127.0.0.1:8090/readyz
 
 ```sh
 VDF_URL=http://127.0.0.1:8101 ./gradlew test --tests '*VdfLiveTests'
-docker build -t venfit-erp .   # build 뒤에 이 폴더에서 실행
+docker build -t venfit-erp .   # 이 폴더에서 실행. jar도 이 안에서 만든다
 docker run --rm --read-only --tmpfs /tmp --user 10001 -p 8090:8090 venfit-erp
 ```
 

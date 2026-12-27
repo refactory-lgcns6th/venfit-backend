@@ -48,7 +48,7 @@ DB에는 `common_mirror`와 `venfit` 스키마, `app_config`의 `tenant` 설정�
 ./gradlew test            # Docker 필요(PostgreSQL 컨테이너)
 ./gradlew bootJar
 java -jar build/libs/app.jar
-docker build -t venfit-sync .
+docker build -t venfit-sync .   # jar도 이 안에서 만든다
 ```
 
 성공하거나 다른 동기화가 돌고 있으면 0, 실패하면 1로 끝난다.

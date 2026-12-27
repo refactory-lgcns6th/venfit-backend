@@ -78,8 +78,22 @@ class HandoffTests {
 			String q = ex.getRequestURI().getRawQuery();
 			String code = q != null && q.startsWith("supplierCode=") ? q.substring("supplierCode=".length()) : "";
 			boolean reg = REGISTERED.getOrDefault(code, true);
-			byte[] bytes = ("{\"data\":{\"supplierCode\":\"" + code + "\",\"registered\":" + reg + ",\"tradable\":" + reg + ",\"contacts\":[]}}")
+			byte[] bytes = ("{\"data\":{\"supplierCode\":\"" + code + "\",\"registered\":" + reg + ",\"tradable\":" + reg
+					+ ",\"contactDirectorySupported\":true,\"contacts\":[]}}")
 				.getBytes(StandardCharsets.UTF_8);
+			ex.getResponseHeaders().add("Content-Type", "application/json");
+			ex.sendResponseHeaders(200, bytes.length);
+			ex.getResponseBody().write(bytes);
+			ex.close();
+		});
+		server.createContext("/erp/v1/quotations/preflight", ex -> {
+			String reqBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+			JsonNode root = mapper.readTree(reqBody);
+			List<Map<String, Object>> results = new ArrayList<>();
+			for (JsonNode q : root.path("quotes")) {
+				results.add(Map.of("supplierCode", q.path("supplierCode").asString(), "eligible", true));
+			}
+			byte[] bytes = mapper.writeValueAsBytes(Map.of("data", Map.of("results", results)));
 			ex.getResponseHeaders().add("Content-Type", "application/json");
 			ex.sendResponseHeaders(200, bytes.length);
 			ex.getResponseBody().write(bytes);

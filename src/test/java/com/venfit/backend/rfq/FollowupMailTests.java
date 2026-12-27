@@ -135,15 +135,23 @@ class FollowupMailTests extends RfqApiTest {
 		ADAPTER.otherEmail = "other@v14.example";
 		assertThat(approve(draft, key()).code()).isEqualTo("RECIPIENT_NOT_ALLOWED");
 		ADAPTER.otherEmail = null;
-		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL").update();
-		assertThat(approve(draft, key()).code()).isEqualTo("ERP_NOT_READY");
-		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = '7000000001'").update();
-
 		selectVendor();
 		assertRefused(draft, "ALREADY_SELECTED");
 		jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now()").update();
 		assertRefused(draft, "LINE_CLOSED");
 		assertThat(ADAPTER.sends()).isEmpty();
+	}
+
+	@Test
+	void missingRfqNoRejectionIsEnforcedByAdapter() {
+		String vendor = vendors.getFirst();
+		prepare(KIND, vendor);
+		Draft draft = followup(KIND, vendor);
+		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL WHERE rfq_vendor_id = ?::uuid").param(vendor).update();
+		var rejected = approve(draft, key());
+		assertThat(rejected.status()).isEqualTo(202);
+		assertThat(rejected.data().path("status").asString()).isEqualTo("REJECTED");
+		assertThat(ADAPTER.sent).hasSize(2);
 	}
 
 	private void assertRefused(Draft draft, String code) {

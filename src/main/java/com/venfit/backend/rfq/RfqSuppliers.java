@@ -9,8 +9,6 @@ import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.erpclient.ErpClient.Contact;
 import com.venfit.backend.erpclient.ErpClient.Supplier;
-import com.venfit.backend.erpclient.ErpType;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClientException;
@@ -21,21 +19,14 @@ public class RfqSuppliers {
 
 	private final JdbcClient jdbc;
 	private final ErpClient erp;
-	private final ErpType erpType;
 
-	RfqSuppliers(JdbcClient jdbc, ErpClient erp, @Value("${venfit.erp-type}") ErpType erpType) {
+	RfqSuppliers(JdbcClient jdbc, ErpClient erp) {
 		this.jdbc = jdbc;
 		this.erp = erp;
-		this.erpType = erpType;
 	}
 
 	enum RecipientCheck {
 		MATCHED, VENDOR_NOT_REGISTERED, EMAIL_NOT_MATCHED, NOT_APPLICABLE, CHECK_FAILED
-	}
-
-	/** 도담은 거래처에 이메일이 없어 담당자가 승인한 주소로 보낸다. */
-	boolean dodam() {
-		return erpType == ErpType.DODAM;
 	}
 
 	/** 평가한 사업자등록번호. 평가 기록이 없으면 업체의 등록번호가 하나일 때만 쓰고, 정하지 못하면 빈 글자다. */
@@ -53,7 +44,7 @@ public class RfqSuppliers {
 	Supplier find(String token, UUID rfqVendorId) {
 		String bizNo = bizNo(rfqVendorId);
 		if (bizNo.isEmpty()) {
-			return new Supplier(null, false, false, null, List.of());
+			return new Supplier(null, false, false, null, true, List.of());
 		}
 		try {
 			return erp.supplier(token, bizNo).data();
@@ -83,7 +74,8 @@ public class RfqSuppliers {
 	}
 
 	RecipientCheck check(Supplier supplier, List<String> to) {
-		if (dodam()) {
+		// ERP가 거래처 연락처 디렉토리를 지원하지 않으면 이메일 대조 대상이 아니다.
+		if (!supplier.contactDirectorySupported()) {
 			return RecipientCheck.NOT_APPLICABLE;
 		}
 		if (!supplier.registered()) {

@@ -24,6 +24,8 @@ import com.venfit.backend.rfq.Replies.Unlinked;
 import com.venfit.backend.rfq.RfqQueries.RfqView;
 import com.venfit.backend.rfq.RfqRequests.RfqCreate;
 import com.venfit.backend.rfq.RfqRequests.RfqCreated;
+import com.venfit.backend.rfq.RfqTargets.Choice;
+import com.venfit.backend.rfq.RfqTargets.ChoiceResult;
 import jakarta.validation.Valid;
 import java.util.List;
 import java.util.UUID;
@@ -47,6 +49,7 @@ class RfqController {
     private static final String KEY = "Idempotency-Key";
 
     private final RfqRequests requests;
+    private final RfqTargets targets;
     private final RfqQueries queries;
     private final MailDrafts drafts;
     private final NoticeDrafts notices;
@@ -58,6 +61,7 @@ class RfqController {
 
     RfqController(
             RfqRequests requests,
+            RfqTargets targets,
             RfqQueries queries,
             MailDrafts drafts,
             NoticeDrafts notices,
@@ -67,6 +71,7 @@ class RfqController {
             Documents documents,
             DeadlineDecisions deadlines) {
         this.requests = requests;
+        this.targets = targets;
         this.queries = queries;
         this.drafts = drafts;
         this.notices = notices;
@@ -75,6 +80,13 @@ class RfqController {
         this.replies = replies;
         this.documents = documents;
         this.deadlines = deadlines;
+    }
+
+    /** U-046 */
+    @PostMapping("/purchase-request-lines/{purchaseRequestLineId}/rfq-target-choices")
+    Data<ChoiceResult> choose(
+            @PathVariable UUID purchaseRequestLineId, @Valid @RequestBody Choice request) {
+        return new Data<>(targets.choose(purchaseRequestLineId, request));
     }
 
     /** U-050 */

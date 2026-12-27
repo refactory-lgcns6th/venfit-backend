@@ -20,7 +20,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.client.RestClient;
 
-/** 임시: 로그인과 토큰 교환을 대신한다. ERP용 토큰 교환 PR이 오면 temp 패키지를 통째로 지운다. */
+/** 시험과 bootTestRun에서 로그인과 토큰 교환을 대신한다. 실제 로그인은 auth의 시험이 본다. */
 @TestConfiguration
 public class TempCommon {
 
@@ -64,6 +64,11 @@ public class TempCommon {
 			@Override
 			public String erpReadToken() {
 				return token(reader, false);
+			}
+
+			@Override
+			public String renewErpToken(String refused) {
+				return refused + "-renewed";
 			}
 
 			private String token(String emp, boolean write) {

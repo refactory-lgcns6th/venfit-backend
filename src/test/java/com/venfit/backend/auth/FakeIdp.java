@@ -12,6 +12,7 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import com.nimbusds.jose.JWSAlgorithm;
@@ -48,6 +49,16 @@ class FakeIdp {
 
 	volatile String failureCode = "invalid_grant";
 
+	volatile String failureText = "";
+
+	/** 만료됐거나 로그인이 끝나 교환을 거절할 로그인 토큰. */
+	volatile String refusedLogin;
+
+	/** 거짓이면 Keycloak처럼 오류 없이 erp.write만 빼고 준다. */
+	volatile boolean erpWrite = true;
+
+	volatile List<String> erpAudience = List.of("erp-vdf");
+
 	private final HttpServer server;
 
 	private final RSAKey key;
@@ -65,8 +76,20 @@ class FakeIdp {
 		server.createContext(base + "/token", x -> {
 			var form = form(x);
 			tokenCalls.add(form);
+			if (refusedLogin != null && refusedLogin.equals(form.get("subject_token"))) {
+				reply(x, 400, "{\"error\":\"invalid_request\",\"error_description\":\"Invalid token\"}");
+				return;
+			}
 			if (failure != 0) {
-				reply(x, failure, "{\"error\":\"" + failureCode + "\"}");
+				reply(x, failure, "{\"error\":\"" + failureCode + "\",\"error_description\":\"" + failureText + "\"}");
+				return;
+			}
+			if (!form.get("grant_type").equals("authorization_code") && !form.get("grant_type").equals("refresh_token")) {
+				boolean service = form.get("grant_type").equals("client_credentials");
+				String scope = form.getOrDefault("scope", "").replace(erpWrite ? "-" : "erp.write", erpWrite ? "-" : "").strip();
+				String token = sign(claims(300).audience(erpAudience).claim("azp", form.get("client_id")).claim("scope", scope)
+					.claim("empNo", service ? "VENFIT_COMM" : empNo).jwtID("erp-" + tokenCalls.size()));
+				reply(x, 200, "{\"access_token\":\"" + token + "\",\"token_type\":\"Bearer\",\"expires_in\":300,\"scope\":\"" + scope + "\"}");
 				return;
 			}
 			reply(x, 200, "{\"access_token\":\"" + access(life) + "\",\"id_token\":\"" + sign(claims(300).audience("venfit-backend").claim("nonce", nonce))
@@ -92,10 +115,14 @@ class FakeIdp {
 		life = 300;
 		failure = 0;
 		failureCode = "invalid_grant";
+		failureText = "";
+		refusedLogin = null;
+		erpWrite = true;
+		erpAudience = List.of("erp-vdf");
 	}
 
 	private String access(int seconds) {
-		return sign(claims(seconds).claim("azp", azp).claim("realm_access", Map.of("roles", roles)));
+		return sign(claims(seconds).jwtID(UUID.randomUUID().toString()).claim("azp", azp).claim("realm_access", Map.of("roles", roles)));
 	}
 
 	private JWTClaimsSet.Builder claims(int seconds) {

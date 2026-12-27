@@ -1067,7 +1067,7 @@ public class Handoffs {
 		}
 		catch (ApiException e) {
 			int st = e.code().status;
-			if (st == 401 || st == 403 || st == 422) {
+			if (st == 401 || st == 403 || st == 422 || e.details().contains(ErpClient.NOT_PROCESSED)) {
 				return new SendOutcome(List.of(), e.code().name(), true);
 			}
 			return new SendOutcome(List.of(), e.code().name(), false);

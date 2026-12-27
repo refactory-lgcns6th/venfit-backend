@@ -560,7 +560,7 @@ public class QuoteComparisons {
 		return jdbc.sql("""
 				SELECT rv.rfq_vendor_id, rv.vendor_id, rv.latest_quote_id, rv.status,
 				       EXISTS (SELECT 1 FROM venfit.mail_message m
-				               WHERE """ + mailLinkedTo("m", "rv.rfq_vendor_id") + """
+				               WHERE\s""" + mailLinkedTo("m", "rv.rfq_vendor_id") + """
 				                 AND m.direction = 'IN' AND m.process_status = 'LINKED'
 				                 AND m.reply_type IS NOT NULL
 				                 AND NOT COALESCE(m.received_at > rv.reply_deadline, false)) AS replied
@@ -593,7 +593,7 @@ public class QuoteComparisons {
 				LEFT JOIN venfit.quote q ON q.mail_message_id = m.mail_message_id AND q.rfq_vendor_id = rv.rfq_vendor_id AND NOT""" + replaced("q") + """
 
 				WHERE m.tenant_id = ? AND m.direction = 'IN'
-				  AND """ + mailLinkedTo("m", "rv.rfq_vendor_id") + """
+				  AND\s""" + mailLinkedTo("m", "rv.rfq_vendor_id") + """
 				  AND CASE WHEN q.quote_id IS NULL
 				           THEN m.process_status = 'LINKED' AND m.reply_type IS NULL
 				                AND NOT COALESCE(m.received_at > rv.reply_deadline, false)
@@ -619,7 +619,7 @@ public class QuoteComparisons {
 				SELECT quote_id, status, final_amount, unit_price,
 				       delivery_date, lead_time_days, lead_time_basis, delivery_raw
 				FROM venfit.quote q
-				WHERE q.quote_id = ? AND q.tenant_id = ? AND """ + LATEST_SETTLED)
+				WHERE q.quote_id = ? AND q.tenant_id = ? AND\s""" + LATEST_SETTLED)
 			.params(quoteId, support.tenantId())
 			.query((rs, i) -> new ActiveQuote(
 					rs.getObject("quote_id", UUID.class),

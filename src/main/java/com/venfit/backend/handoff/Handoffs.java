@@ -1526,7 +1526,8 @@ public class Handoffs {
 						|| ("RECEIVED".equals(r.status()) && Boolean.FALSE.equals(r.matched())));
 			boolean anyReceived = evalRows.stream().anyMatch(r -> "RECEIVED".equals(r.status()));
 
-			if (allReceivedAndMatched && TransferDrafts.settled(jdbc, evalRows, TransferDrafts.parseBuyerExcluded(context).keySet())) {
+			if (allReceivedAndMatched && TransferDrafts.settled(jdbc, evalRows, TransferDrafts.parseBuyerExcluded(context).keySet())
+					&& !TransferDrafts.wrongInErp(jdbc, draftId, context)) {
 				newDraftStatus = "DONE";
 			}
 			// 모두 접수됐어도 그사이 새 회신이 왔으면 담당자가 정정하거나 그 업체를 뺄 때까지 열어 둔다.

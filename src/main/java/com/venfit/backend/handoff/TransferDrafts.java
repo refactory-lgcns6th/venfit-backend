@@ -564,6 +564,24 @@ public class TransferDrafts {
 			.single();
 	}
 
+	/** 추가 묶음의 업체 중 앞 묶음까지 통틀어 ERP에 마지막으로 접수된 것이 보낸 것과 다른 업체가 있는지. 있으면 그 업체를 뺐어도 정정해야 끝난다. */
+	static boolean wrongInErp(JdbcClient jdbc, UUID draftId, Map<String, Object> context) {
+		Set<UUID> scope = parseScopeVendorIds(context);
+		return scope != null && jdbc.sql("""
+				SELECT EXISTS (SELECT 1 FROM (
+				    SELECT DISTINCT ON (r.rfq_vendor_id) r.matched
+				    FROM venfit.handoff_receipt r
+				    JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
+				    JOIN venfit.draft d ON d.draft_id = dv.draft_id
+				    WHERE d.purchase_request_line_id = (SELECT purchase_request_line_id FROM venfit.draft WHERE draft_id = ?)
+				      AND d.kind = 'ERP_TRANSFER' AND r.rfq_vendor_id = ANY(?) AND r.status = 'RECEIVED'
+				    ORDER BY r.rfq_vendor_id, d.created_at DESC, dv.version_no DESC, r.created_at DESC, r.handoff_receipt_id DESC) last
+				WHERE last.matched IS NOT TRUE)""")
+			.params(draftId, scope.toArray(UUID[]::new))
+			.query(Boolean.class)
+			.single();
+	}
+
 	private static Set<UUID> parseScopeVendorIds(Map<String, Object> context) {
 		if (!(context.get("scopeVendorIds") instanceof List<?> list)) {
 			return null;
@@ -882,9 +900,8 @@ public class TransferDrafts {
 		// 접수된 업체라도 새 회신을 확인하는 중이면 그 견적으로 정정할 수 있으므로 끝내지 않는다. 기다리지 않으려면 담당자가 그 업체를 뺀다.
 		boolean completeNow = !counted.isEmpty()
 				&& counted.stream().allMatch(r -> "RECEIVED".equals(r.status()) && Boolean.TRUE.equals(r.matched()))
-				&& settled(jdbc, counted, parseBuyerExcluded(updatedContext).keySet());
+				&& settled(jdbc, counted, parseBuyerExcluded(updatedContext).keySet()) && !wrongInErp(jdbc, draftId, updatedContext);
 		// 추가 묶음의 업체가 새 회신 확인 때문에 잠깐 빠진 것이면 닫지 않고 기다린다. 앞 묶음에서 늦게 접수된 업체는 더 보낼 것이 없다.
-		// ERP에 다르게 접수된 견적이 남아 있으면 뺐어도 정정해야 끝난다.
 		Set<UUID> scope = parseScopeVendorIds(updatedContext);
 		Set<UUID> buyerExcluded = parseBuyerExcluded(updatedContext).keySet();
 		List<ReceiptState> receivedElsewhere = scope == null ? List.of() : lastReceived.stream()
@@ -894,7 +911,8 @@ public class TransferDrafts {
 		boolean closeNow = targetsEmpty && counted.isEmpty() && isSelected(line.lineId(), tenantId)
 				&& (scope == null || scope.stream().allMatch(v -> buyerExcluded.contains(v)
 						|| receivedElsewhere.stream().anyMatch(r -> v.equals(r.rfqVendorId())))
-						&& receivedElsewhere.stream().allMatch(r -> Boolean.TRUE.equals(r.matched())) && settled(jdbc, receivedElsewhere, buyerExcluded));
+						&& settled(jdbc, receivedElsewhere, buyerExcluded))
+				&& !wrongInErp(jdbc, draftId, updatedContext);
 
 		if (completeNow) {
 			jdbc.sql("""

@@ -78,12 +78,18 @@
 
 - 화면은 POST·PUT·PATCH·DELETE마다 쿠키 `XSRF-TOKEN`의 값을 헤더 `X-XSRF-TOKEN`에 넣는다. 없거나 다르면 403이다.
 - 30분 동안 쓰지 않거나 로그인한 지 10시간이 지나면 401이다.
-- 업무 코드는 로그인한 사용자를 `Access.currentUser()`로 받는다. ERP용 토큰(`erpToken`, `erpReadToken`)은 아직 없어 503이다.
+- 업무 코드는 로그인한 사용자를 `Access.currentUser()`로 받는다. 
+- ERP를 부를 때는 `Access`에서 토큰을 받는다. 부를 때마다 새로 받고 저장하지 않는다.
+  - `erpToken(false)`, `erpToken(true)`: 로그인한 직원의 토큰을 연동한 ERP 전용으로 바꾼 것. `true`면 쓰기 권한(`erp.write`)까지 확인하고, 없으면 403 `ERP_FORBIDDEN`이다.
+  - `erpReadToken()`: 사람이 없는 조회 작업용 계정의 토큰. 로그인이 만료됐다고 이것으로 바꿔 쓰지 않는다.
+  - ERP가 401을 주면 `ErpClient`가 토큰을 새로 받아 한 번만 다시 부른다. 업무 코드에서 따로 처리하지 않는다.
 
 | 환경 변수 | 값 |
 |---|---|
 | `TENANT_ID` | 고객사 번호(UUID) |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | 로그인 서버의 발급자 주소와 클라이언트 |
+| `ERP_TYPE` | 연동한 ERP(`VDF`, `DODAM`). 어댑터와 같은 값. 기본값 `VDF` |
+| `SVC_ERP_VDF_READ_CLIENT_SECRET`, `SVC_ERP_DODAM_READ_CLIENT_SECRET` | 조회 전용 계정의 비밀 값. 연동한 ERP의 것이 없으면 서버가 뜨지 않는다 |
 | `PUBLIC_BASE_URL` | 브라우저가 보는 벤핏 주소. 예: `https://localhost:8000`. 로그인 서버에 등록된 주소여야 한다 |
 | `SESSION_ENCRYPTION_KEY` | `openssl rand -base64 32`로 만든 값. 모든 파드가 같아야 하고, 바꾸면 모두 다시 로그인한다 |
 | `ALLOWED_CLIENT_CIDRS` | 업무 API를 쓸 수 있는 사내망 대역. 밖이면 403 |

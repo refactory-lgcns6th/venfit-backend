@@ -1,8 +1,11 @@
 package com.venfit.backend.auth;
 
 
+import java.text.ParseException;
 import java.util.UUID;
 
+import com.nimbusds.jwt.JWTParser;
+import com.venfit.backend.auth.LoginSessions.Session;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
@@ -12,22 +15,25 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
+/** ERP용 토큰은 부를 때마다 새로 받고 어디에도 저장하지 않는다. */
 @Component
 class SessionAccess implements Access {
 
 	private final UUID tenantId;
 
-	SessionAccess(@Value("${venfit.tenant-id}") UUID tenantId) {
+	private final LoginSessions sessions;
+
+	private final Idp idp;
+
+	SessionAccess(@Value("${venfit.tenant-id}") UUID tenantId, LoginSessions sessions, Idp idp) {
 		this.tenantId = tenantId;
+		this.sessions = sessions;
+		this.idp = idp;
 	}
 
 	@Override
 	public CurrentUser currentUser() {
-		Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-		if (authentication != null && authentication.getPrincipal() instanceof Login login) {
-			return login.user();
-		}
-		throw new ApiException(ErrorCode.AUTH_REQUIRED, "로그인이 필요합니다.");
+		return login().user();
 	}
 
 	@Override
@@ -37,17 +43,50 @@ class SessionAccess implements Access {
 
 	@Override
 	public String erpToken(boolean write) {
-		throw notYet();
+		return idp.erpToken(loginToken(), write);
 	}
 
 	@Override
 	public String erpReadToken() {
-		throw notYet();
+		return idp.erpReadToken();
 	}
 
-	// shortcut: ERP용 토큰 교환은 이슈 69에서 넣는다. 그 전에는 ERP를 부르지 않고 멈춘다
-	private static ApiException notYet() {
-		return new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP용 토큰을 아직 받을 수 없습니다.");
+	@Override
+	public String renewErpToken(String refused) {
+		try {
+			// 우리가 방금 받아 쓴 토큰이라 서명은 다시 보지 않고 종류만 읽는다
+			var claims = JWTParser.parse(refused).getJWTClaimsSet();
+			return idp.registration().getClientId().equals(claims.getStringClaim("azp"))
+					? erpToken(Idp.canWrite(claims.getStringClaim("scope"))) : erpReadToken();
+		}
+		catch (ParseException e) {
+			throw new IllegalArgumentException("ERP용 토큰이 아닙니다."); // 토큰이 로그에 남지 않게 원인을 붙이지 않는다
+		}
+	}
+
+	/** 요청을 처리하는 동안 로그인 토큰(5분)이 만료됐으면 갱신한다. */
+	private String loginToken() {
+		Login login = login();
+		if (idp.verify(login.tokens().access()).isPresent()) {
+			return login.tokens().access();
+		}
+		Session session = sessions.touch(login.sessionId()).orElseThrow(SessionAccess::required);
+		if (idp.verify(session.tokens().access()).isEmpty()) {
+			session = sessions.renew(login.sessionId(), session, idp::refresh).orElseThrow(SessionAccess::required);
+		}
+		return session.tokens().access();
+	}
+
+	private static Login login() {
+		Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+		if (authentication != null && authentication.getPrincipal() instanceof Login login) {
+			return login;
+		}
+		throw required();
+	}
+
+	private static ApiException required() {
+		return new ApiException(ErrorCode.AUTH_REQUIRED, "로그인이 필요합니다.");
 	}
 
 }

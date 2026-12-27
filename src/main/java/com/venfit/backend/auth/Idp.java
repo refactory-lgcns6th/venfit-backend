@@ -3,6 +3,7 @@ package com.venfit.backend.auth;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -10,6 +11,8 @@ import java.util.Optional;
 import com.venfit.backend.auth.LoginSessions.Tokens;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.security.oauth2.client.endpoint.OAuth2AuthorizationCodeGrantRequest;
@@ -42,6 +45,12 @@ import org.springframework.web.client.RestTemplate;
 @Component
 class Idp {
 
+	private static final Logger log = LoggerFactory.getLogger(Idp.class);
+
+	private static final String ACCESS_TOKEN = "urn:ietf:params:oauth:token-type:access_token";
+
+	private static final String ERP_WRITE = "erp.write";
+
 	private final ClientRegistration registration;
 
 	@SuppressWarnings("removal")
@@ -50,6 +59,13 @@ class Idp {
 	private final RestClient http;
 
 	private final JwtDecoder accessTokens;
+
+	private final JwtDecoder erpTokens;
+
+	/** 연동한 ERP의 이름(erp-vdf, erp-dodam). ERP용 토큰의 aud다. */
+	private final String audience;
+
+	private final String readSecret;
 
 	@SuppressWarnings("removal") // NimbusJwtDecoder에 제한 시간을 줄 방법이 RestTemplate뿐이다
 	Idp(AuthProperties properties) {
@@ -78,6 +94,9 @@ class Idp {
 		// 로그인 토큰에는 aud가 없어, 이 백엔드에 준 토큰인지 azp로 확인한다. 만료 시각은 여유 없이 본다
 		this.accessTokens = decoder(List.of(new JwtTimestampValidator(Duration.ZERO), new JwtIssuerValidator(properties.issuer()),
 				new JwtClaimValidator<String>("azp", properties.clientId()::equals)));
+		this.erpTokens = decoder(List.of(new JwtTimestampValidator(), new JwtIssuerValidator(properties.issuer())));
+		this.audience = "erp-" + properties.erp();
+		this.readSecret = properties.readSecrets().get(properties.erp());
 	}
 
 	ClientRegistration registration() {
@@ -126,6 +145,60 @@ class Idp {
 		}
 	}
 
+	/** 직원의 로그인 토큰을 연동한 ERP 하나만 받는 토큰으로 바꾼다. */
+	String erpToken(String loginToken, boolean write) {
+		OAuth2AccessTokenResponse response;
+		try {
+			response = erpToken(registration.getClientId(), registration.getClientSecret(), Map.of(
+					"grant_type", AuthorizationGrantType.TOKEN_EXCHANGE.getValue(), "subject_token", loginToken, "subject_token_type", ACCESS_TOKEN,
+					"requested_token_type", ACCESS_TOKEN, "scope", audience + "-aud" + (write ? " " + ERP_WRITE : "")));
+		}
+		catch (OAuth2AuthorizationException e) {
+			// 토큰은 아직 살아 있어도 로그인 서버에서 로그인이 끝났으면 Keycloak은 invalid_request와 이 설명으로 거절한다.
+			// 교환 기능이 꺼져 있을 때도 같은 코드라, 다시 로그인해도 풀리지 않는 설정 문제와 설명으로 나눈다
+			if (ended(e) || "Invalid token".equals(e.getError().getDescription())) {
+				throw new ApiException(ErrorCode.AUTH_REQUIRED, "로그인이 끝났습니다. 다시 로그인해 주세요.");
+			}
+			log.error("로그인 서버가 ERP용 토큰 교환을 거절했습니다: {}", e.getError().getErrorCode());
+			throw unavailable();
+		}
+		// 권한이 없는 직원이면 로그인 서버가 오류를 내지 않고 erp.write만 빼고 준다
+		if (write && !response.getAccessToken().getScopes().contains(ERP_WRITE)) {
+			throw new ApiException(ErrorCode.ERP_FORBIDDEN, "ERP 쓰기 권한이 없습니다.");
+		}
+		return response.getAccessToken().getTokenValue();
+	}
+
+	/** 조회 전용 계정의 토큰. */
+	String erpReadToken() {
+		try {
+			return erpToken("svc-" + audience + "-read", readSecret, Map.of("grant_type", AuthorizationGrantType.CLIENT_CREDENTIALS.getValue()))
+				.getAccessToken().getTokenValue();
+		}
+		catch (OAuth2AuthorizationException e) {
+			log.error("로그인 서버가 ERP 조회 계정의 토큰을 거절했습니다: {}", e.getError().getErrorCode());
+			throw unavailable();
+		}
+	}
+
+	static boolean canWrite(String scope) {
+		return scope != null && List.of(scope.split(" ")).contains(ERP_WRITE);
+	}
+
+	private OAuth2AccessTokenResponse erpToken(String clientId, String secret, Map<String, String> form) {
+		try {
+			OAuth2AccessTokenResponse response = post("/token", clientId, secret, form).body(OAuth2AccessTokenResponse.class);
+			if (!List.of(audience).equals(erpTokens.decode(response.getAccessToken().getTokenValue()).getAudience())) {
+				log.error("로그인 서버가 준 ERP용 토큰의 대상이 {} 하나가 아닙니다. realm 설정을 확인하세요.", audience);
+				throw unavailable();
+			}
+			return response;
+		}
+		catch (JwtException | RestClientException e) {
+			throw unavailable();
+		}
+	}
+
 	void logout(Tokens tokens) {
 		try {
 			post("/logout", tokens, Map.of()).toBodilessEntity();
@@ -141,11 +214,16 @@ class Idp {
 	}
 
 	private RestClient.ResponseSpec post(String path, Tokens tokens, Map<String, String> extra) {
+		var form = new HashMap<>(extra);
+		form.put("refresh_token", tokens.refresh());
+		return post(path, registration.getClientId(), registration.getClientSecret(), form);
+	}
+
+	private RestClient.ResponseSpec post(String path, String clientId, String secret, Map<String, String> extra) {
 		MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
 		form.setAll(extra);
-		form.add("client_id", registration.getClientId());
-		form.add("client_secret", registration.getClientSecret());
-		form.add("refresh_token", tokens.refresh());
+		form.add("client_id", clientId);
+		form.add("client_secret", secret);
 		return http.post().uri(registration.getProviderDetails().getIssuerUri() + "/protocol/openid-connect" + path)
 			.contentType(MediaType.APPLICATION_FORM_URLENCODED).body(form).retrieve();
 	}

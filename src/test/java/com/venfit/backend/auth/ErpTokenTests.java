@@ -1,0 +1,226 @@
+package com.venfit.backend.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.net.InetSocketAddress;
+import java.util.Collections;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import com.sun.net.httpserver.HttpServer;
+import com.venfit.backend.auth.LoginSessions.Tokens;
+import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.CurrentUser;
+import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.erpclient.ErpClient;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+/** 로그인 토큰을 ERP용으로 바꾸고, ERP가 401을 주면 한 번만 다시 부른다. */
+@SpringBootTest
+@ExtendWith(OutputCaptureExtension.class)
+class ErpTokenTests {
+
+	static final FakeIdp IDP = new FakeIdp();
+
+	/** 어댑터가 받은 토큰과 요청 키. */
+	static final List<List<String>> CALLS = Collections.synchronizedList(new ArrayList<>());
+
+	/** 어댑터가 앞으로 401로 답할 횟수. */
+	static volatile int refusals;
+
+	@Autowired
+	Access access;
+
+	@Autowired
+	ErpClient erp;
+
+	@Autowired
+	LoginSessions sessions;
+
+	@Autowired
+	Idp idp;
+
+	@Autowired
+	JdbcClient jdbc;
+
+	@DynamicPropertySource
+	static void properties(DynamicPropertyRegistry registry) throws Exception {
+		HttpServer adapter = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		adapter.createContext("/", x -> {
+			x.getRequestBody().readAllBytes();
+			CALLS.add(List.of(x.getRequestHeaders().getFirst(ErpClient.TOKEN), String.valueOf(x.getRequestHeaders().getFirst(ErpClient.KEY))));
+			boolean refused = refusals-- > 0;
+			byte[] body = (refused ? "{\"error\":{\"code\":\"AUTH_REQUIRED\",\"message\":\"\",\"details\":[]}}" : "{\"data\":{\"prNo\":\"1\",\"lines\":[]}}").getBytes();
+			x.getResponseHeaders().add("Content-Type", "application/json");
+			x.sendResponseHeaders(refused ? 401 : 200, body.length);
+			x.getResponseBody().write(body);
+			x.close();
+		});
+		adapter.start();
+		registry.add("spring.http.serviceclient.erp.base-url", () -> "http://127.0.0.1:" + adapter.getAddress().getPort());
+		registry.add("venfit.auth.issuer", IDP::issuer);
+	}
+
+	@BeforeEach
+	void login() {
+		IDP.reset();
+		CALLS.clear();
+		refusals = 0;
+		login(300);
+		IDP.tokenCalls.clear();
+	}
+
+	@AfterEach
+	void logout() {
+		SecurityContextHolder.clearContext();
+		jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+	}
+
+	private String login(int life) {
+		IDP.life = life;
+		Tokens tokens = idp.refresh(new Tokens("", "refresh-0"));
+		IDP.life = 300;
+		String id = sessions.create("P20101", tokens);
+		var login = new Login(id, new CurrentUser("P20101", Set.of(Role.BUYER)), "P20101", tokens);
+		SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(login, null, List.of()));
+		return id;
+	}
+
+	@Test
+	void employeeTokenIsExchangedForTheConnectedErpOnly() throws Exception {
+		var read = claims(access.erpToken(false));
+		assertThat(read.getAudience()).containsExactly("erp-vdf");
+		assertThat(read.getStringClaim("empNo")).isEqualTo("P20101");
+		assertThat(claims(access.erpToken(true)).getStringClaim("scope")).contains("erp.write");
+		assertThat(IDP.tokenCalls).extracting(c -> c.get("scope")).containsExactly("erp-vdf-aud", "erp-vdf-aud erp.write");
+		assertThat(IDP.tokenCalls).allSatisfy(c -> assertThat(c).containsEntry("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"));
+	}
+
+	@Test
+	void missingWriteScopeStopsBeforeTheErp() {
+		IDP.erpWrite = false;
+		assertCode(() -> access.erpToken(true), ErrorCode.ERP_FORBIDDEN);
+		assertThat(access.erpToken(false)).isNotBlank();
+	}
+
+	@Test
+	void tokenForAnotherErpIsNotUsed() {
+		IDP.erpAudience = List.of("erp-vdf", "erp-dodam");
+		assertCode(() -> access.erpToken(false), ErrorCode.ERP_UNAVAILABLE);
+		assertCode(access::erpReadToken, ErrorCode.ERP_UNAVAILABLE);
+	}
+
+	@Test
+	void workWithoutAPersonUsesTheReadOnlyAccount() throws Exception {
+		SecurityContextHolder.clearContext();
+		assertThat(claims(access.erpReadToken()).getStringClaim("empNo")).isEqualTo("VENFIT_COMM");
+		assertThat(IDP.tokenCalls).singleElement().satisfies(c -> assertThat(c).containsEntry("client_id", "svc-erp-vdf-read").doesNotContainKey("scope"));
+		assertCode(() -> access.erpToken(false), ErrorCode.AUTH_REQUIRED);
+	}
+
+	@Test
+	void refusedCallIsRetriedOnceWithTheSameKeyAndKindOfToken() throws Exception {
+		refusals = 1;
+		erp.createPr(access.erpToken(true), "key-1", new ErpClient.PrCreate("P20101", List.of()));
+		assertThat(CALLS).hasSize(2).extracting(c -> c.get(1)).containsOnly("key-1");
+		assertThat(CALLS.get(1).get(0)).isNotEqualTo(CALLS.get(0).get(0));
+		assertThat(claims(CALLS.get(1).get(0)).getStringClaim("scope")).contains("erp.write");
+
+		CALLS.clear();
+		refusals = 1;
+		erp.pr(access.erpReadToken(), "1");
+		assertThat(claims(CALLS.get(1).get(0)).getStringClaim("azp")).isEqualTo("svc-erp-vdf-read");
+	}
+
+	@Test
+	void secondRefusalIsNotALoginProblem() {
+		refusals = 5;
+		String token = access.erpToken(false);
+		assertCode(() -> erp.pr(token, "1"), ErrorCode.ERP_UNAVAILABLE);
+		assertThat(CALLS).hasSize(2);
+	}
+
+	@Test
+	void endedLoginIsNotReplacedByTheReadOnlyAccount() {
+		String token = access.erpToken(false);
+		refusals = 5;
+		IDP.failure = 400;
+		IDP.failureCode = "invalid_request";
+		IDP.failureText = "Invalid token";
+		assertCode(() -> erp.pr(token, "1"), ErrorCode.AUTH_REQUIRED);
+		assertThat(CALLS).hasSize(1);
+		assertThat(IDP.tokenCalls).noneMatch(c -> c.get("grant_type").equals("client_credentials"));
+	}
+
+	@Test
+	void loginTokenExpiredDuringTheRequestIsRenewed() {
+		String id = login(-1);
+		assertThat(access.erpToken(false)).isNotBlank();
+		assertThat(IDP.tokenCalls).extracting(c -> c.get("grant_type")).contains("refresh_token");
+		login(-1);
+		sessions.delete(((Login) SecurityContextHolder.getContext().getAuthentication().getPrincipal()).sessionId());
+		assertCode(() -> access.erpToken(false), ErrorCode.AUTH_REQUIRED);
+		assertThat(sessions.touch(id)).isPresent();
+	}
+
+	@Test
+	void brokenIdpIsNotALoginProblem() {
+		IDP.failure = 500;
+		assertCode(() -> access.erpToken(false), ErrorCode.ERP_UNAVAILABLE);
+		assertCode(access::erpReadToken, ErrorCode.ERP_UNAVAILABLE);
+		IDP.failure = 401;
+		IDP.failureCode = "invalid_client";
+		assertCode(() -> access.erpToken(false), ErrorCode.ERP_UNAVAILABLE);
+		IDP.failure = 400;
+		IDP.failureCode = "invalid_request";
+		IDP.failureText = "Standard token exchange is not enabled for the requested client";
+		assertCode(() -> access.erpToken(false), ErrorCode.ERP_UNAVAILABLE);
+	}
+
+	@Test
+	void unknownErpOrMissingSecretStopsTheServer() {
+		assertThatThrownBy(() -> properties("SAP", Map.of("sap", "x"))).isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> properties("DODAM", Map.of("vdf", "x", "dodam", ""))).isInstanceOf(IllegalArgumentException.class);
+		assertThat(properties("DODAM", Map.of("dodam", "x")).erp()).isEqualTo("dodam");
+	}
+
+	@Test
+	void erpTokensStayOutOfTheLog(CapturedOutput output) {
+		refusals = 5;
+		String token = access.erpToken(true);
+		assertCode(() -> erp.pr(token, "1"), ErrorCode.ERP_UNAVAILABLE);
+		CALLS.forEach(c -> assertThat(output.getAll()).doesNotContain(c.get(0)));
+	}
+
+	private static AuthProperties properties(String erp, Map<String, String> secrets) {
+		return new AuthProperties("", "", "", "", "", List.of(), List.of(), erp, secrets);
+	}
+
+	private static JWTClaimsSet claims(String token) throws Exception {
+		return SignedJWT.parse(token).getJWTClaimsSet();
+	}
+
+	private static void assertCode(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, ErrorCode code) {
+		assertThatThrownBy(call).isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(code));
+	}
+
+}

@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 
+import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
 import org.slf4j.MDC;
@@ -22,7 +23,7 @@ import tools.jackson.databind.json.JsonMapper;
 class ErpClientConfig {
 
 	@Bean
-	RestClientHttpServiceGroupConfigurer erpGroup(JsonMapper json) {
+	RestClientHttpServiceGroupConfigurer erpGroup(JsonMapper json, Access access) {
 		return groups -> groups.filterByName("erp").forEachClient((group, client) -> client
 			.requestInterceptor((request, body, next) -> {
 				String trace = MDC.get("trace_id");
@@ -31,6 +32,14 @@ class ErpClientConfig {
 				}
 				boolean mail = request.getURI().getPath().startsWith("/mail/");
 				try {
+					ClientHttpResponse response = next.execute(request, body);
+					String token = request.getHeaders().getFirst(ErpClient.TOKEN);
+					if (response.getStatusCode().value() != 401 || token == null) {
+						return response;
+					}
+					// 401은 ERP가 일을 시작하기 전에 거절한 것이라 쓰기도 같은 요청 키로 다시 불러도 된다. 한 번만 한다
+					response.close();
+					request.getHeaders().set(ErpClient.TOKEN, access.renewErpToken(token));
 					return next.execute(request, body);
 				}
 				catch (IOException e) {
@@ -44,6 +53,10 @@ class ErpClientConfig {
 
 	/** 어댑터가 준 공통 오류 코드를 그대로 올린다. 모르는 4xx 코드는 거절로, 읽을 수 없으면 결과를 모르는 것으로 본다. */
 	private static ApiException error(JsonMapper json, boolean mail, ClientHttpResponse response) throws IOException {
+		if (response.getStatusCode().value() == 401) {
+			// 새로 받은 토큰도 거절했다. 직원의 로그인 문제가 아니므로 다시 로그인하라고 하지 않는다
+			return new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP가 벤핏의 인증을 받아들이지 않았습니다.");
+		}
 		try (InputStream body = response.getBody()) {
 			var error = json.readTree(body).path("error");
 			String code = error.path("code").asString("");

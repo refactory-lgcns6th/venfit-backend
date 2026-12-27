@@ -48,6 +48,13 @@ class FakeIdp {
 
 	volatile String failureCode = "invalid_grant";
 
+	volatile String failureText = "";
+
+	/** 거짓이면 Keycloak처럼 오류 없이 erp.write만 빼고 준다. */
+	volatile boolean erpWrite = true;
+
+	volatile List<String> erpAudience = List.of("erp-vdf");
+
 	private final HttpServer server;
 
 	private final RSAKey key;
@@ -66,7 +73,15 @@ class FakeIdp {
 			var form = form(x);
 			tokenCalls.add(form);
 			if (failure != 0) {
-				reply(x, failure, "{\"error\":\"" + failureCode + "\"}");
+				reply(x, failure, "{\"error\":\"" + failureCode + "\",\"error_description\":\"" + failureText + "\"}");
+				return;
+			}
+			if (!form.get("grant_type").equals("authorization_code") && !form.get("grant_type").equals("refresh_token")) {
+				boolean service = form.get("grant_type").equals("client_credentials");
+				String scope = form.getOrDefault("scope", "").replace(erpWrite ? "-" : "erp.write", erpWrite ? "-" : "").strip();
+				String token = sign(claims(300).audience(erpAudience).claim("azp", form.get("client_id")).claim("scope", scope)
+					.claim("empNo", service ? "VENFIT_COMM" : empNo).jwtID("erp-" + tokenCalls.size()));
+				reply(x, 200, "{\"access_token\":\"" + token + "\",\"token_type\":\"Bearer\",\"expires_in\":300,\"scope\":\"" + scope + "\"}");
 				return;
 			}
 			reply(x, 200, "{\"access_token\":\"" + access(life) + "\",\"id_token\":\"" + sign(claims(300).audience("venfit-backend").claim("nonce", nonce))
@@ -92,6 +107,9 @@ class FakeIdp {
 		life = 300;
 		failure = 0;
 		failureCode = "invalid_grant";
+		failureText = "";
+		erpWrite = true;
+		erpAudience = List.of("erp-vdf");
 	}
 
 	private String access(int seconds) {

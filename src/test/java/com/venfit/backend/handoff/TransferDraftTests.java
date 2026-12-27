@@ -48,6 +48,7 @@ class TransferDraftTests {
 	static volatile boolean failSupplierLookup;
 	static volatile boolean failPrLookup;
 	static volatile boolean prReady = true;
+	static volatile boolean lineDeleted;
 	static volatile boolean requireRfqNo = true;
 	static volatile String omitPreflight;
 	static final AtomicInteger preflightCalls = new AtomicInteger();
@@ -122,7 +123,7 @@ class TransferDraftTests {
 			}
 			String status = prReady ? "Approved" : "Awaiting Approval";
 			String cond = prReady ? "{\"ready\":true}" : "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}";
-			String body = "{\"data\":{\"prNo\":\"0010001046\",\"lines\":[{\"lineNo\":\"00001\",\"status\":\"" + status + "\"}],\"erpCondition\":" + cond + "}}";
+			String body = "{\"data\":{\"prNo\":\"0010001046\",\"lines\":[{\"lineNo\":\"00001\",\"status\":\"" + status + "\",\"deleted\":" + lineDeleted + "}],\"erpCondition\":" + cond + "}}";
 			byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
 			ex.getResponseHeaders().add("Content-Type", "application/json");
 			ex.sendResponseHeaders(200, bytes.length);
@@ -153,6 +154,7 @@ class TransferDraftTests {
 		failSupplierLookup = false;
 		failPrLookup = false;
 		prReady = true;
+		lineDeleted = false;
 		requireRfqNo = true;
 		omitPreflight = null;
 		preflightCalls.set(0);
@@ -247,6 +249,14 @@ class TransferDraftTests {
 			.andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"))
 			.andExpect(jsonPath("$.data.erpCondition.erpStatus").value("Awaiting Approval"))
 			.andExpect(jsonPath("$.data.targets.length()").value(3));
+
+		// 구매요청은 준비됐어도 이 행이 ERP에서 삭제됐으면 보낼 수 없다.
+		prReady = true;
+		lineDeleted = true;
+		mvc.perform(get("/api/v1/purchase-request-lines/{id}/erp-transfer-targets", HandoffFixtures.LINE))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.erpCondition.ready").value(false))
+			.andExpect(jsonPath("$.data.erpCondition.reason").value("DELETED"));
 
 		// A-03 실패 -> 503
 		failPrLookup = true;

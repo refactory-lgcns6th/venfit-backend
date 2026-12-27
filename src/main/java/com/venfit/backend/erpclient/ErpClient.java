@@ -17,11 +17,13 @@ import org.springframework.web.service.annotation.PostExchange;
 /**
  * ERP·메일 어댑터 내부 규격(API 명세서 v0.6의 A-01~07·09~13).
  * 쓰기에서 ERP_UNAVAILABLE이나 MAIL_UNAVAILABLE이 나면 처리됐는지 모르는 상태다. 다시 보내지 말고 먼저 조회한다.
+ * 단, details에 NOT_PROCESSED가 있으면 ERP가 인증에서 거절해 처리하지 않은 것이 분명하다.
  */
 public interface ErpClient {
 
 	String TOKEN = "X-ERP-Access-Token";
 	String KEY = "Idempotency-Key";
+	String NOT_PROCESSED = "ERP_AUTH_REFUSED";
 
 	/** A-01 */
 	@GetExchange("/erp/v1/items")
@@ -114,7 +116,7 @@ public interface ErpClient {
 	record Closed(String at, String by, String reason) {
 	}
 
-	/** reason: NOT_APPROVED | CLOSED */
+	/** reason: NOT_APPROVED | CLOSED | DELETED */
 	record Condition(boolean ready, String reason) {
 	}
 

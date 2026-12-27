@@ -16,4 +16,7 @@ public interface Access {
 	/** 사람이 없는 조회 작업용. 쓰기에는 쓸 수 없다. */
 	String erpReadToken();
 
+	/** ERP가 401로 거절한 토큰과 같은 종류를 새로 받는다. 직원 토큰을 조회 작업용으로 바꾸지 않는다. */
+	String renewErpToken(String refused);
+
 }

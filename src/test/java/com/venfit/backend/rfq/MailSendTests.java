@@ -260,7 +260,7 @@ class MailSendTests extends RfqApiTest {
 	@Test
 	void rejectedOrFailedMailCanBeApprovedAgain() {
 		Draft draft = draft();
-		for (String mode : List.of("422 VALIDATION_FAILED", "FAILED")) {
+		for (String mode : List.of("422 VALIDATION_FAILED", "401 AUTH_REQUIRED", "FAILED")) {
 			ADAPTER.send = mode;
 			var reply = approve(draft, key());
 			assertThat(reply.data().path("status").asString()).isEqualTo(mode.equals("FAILED") ? "FAILED" : "REJECTED");

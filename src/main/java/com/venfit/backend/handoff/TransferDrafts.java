@@ -149,7 +149,7 @@ public class TransferDrafts {
 		for (VendorCandidate v : input.selectedVendors()) {
 			String resolvedCode = resolvedCodes.get(v.rfqVendorId());
 			ErpClient.PreflightResult check = preflightBySupplier.get(resolvedCode);
-			if (check != null && !check.eligible()) {
+			if (!check.eligible()) {
 				String reason = (check.reason() == null || check.reason().isBlank()) ? "ERP_NOT_READY" : check.reason();
 				throw new ApiException(ErrorCode.ERP_NOT_READY, "ERP 전송 사전 조건이 충족되지 않았습니다.", List.of(reason));
 			}
@@ -240,7 +240,7 @@ public class TransferDrafts {
 				continue;
 			}
 			ErpClient.PreflightResult check = preflightBySupplier.get(resolvedCode);
-			if (check != null && !check.eligible()) {
+			if (!check.eligible()) {
 				String reason = (check.reason() == null || check.reason().isBlank()) ? "ERP_NOT_READY" : check.reason();
 				excluded.add(new ExcludedItem(v.rfqVendorId(), v.vendorName(), v.quoteId(), reason));
 				excludedJson.add(excludedEntry(v.rfqVendorId(), v.vendorName(), v.quoteId(), reason, false));
@@ -604,6 +604,9 @@ public class TransferDrafts {
 				if (r != null && r.supplierCode() != null) {
 					bySupplier.put(r.supplierCode(), r);
 				}
+			}
+			if (!quotes.stream().allMatch(q -> bySupplier.containsKey(q.supplierCode()))) {
+				throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 견적 전송 사전 확인 결과에 빠진 업체가 있습니다.");
 			}
 			return bySupplier;
 		}

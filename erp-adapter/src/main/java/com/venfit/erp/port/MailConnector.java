@@ -6,14 +6,13 @@ import com.venfit.erp.port.ErpModels.MailSend;
 
 public interface MailConnector {
 
-	String id();
+    String id();
 
-	MailResult send(String token, String idempotencyKey, MailSend request);
+    MailResult send(String token, String idempotencyKey, MailSend request);
 
-	MailResult status(String token, String messageId);
+    MailResult status(String token, String messageId);
 
-	Inbox inbox(String token, String mailboxId, String since);
+    Inbox inbox(String token, String mailboxId, String since);
 
-	byte[] raw(String token, String messageId);
-
+    byte[] raw(String token, String messageId);
 }

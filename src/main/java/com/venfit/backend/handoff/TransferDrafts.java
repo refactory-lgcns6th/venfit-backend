@@ -371,10 +371,10 @@ public class TransferDrafts {
 		String erpStatus = prDetail.status() == null ? erpLine.status() : prDetail.status();
 		boolean ready = prDetail.erpCondition() != null && prDetail.erpCondition().ready();
 		String reason = prDetail.erpCondition() == null ? null : prDetail.erpCondition().reason();
-		if (ready && Boolean.TRUE.equals(erpLine.deleted())) {
-			// 삭제된 행의 사유는 명세에 없어 어댑터가 모든 행이 삭제됐을 때 주는 값과 같게 둔다.
+		if (Boolean.TRUE.equals(erpLine.deleted())) {
+			// 다른 행이 남아 구매요청은 준비됐어도 이 행은 보낼 수 없다.
 			ready = false;
-			reason = "NOT_APPROVED";
+			reason = "DELETED";
 		}
 
 		return new TransferTargetsResponse(

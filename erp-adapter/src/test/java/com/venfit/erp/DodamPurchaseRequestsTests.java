@@ -291,7 +291,7 @@ class DodamPurchaseRequestsTests {
 		detail().andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.lines[0].deleted").value(true))
 			.andExpect(jsonPath("$.data.erpCondition.ready").value(false))
-			.andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"));
+			.andExpect(jsonPath("$.data.erpCondition.reason").value("DELETED"));
 
 		scenario = Scenario.ONE_DELETED;
 		detail().andExpect(status().isOk())

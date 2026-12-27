@@ -352,7 +352,7 @@ class PurchaseRequestsTests {
 			.andExpect(jsonPath("$.data.lines[0].status").value("Approved"))
 			.andExpect(jsonPath("$.data.lines[0].deleted").value(true))
 			.andExpect(jsonPath("$.data.erpCondition.ready").value(false))
-			.andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"));
+			.andExpect(jsonPath("$.data.erpCondition.reason").value("DELETED"));
 		// 남은 행이 있으면 남은 행만으로 정한다.
 		scenario = Scenario.ONE_DELETED;
 		detail(NUMBER).andExpect(status().isOk())

@@ -203,10 +203,13 @@ class DodamErpConnector implements ErpConnector {
 		List<PrDetailLine> lines = linesNode.valueStream().map(DodamErpConnector::detailLine).toList();
 		boolean allDeleted = lines.stream().allMatch(line -> Boolean.TRUE.equals(line.deleted()));
 		Map<String, Object> condition;
-		if (closed != null) {
+		if (allDeleted) {
+			condition = Map.of("ready", false, "reason", "DELETED");
+		}
+		else if (closed != null) {
 			condition = Map.of("ready", false, "reason", "CLOSED");
 		}
-		else if ("approved".equals(status) && !allDeleted) {
+		else if ("approved".equals(status)) {
 			condition = Map.of("ready", true);
 		}
 		else {

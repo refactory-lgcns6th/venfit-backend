@@ -160,7 +160,7 @@ public class FakeAdapter {
 			}
 			switch (pr) {
 				case "APPROVED" -> pr(ex, last, LINES, "{\"ready\":true}");
-				case "DELETED" -> pr(ex, last, LINES.replace("\"00001\"", "\"00001\",\"deleted\":true"), "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}");
+				case "DELETED" -> pr(ex, last, LINES.replace("\"00001\"", "\"00001\",\"deleted\":true"), "{\"ready\":false,\"reason\":\"DELETED\"}");
 				case "NO_LINE" -> pr(ex, last, "", "{\"ready\":true}");
 				case "DOWN" -> error(ex, 503, "ERP_UNAVAILABLE");
 				default -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}");

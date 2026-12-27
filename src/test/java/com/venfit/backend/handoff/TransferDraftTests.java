@@ -256,7 +256,7 @@ class TransferDraftTests {
 		mvc.perform(get("/api/v1/purchase-request-lines/{id}/erp-transfer-targets", HandoffFixtures.LINE))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.erpCondition.ready").value(false))
-			.andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"));
+			.andExpect(jsonPath("$.data.erpCondition.reason").value("DELETED"));
 
 		// A-03 실패 -> 503
 		failPrLookup = true;

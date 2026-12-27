@@ -63,6 +63,7 @@ class TransferReconcileTests {
     static final List<String> submissionTokens = new CopyOnWriteArrayList<>();
     static final List<String> supplierAndPreflightTokens = new CopyOnWriteArrayList<>();
     static volatile boolean forbidLookups;
+    static volatile boolean forbidPreflight;
     static final Map<String, Map<String, Object>> submissionOverrides = new ConcurrentHashMap<>();
     static final Map<String, Map<String, Object>> lastSentByKey = new ConcurrentHashMap<>();
 
@@ -99,6 +100,10 @@ class TransferReconcileTests {
                 ex -> {
                     supplierAndPreflightTokens.add(
                             ex.getRequestHeaders().getFirst("X-ERP-Access-Token"));
+                    if (forbidPreflight) {
+                        forbidden(ex);
+                        return;
+                    }
                     String reqBody =
                             new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                     JsonNode root = mapper.readTree(reqBody);
@@ -297,6 +302,8 @@ class TransferReconcileTests {
         submissionTokens.clear();
         supplierAndPreflightTokens.clear();
         forbidLookups = false;
+        forbidPreflight = false;
+        TempCommon.loginEnded = false;
         submissionOverrides.clear();
         lastSentByKey.clear();
         TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
@@ -304,6 +311,7 @@ class TransferReconcileTests {
 
     @AfterEach
     void restore() {
+        TempCommon.loginEnded = false;
         TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
     }
 
@@ -594,6 +602,14 @@ class TransferReconcileTests {
                         new TransferDrafts.PatchDraftRequest(List.of()));
         assertThat(supplierAndPreflightTokens).containsOnly("token-P20101");
 
+        forbidPreflight = true;
+        mvc.perform(
+                        patch("/api/v1/erp-transfers/{draftId}", draft.draftId())
+                                .header("If-Match", patched.payloadHash())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"excluded\":[]}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
         forbidLookups = true;
         mvc.perform(
                         patch("/api/v1/erp-transfers/{draftId}", draft.draftId())
@@ -621,6 +637,13 @@ class TransferReconcileTests {
                                 .header("Idempotency-Key", "00000000000000000000000000000125"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
+
+        TempCommon.loginEnded = true;
+        mvc.perform(
+                        post("/api/v1/erp-transfers/{draftId}/reconcile", draft.draftId())
+                                .header("Idempotency-Key", "00000000000000000000000000000126"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
     }
 
     @Test

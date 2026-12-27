@@ -25,7 +25,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** ERP 견적 접수 확인(A-09 대사) 및 선택적 배경 폴링. 대사는 조회 전용 토큰으로 하고, 쓰기 토큰은 절대 쓰지 않는다. */
+/**
+ * ERP 견적 접수 확인(A-09 대사) 및 선택적 배경 폴링. 구매 담당자가 시작한 대사는 본인의 조회용 토큰을, 나머지는 조회 전용 계정을 쓴다. 쓰기 토큰은 절대 쓰지
+ * 않는다.
+ */
 @Service
 public class TransferReconciler {
 

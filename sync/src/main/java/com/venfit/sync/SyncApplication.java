@@ -9,15 +9,14 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 @ConfigurationPropertiesScan
 public class SyncApplication {
 
-	public static void main(String[] args) {
-		if (args.length > 0) {
-			// 같은 이미지를 쓰는 graph-sync 작업이 업체 표 동기화를 돌리지 않게 막는다
-			System.err.println("아직 없는 작업: " + args[0]);
-			System.exit(2);
-		}
-		var context = SpringApplication.run(SyncApplication.class, args);
-		boolean ok = context.getBean(MirrorSync.class).run();
-		System.exit(SpringApplication.exit(context, () -> ok ? 0 : 1));
-	}
-
+    public static void main(String[] args) {
+        if (args.length > 0) {
+            // 같은 이미지를 쓰는 graph-sync 작업이 업체 표 동기화를 돌리지 않게 막는다
+            System.err.println("아직 없는 작업: " + args[0]);
+            System.exit(2);
+        }
+        var context = SpringApplication.run(SyncApplication.class, args);
+        boolean ok = context.getBean(MirrorSync.class).run();
+        System.exit(SpringApplication.exit(context, () -> ok ? 0 : 1));
+    }
 }

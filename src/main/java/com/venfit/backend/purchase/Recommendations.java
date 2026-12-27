@@ -73,7 +73,7 @@ class Recommendations {
                                 )
                                 SELECT r.mirror_version, jsonb_build_object(
                                     'evalRunId', r.eval_run_id, 'trigger', r.trigger, 'status', r.status, 'result', r.result,
-                                    'noneReason', r.none_reason, 'shownRounds', r.shown_rounds, 'fallbackAckAt', r.fallback_ack_at,
+                                    'noneReason', r.none_reason, 'shownRounds', r.shown_rounds, 'fallbackAckAt', to_char(r.fallback_ack_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
                                     'hasMore', EXISTS (SELECT 1 FROM candidates c WHERE c.status = 'RECOMMENDABLE' AND c.shown_round IS NULL),
                                     'isFallbackModel', EXISTS (
                                         SELECT 1 FROM venfit.task_run t JOIN venfit.llm_usage u USING (tenant_id, task_run_id)

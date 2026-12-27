@@ -80,6 +80,32 @@ class PrSubmissionTests extends RfqApiTest {
                 .isEqualTo(resultAfterAgent.data());
         assertThat(read(recommendation + "?evalRunId=" + UUID.randomUUID()).status())
                 .isEqualTo(404);
+
+        jdbc.sql(
+                        "UPDATE venfit.eval_run SET fallback_ack_at = '2026-12-27T10:02:03+09:00', fallback_ack_by = 'P20101'")
+                .update();
+        assertThat(read(recommendation).data().path("runs").get(0).path("fallbackAckAt").asString())
+                .isEqualTo("2026-12-27T01:02:03.000000Z");
+    }
+
+    @Test
+    void endsAsRejectedWhenErpRefusesTheTokenBeforeProcessing() {
+        ADAPTER.refusePrToken = true;
+        assertThat(submit(key(), 1).status()).isEqualTo(202);
+        var refused = read(PR + "/submission");
+        assertThat(refused.data().path("status").asString()).isEqualTo("CORRECTION_WAIT");
+        assertThat(refused.data().path("rejectReason").asString()).isNotBlank();
+        assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isZero();
+    }
+
+    @Test
+    void recoversWhenErpRegisteredButTheResponseIsUnreadable() {
+        ADAPTER.brokenPrResponse = true;
+        assertThat(submit(key(), 1).status()).isEqualTo(202);
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("RESULT_WAIT");
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("REGISTERED");
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
     }
 
     @Test

@@ -67,7 +67,7 @@
 
 ## 구매요청 등록 이벤트와 추천 시작
 
-- `PR_EVENTS_QUEUE_URL`에 `pr-events` 큐 URL을 설정하면 발행과 추천 시작 작업이 실행된다. 에이전트 주소는 `AGENT_API_URL`, 마운트된 서비스 계정 토큰 경로는 `AGENT_API_TOKEN_FILE`로 넣는다. SQS는 AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
+- `PR_EVENTS_QUEUE_URL`에 `pr-events` 큐 URL을 설정하면 발행과 추천 시작 작업이 실행된다. 에이전트 주소는 `AGENT_API_URL`(`/agent/v1` 없이 주소만), 마운트된 서비스 계정 토큰 경로는 `AGENT_API_TOKEN_FILE`로 넣는다. SQS는 AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
 - 품목행별 추천 실행을 DB에 저장한 뒤 큐 메시지를 확인 처리한다. R-02 응답을 잃으면 같은 `taskRunId`로 시작을 다시 요청한다. 400·403·404·409·422는 바로, 그 밖의 실패는 5회 시도 뒤 실행과 추천을 `FAILED`로 끝낸다.
 - 큐의 DLQ, 최대 수신 횟수 5회, DLQ 운영 알림은 인프라에서 설정한다. 이 처리기가 담당하지 않는 이벤트는 큐에 남긴다.
 

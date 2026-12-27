@@ -72,6 +72,8 @@ public class FakeAdapter {
     volatile boolean losePrResponse;
     volatile boolean partialPrLookup;
     volatile boolean rejectPr;
+    volatile boolean refusePrToken;
+    volatile boolean brokenPrResponse;
     volatile String registeredPrKey;
     volatile String failRaw;
     volatile boolean inboxDown;
@@ -129,6 +131,8 @@ public class FakeAdapter {
         losePrResponse = false;
         partialPrLookup = false;
         rejectPr = false;
+        refusePrToken = false;
+        brokenPrResponse = false;
         registeredPrKey = null;
         failRaw = null;
         inboxDown = false;
@@ -195,10 +199,18 @@ public class FakeAdapter {
             } else if ("POST".equals(ex.getRequestMethod())) {
                 if (rejectPr) {
                     error(ex, 422, "VALIDATION_FAILED");
+                } else if (refusePrToken) {
+                    error(ex, 401, "AUTH_REQUIRED");
                 } else {
                     registeredPrKey = ex.getRequestHeaders().getFirst("Idempotency-Key");
                     if (losePrResponse) {
                         error(ex, 503, "ERP_UNAVAILABLE");
+                    } else if (brokenPrResponse) {
+                        reply(
+                                ex,
+                                200,
+                                "application/json",
+                                "{\"data\":".getBytes(StandardCharsets.UTF_8));
                     } else {
                         data(ex, PR_RECEIPT);
                     }

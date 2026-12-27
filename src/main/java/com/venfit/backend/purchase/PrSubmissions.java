@@ -18,6 +18,7 @@ import com.venfit.backend.erpclient.ErpClient.PrCreate;
 import com.venfit.backend.erpclient.ErpClient.PrCreateLine;
 import com.venfit.backend.erpclient.ErpClient.PrDetail;
 import com.venfit.backend.erpclient.ErpClient.PrDetailLine;
+import com.venfit.backend.erpclient.ErpClient.PrFound;
 import com.venfit.backend.erpclient.ErpClient.PrLine;
 import com.venfit.backend.rfq.Hashes;
 import com.venfit.backend.rfq.RfqLines;
@@ -31,6 +32,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -41,6 +44,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 @Service
 class PrSubmissions {
+
+    private static final Logger log = LoggerFactory.getLogger(PrSubmissions.class);
 
     private final Access access;
     private final JdbcClient jdbc;
@@ -162,11 +167,16 @@ class PrSubmissions {
         try {
             receipt = erp.createPr(token, key, dispatch.body()).data();
         } catch (ApiException e) {
-            String rejection =
-                    e.code() == ErrorCode.VALIDATION_FAILED || e.code() == ErrorCode.ERP_FORBIDDEN
-                            ? e.getMessage()
-                            : null;
-            unresolved(id, requester, executionId, rejection);
+            boolean rejected =
+                    e.code() == ErrorCode.VALIDATION_FAILED
+                            || e.code() == ErrorCode.ERP_FORBIDDEN
+                            || e.code() == ErrorCode.AUTH_REQUIRED
+                            || e.details().contains(ErpClient.NOT_PROCESSED);
+            unresolved(id, requester, executionId, rejected ? e.getMessage() : null);
+            return;
+        } catch (RuntimeException e) {
+            // 응답을 읽지 못했을 뿐 ERP에는 등록됐을 수 있다.
+            unresolved(id, requester, executionId, null);
             return;
         }
         if (receipt != null && present(receipt.prNo())) {
@@ -259,7 +269,9 @@ class PrSubmissions {
                 if (e.code() == ErrorCode.AUTH_REQUIRED || e.code() == ErrorCode.ERP_FORBIDDEN) {
                     throw e;
                 }
-                // ERP 조회가 실패해도 이미 확인한 등록 결과를 보존한다.
+                logReadFailure("A-03", id, e);
+            } catch (RuntimeException e) {
+                logReadFailure("A-03", id, e);
             }
         }
         Request observed = request;
@@ -300,24 +312,28 @@ class PrSubmissions {
         if (!Hashes.sha256(json.writeValueAsBytes(requestBody)).equals(request.confirmedHash())) {
             return;
         }
+        PrFound found = null;
         try {
-            var found = erp.findPr(access.erpToken(false), request.requestKey()).data();
-            if (found != null && found.found() && present(found.prNo())) {
-                var refs = references(expected, found.lines());
-                if (refs.size() == expected.size()) {
-                    registered(
-                            request.purchaseRequestId(),
-                            requester,
-                            executionId,
-                            found.prNo(),
-                            expected,
-                            refs);
-                    return;
-                }
-            }
+            found = erp.findPr(access.erpToken(false), request.requestKey()).data();
         } catch (ApiException e) {
             if (e.code() == ErrorCode.AUTH_REQUIRED || e.code() == ErrorCode.ERP_FORBIDDEN) {
                 throw e;
+            }
+            logReadFailure("A-04", request.purchaseRequestId(), e);
+        } catch (RuntimeException e) {
+            logReadFailure("A-04", request.purchaseRequestId(), e);
+        }
+        if (found != null && found.found() && present(found.prNo())) {
+            var refs = references(expected, found.lines());
+            if (refs.size() == expected.size()) {
+                registered(
+                        request.purchaseRequestId(),
+                        requester,
+                        executionId,
+                        found.prNo(),
+                        expected,
+                        refs);
+                return;
             }
         }
         jdbc.sql(
@@ -523,6 +539,15 @@ class PrSubmissions {
                         .distinct()
                         .toList();
         return statuses.size() == 1 ? statuses.getFirst() : null;
+    }
+
+    /** 조회가 실패해도 이미 확인한 결과는 보존한다. */
+    private static void logReadFailure(String api, UUID id, RuntimeException e) {
+        log.warn(
+                "ERP 구매요청 조회 실패 api={} purchaseRequestId={} error={}",
+                api,
+                id,
+                e.getClass().getSimpleName());
     }
 
     private static boolean present(String value) {

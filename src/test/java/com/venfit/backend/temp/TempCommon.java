@@ -1,15 +1,13 @@
 package com.venfit.backend.temp;
 
-
-import java.util.Map;
-import java.util.Set;
-import java.util.UUID;
-
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -24,58 +22,71 @@ import org.springframework.web.client.RestClient;
 @TestConfiguration
 public class TempCommon {
 
-	/** 시험이 바꾸는 로그인 사용자. null이면 로그인하지 않은 상태다. */
-	public static volatile CurrentUser user = new CurrentUser("P20101", Set.of(Role.BUYER));
+    /** 시험이 바꾸는 로그인 사용자. null이면 로그인하지 않은 상태다. */
+    public static volatile CurrentUser user = new CurrentUser("P20101", Set.of(Role.BUYER));
 
-	/** 로그인 화면 없이 위 사용자로 업무 API를 쓴다. */
-	@Bean
-	@Order(Ordered.HIGHEST_PRECEDENCE)
-	SecurityFilterChain open(HttpSecurity http) throws Exception {
-		return http.securityMatcher(request -> true).csrf(c -> c.disable()).authorizeHttpRequests(a -> a.anyRequest().permitAll()).build();
-	}
+    /** 로그인 화면 없이 위 사용자로 업무 API를 쓴다. */
+    @Bean
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    SecurityFilterChain open(HttpSecurity http) throws Exception {
+        return http.securityMatcher(request -> true)
+                .csrf(c -> c.disable())
+                .authorizeHttpRequests(a -> a.anyRequest().permitAll())
+                .build();
+    }
 
-	@Bean
-	@Primary
-	Access access(@Value("${venfit.tenant-id}") UUID tenant, @Value("${venfit.temp.token-url:}") String tokenUrl,
-			@Value("${venfit.temp.reader:VENFIT_COMM}") String reader) {
-		return new Access() {
-			@Override
-			public CurrentUser currentUser() {
-				if (user == null) {
-					throw new ApiException(ErrorCode.AUTH_REQUIRED, "로그인이 필요합니다.");
-				}
-				return user;
-			}
+    @Bean
+    @Primary
+    Access access(
+            @Value("${venfit.tenant-id}") UUID tenant,
+            @Value("${venfit.temp.token-url:}") String tokenUrl,
+            @Value("${venfit.temp.reader:VENFIT_COMM}") String reader) {
+        return new Access() {
+            @Override
+            public CurrentUser currentUser() {
+                if (user == null) {
+                    throw new ApiException(ErrorCode.AUTH_REQUIRED, "로그인이 필요합니다.");
+                }
+                return user;
+            }
 
-			@Override
-			public UUID tenantId() {
-				return tenant;
-			}
+            @Override
+            public UUID tenantId() {
+                return tenant;
+            }
 
-			@Override
-			public String erpToken(boolean write) {
-				CurrentUser who = currentUser();
-				if (write && !who.roles().contains(Role.BUYER) && !who.roles().contains(Role.REQUESTER)) {
-					throw new ApiException(ErrorCode.ERP_FORBIDDEN, "ERP 쓰기 권한이 없습니다.");
-				}
-				return token(who.empNo(), write);
-			}
+            @Override
+            public String erpToken(boolean write) {
+                CurrentUser who = currentUser();
+                if (write
+                        && !who.roles().contains(Role.BUYER)
+                        && !who.roles().contains(Role.REQUESTER)) {
+                    throw new ApiException(ErrorCode.ERP_FORBIDDEN, "ERP 쓰기 권한이 없습니다.");
+                }
+                return token(who.empNo(), write);
+            }
 
-			@Override
-			public String erpReadToken() {
-				return token(reader, false);
-			}
+            @Override
+            public String erpReadToken() {
+                return token(reader, false);
+            }
 
-			@Override
-			public String renewErpToken(String refused) {
-				return refused + "-renewed";
-			}
+            @Override
+            public String renewErpToken(String refused) {
+                return refused + "-renewed";
+            }
 
-			private String token(String emp, boolean write) {
-				return tokenUrl.isEmpty() ? "token-" + emp + (write ? "-write" : "")
-						: RestClient.create(tokenUrl).get().uri("?emp={e}&write={w}", emp, write ? "1" : "").retrieve().body(Map.class).get("token").toString();
-			}
-		};
-	}
-
+            private String token(String emp, boolean write) {
+                return tokenUrl.isEmpty()
+                        ? "token-" + emp + (write ? "-write" : "")
+                        : RestClient.create(tokenUrl)
+                                .get()
+                                .uri("?emp={e}&write={w}", emp, write ? "1" : "")
+                                .retrieve()
+                                .body(Map.class)
+                                .get("token")
+                                .toString();
+            }
+        };
+    }
 }

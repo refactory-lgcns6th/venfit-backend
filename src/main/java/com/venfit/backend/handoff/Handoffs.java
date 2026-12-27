@@ -500,7 +500,7 @@ public class Handoffs {
 	/** 어댑터는 접수가 없는 건도 NOT_FOUND로 돌려준다. 응답에 그 건이 없거나 모르는 상태면 확인하지 못한 것이다. */
 	private ErpLookupOutcome lookupSubmissionBestEffort(UUID handoffReceiptId) {
 		try {
-			var res = erp.submissions(access.erpReadToken(), List.of(handoffReceiptId.toString()));
+			var res = erp.submissions(access.erpToken(false), List.of(handoffReceiptId.toString()));
 			List<ErpClient.Submission> results = (res == null || res.data() == null || res.data().results() == null)
 					? List.of() : res.data().results();
 			String normalizedKey = HandoffSupport.normalizeKey(handoffReceiptId.toString());
@@ -513,6 +513,9 @@ public class Handoffs {
 			return new ErpLookupOutcome("UNAVAILABLE", null);
 		}
 		catch (RuntimeException e) {
+			if (HandoffSupport.refused(e)) {
+				throw e;
+			}
 			log.warn("수동 해소 전 ERP 접수 조회에 실패했습니다. receiptId={} 원인={}",
 					handoffReceiptId, e.getClass().getSimpleName());
 			return new ErpLookupOutcome("UNAVAILABLE", null);

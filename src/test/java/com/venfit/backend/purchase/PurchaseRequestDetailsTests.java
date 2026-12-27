@@ -9,7 +9,7 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
-import com.venfit.backend.purchase.PurchaseRequestDetails.LineStage;
+import com.venfit.backend.purchase.PurchaseRequestDetails.Line;
 import com.venfit.backend.purchase.PurchaseRequestDetails.Stage;
 import com.venfit.backend.purchase.PurchaseRequestDetails.Viewer;
 import com.venfit.backend.temp.TempCommon;
@@ -20,6 +20,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import tools.jackson.databind.json.JsonMapper;
 
 @IntegrationTest
 class PurchaseRequestDetailsTests {
@@ -30,6 +31,7 @@ class PurchaseRequestDetailsTests {
 
     @Autowired PurchaseRequestDetails details;
     @Autowired JdbcClient jdbc;
+    @Autowired JsonMapper json;
 
     @AfterEach
     void restoreUser() {
@@ -130,28 +132,89 @@ class PurchaseRequestDetailsTests {
                         .query(UUID.class)
                         .single();
         record("MAIL_SENT");
-        assertThat(details.lineStages(PR))
-                .containsExactly(
-                        new LineStage(LINE, 1, false, Stage.RFQ),
-                        new LineStage(second, 2, false, null));
-        assertThat(slowest(details.lineStages(PR))).isNull();
+        assertThat(details.lines(PR)).extracting(Line::stage).containsExactly(Stage.RFQ, null);
+        assertThat(slowest(details.lines(PR))).isNull();
 
         jdbc.sql(
                         "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED' WHERE purchase_request_line_id = ?")
                 .param(second)
                 .update();
-        assertThat(slowest(details.lineStages(PR))).isEqualTo(Stage.RFQ);
+        assertThat(slowest(details.lines(PR))).isEqualTo(Stage.RFQ);
     }
 
     @Test
-    void slowestOfClosedLinesUsesAll() {
-        assertThat(
-                        slowest(
-                                List.of(
-                                        new LineStage(LINE, 1, true, Stage.COMPARE),
-                                        new LineStage(PR, 2, true, Stage.REPLY))))
-                .isEqualTo(Stage.REPLY);
+    void closedLinesAloneStillHaveAStage() {
+        record("MAIL_SENT");
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'PR_DELETED'")
+                .update();
+        assertThat(slowest(details.lines(PR))).isEqualTo(Stage.RFQ);
         assertThat(slowest(List.of())).isNull();
+    }
+
+    @Test
+    void holdRemainsUntilBothScopesResume() {
+        assertThat(onHold()).isFalse();
+        record("HOLD");
+        assertThat(onHold()).isTrue();
+        record("HOLD", null);
+        record("RESUME");
+        assertThat(onHold()).isTrue();
+        record("RESUME", null);
+        assertThat(onHold()).isFalse();
+        record("HOLD", null);
+        assertThat(onHold()).isTrue();
+    }
+
+    @Test
+    void requesterDetailHasOnlyTheRequesterFields() {
+        login("M20101", Role.REQUESTER);
+        record("RECOMMEND_DONE");
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET conversion_evidence = '{\"kind\": \"ERP_PACK\"}'")
+                .update();
+        var body = json.valueToTree(details.requesterDetail(PR, "APPROVED"));
+        assertThat(body.propertyNames())
+                .containsExactlyInAnyOrder(
+                        "erpPrNo", "status", "erpDocStatus", "stage", "lines", "asOf");
+        assertThat(body.path("erpPrNo").asString()).isEqualTo("0010001046");
+        assertThat(body.path("status").asString()).isEqualTo("REGISTERED");
+        assertThat(body.path("erpDocStatus").asString()).isEqualTo("APPROVED");
+        assertThat(body.path("stage").asString()).isEqualTo("RECOMMEND");
+        assertThat(body.path("asOf").asString()).endsWith("Z");
+        var line = body.path("lines").path(0);
+        assertThat(line.propertyNames())
+                .containsExactlyInAnyOrder(
+                        "lineNo",
+                        "itemName",
+                        "specs",
+                        "requestedQty",
+                        "requestedUom",
+                        "erpQty",
+                        "erpUom",
+                        "conversionEvidence",
+                        "requestedDeliveryDate",
+                        "stage",
+                        "onHold");
+        assertThat(line.path("requestedQty").asString()).isEqualTo("2.000");
+        assertThat(line.path("requestedDeliveryDate").asString()).isEqualTo("2027-01-20");
+        assertThat(line.path("specs").path(0).path("name").asString()).isEqualTo("규격");
+        assertThat(line.path("conversionEvidence").path("kind").asString()).isEqualTo("ERP_PACK");
+
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = '2026-12-28T00:00:00Z', closed_reason = 'LINE_DELETED'")
+                .update();
+        var closed = json.valueToTree(details.requesterDetail(PR, null)).path("lines").path(0);
+        assertThat(closed.path("closedReason").asString()).isEqualTo("LINE_DELETED");
+        assertThat(closed.path("closedAt").asString()).isEqualTo("2026-12-28T00:00:00Z");
+    }
+
+    @Test
+    void buyerDoesNotGetTheRequesterDetail() {
+        assertThatThrownBy(() -> details.requesterDetail(PR, null))
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        e -> assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND));
     }
 
     private static void login(String empNo, Role... roles) {
@@ -166,13 +229,21 @@ class PurchaseRequestDetailsTests {
     }
 
     private Stage stage() {
-        return details.lineStages(PR).getFirst().stage();
+        return details.lines(PR).getFirst().stage();
+    }
+
+    private boolean onHold() {
+        return details.lines(PR).getFirst().onHold();
     }
 
     private void record(String kind) {
+        record(kind, LINE);
+    }
+
+    private void record(String kind, UUID lineId) {
         jdbc.sql(
                         "INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind) VALUES (?, ?, ?, ?, 'SYSTEM')")
-                .params(TENANT, PR, LINE, kind)
+                .params(TENANT, PR, lineId, kind)
                 .update();
     }
 

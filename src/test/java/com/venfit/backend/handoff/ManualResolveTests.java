@@ -36,6 +36,9 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
@@ -168,7 +171,7 @@ class ManualResolveTests {
 			for (String k : keys) {
 				Map<String, Object> sent = lastSentByKey.get(k);
 				String supplier = sent == null ? "V14" : sent.get("supplierCode").toString();
-				Map<String, Object> override = submissionOverrides.get(supplier);
+				Map<String, Object> override = submissionOverrides.getOrDefault(k, submissionOverrides.get(supplier));
 				if (override != null) {
 					Map<String, Object> item = new LinkedHashMap<>(override);
 					item.put("transferKey", k);
@@ -284,13 +287,13 @@ class ManualResolveTests {
 			.param(s.v16ReceiptId()).query(Integer.class).single()).isZero();
 	}
 
-	/** V16을 판 번호 없이 접수로 푼 뒤 수정 견적을 받아 정정 새 판을 만든다. */
-	private JsonNode patchAfterResolvingWithoutRevision(UnknownSetup s) throws Exception {
+	/** V16을 ERP 확인 없이 접수로 푼 뒤 수정 견적을 받아 정정 새 판을 만든다. */
+	private JsonNode patchAfterResolvingWithoutRevision(UnknownSetup s, Integer enteredRevision) throws Exception {
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/receipts/{receiptId}/resolve", s.draft().draftId(), s.v16ReceiptId())
 				.header("Idempotency-Key", RESOLVE_KEY_1)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(new Handoffs.ManualResolveRequest(
-						"CONFIRMED_RECEIVED", "8000000999", null, true, "ERP 화면에서 접수번호와 금액 일치 확인 완료"))))
+						"CONFIRMED_RECEIVED", "8000000999", enteredRevision, true, "ERP 화면에서 접수번호와 금액 일치 확인 완료"))))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.erpRevision").isEmpty());
 		// 전송이 끝난 묶음도 접수된 견적이 바뀌면 정정 대기로 돌아온다.
@@ -393,7 +396,7 @@ class ManualResolveTests {
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.receiptStatus").value("RECEIVED"))
 			.andExpect(jsonPath("$.data.receiptNo").value("8000000777"))
-			.andExpect(jsonPath("$.data.erpRevision").value(2))
+			.andExpect(jsonPath("$.data.erpRevision").isEmpty())
 			.andExpect(jsonPath("$.data.matched").value(true))
 			.andExpect(jsonPath("$.data.draftStatus").value("DONE"))
 			.andExpect(jsonPath("$.data.erpLookupStatus").value("UNAVAILABLE"));
@@ -403,6 +406,7 @@ class ManualResolveTests {
 				WHERE target_type = 'HANDOFF_RECEIPT' AND target_id = ?""")
 			.param(s.v16ReceiptId()).query(String.class).single();
 		assertThat(json.readTree(detailJson).path("erp_lookup_status").asString()).isEqualTo("UNAVAILABLE");
+		assertThat(json.readTree(detailJson).path("entered_revision").asInt()).isEqualTo(2);
 	}
 
 	@Test
@@ -517,9 +521,10 @@ class ManualResolveTests {
 			.andReturn().getResponse().getContentAsString();
 		String hashV2 = json.readTree(v2Body).path("data").path("payloadHash").asString();
 
-		// U-131(reapprove)도 즉시 풀려 재전송 후 DONE 도달
+		// U-131(reapprove)도 즉시 풀려 재전송 후 DONE 도달. ERP는 미접수로 푼 건을 여전히 모른다.
 		dropOnSend = false;
 		submissionOverrides.clear();
+		submissionOverrides.put(s.v16ReceiptId().toString(), Map.of("status", "NOT_FOUND"));
 		mvc.perform(post("/api/v1/erp-transfers/{draftId}/approve", s.draft().draftId())
 				.header("Idempotency-Key", "33333333333333333333333333333333")
 				.contentType(MediaType.APPLICATION_JSON)
@@ -828,10 +833,13 @@ class ManualResolveTests {
 		assertNotReceivedRefused(s, 503, "ERP_UNAVAILABLE");
 	}
 
-	@Test
-	void correctionAfterResolvingWithoutRevisionFillsRevisionFromErp() throws Exception {
+	/** 담당자가 판 번호를 틀리게 적었어도 정정에는 ERP의 값을 쓴다. */
+	@ParameterizedTest
+	@NullSource
+	@ValueSource(ints = 9)
+	void correctionAfterUnconfirmedResolveUsesReceiptFromErp(Integer enteredRevision) throws Exception {
 		UnknownSetup s = setupPartialWithV16Unknown();
-		JsonNode patched = patchAfterResolvingWithoutRevision(s);
+		JsonNode patched = patchAfterResolvingWithoutRevision(s, enteredRevision);
 		assertThat(patched.path("targets")).hasSize(1); // ERP가 V16을 여전히 모르므로 V14만
 		assertThat(patched.path("excluded").get(0).path("rfqVendorId").asString()).isEqualTo(s.fixtures().rv16().toString());
 		assertThat(patched.path("excluded").get(0).path("reason").asString()).isEqualTo("ERP_NOT_READY");
@@ -879,6 +887,44 @@ class ManualResolveTests {
 		assertThat(row.get("status")).isEqualTo("RECEIVED");
 		assertThat(row.get("receipt_no")).isNotNull();
 		assertThat(row.get("reject_reason")).isNull();
+	}
+
+	/** 미접수로 푼 뒤 ERP가 늦게 접수했으면 재승인이 다시 보내지 않고 접수로 되돌린다. */
+	@Test
+	void reapproveDoesNotResendWhatErpReceivedAfterManualNotReceived() {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		handoffs.resolveUnknown(s.draft().draftId(), s.v16ReceiptId(), RESOLVE_KEY_1,
+				new Handoffs.ManualResolveRequest("CONFIRMED_NOT_RECEIVED", null, null, null, "ERP 견적 목록에서 미접수 확인 완료"));
+		var v2 = transferDrafts.patchForBuyer(s.draft().draftId(), s.draft().payloadHash(), new TransferDrafts.PatchDraftRequest(List.of()));
+		assertThat(v2.targets()).hasSize(1);
+		var request = new Handoffs.ReapproveRequest(v2.versionNo(), v2.payloadHash());
+		int sent = lastSentByKey.size();
+		dropOnSend = false;
+
+		// 접수 여부를 모르면 보내지 않는다.
+		failSubmissions = true;
+		assertReapproveRefused(s, request, ErrorCode.ERP_UNAVAILABLE);
+		failSubmissions = false;
+		submissionOverrides.put("V16", Map.of("status", "UNKNOWN"));
+		assertReapproveRefused(s, request, ErrorCode.ERP_UNAVAILABLE);
+
+		submissionOverrides.put("V16", Map.of("status", "RECEIVED", "receiptNo", "8000000888", "revision", 1));
+		assertReapproveRefused(s, request, ErrorCode.ALREADY_COMPLETED);
+		assertThat(lastSentByKey).hasSize(sent);
+		assertThat(jdbc.sql("SELECT status || ' ' || receipt_no || ' ' || matched FROM venfit.handoff_receipt WHERE handoff_receipt_id = ?")
+			.param(s.v16ReceiptId()).query(String.class).single()).isEqualTo("RECEIVED 8000000888 true");
+		assertThat(jdbc.sql("SELECT to_status FROM venfit.work_record WHERE target_type = 'HANDOFF_RECEIPT' AND target_id = ? ORDER BY work_record_id")
+			.param(s.v16ReceiptId()).query(String.class).list()).containsExactly("FAILED", "RECEIVED");
+
+		// 전송 대상을 다시 확인하면 보낼 것이 없어 끝난다.
+		assertThat(transferDrafts.patchForBuyer(s.draft().draftId(), v2.payloadHash(), new TransferDrafts.PatchDraftRequest(List.of())).targets()).isEmpty();
+		assertThat(jdbc.sql("SELECT status FROM venfit.draft WHERE draft_id = ?").param(s.draft().draftId()).query(String.class).single()).isEqualTo("DONE");
+	}
+
+	private void assertReapproveRefused(UnknownSetup s, Handoffs.ReapproveRequest request, ErrorCode code) {
+		assertThatThrownBy(() -> handoffs.reapprove(s.draft().draftId(), "33333333333333333333333333333333", request))
+			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(code));
+		assertThat(jdbc.sql("SELECT count(*) FROM venfit.execution").query(Integer.class).single()).isEqualTo(1);
 	}
 
 	@Test

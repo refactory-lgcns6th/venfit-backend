@@ -81,6 +81,49 @@ public class TransferReconciler {
 		}
 	}
 
+	/** 담당자가 미접수로 푼 접수를 A-09로 다시 물어 ERP가 접수했으면 접수로 되돌린다. 하나라도 확인하지 못하면 ERP_UNAVAILABLE. */
+	boolean restoreLateReceipts(UUID lineId, List<UUID> rfqVendorIds) {
+		UUID tenantId = support.tenantId();
+		List<ReconcileScope> scopes = tx.execute(s -> jdbc.sql("""
+				SELECT d.draft_id, dv.draft_version_id, dv.content::text AS content,
+				       r.handoff_receipt_id, r.rfq_vendor_id, r.execution_id, r.status, r.matched
+				FROM venfit.handoff_receipt r
+				JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
+				JOIN venfit.draft d ON d.draft_id = dv.draft_id
+				WHERE d.purchase_request_line_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'
+				  AND r.rfq_vendor_id = ANY(?)
+				  AND r.status = 'FAILED' AND r.reject_reason = 'MANUAL_CONFIRMED_NOT_RECEIVED'""")
+			.params(lineId, tenantId, rfqVendorIds.toArray(UUID[]::new))
+			.query((rs, i) -> new ReconcileScope(
+					new DraftMeta(rs.getObject("draft_id", UUID.class), lineId, rs.getObject("draft_version_id", UUID.class), rs.getString("content")),
+					List.of(new TargetReceipt(rs.getObject("handoff_receipt_id", UUID.class), rs.getObject("rfq_vendor_id", UUID.class),
+							rs.getObject("execution_id", UUID.class), rs.getString("status"), rs.getObject("matched", Boolean.class)))))
+			.list());
+		if (scopes.isEmpty()) {
+			return false;
+		}
+		List<ErpClient.Submission> submissions = fetchSubmissions(access.erpReadToken(),
+				scopes.stream().map(s -> s.targets().getFirst().receiptId().toString()).toList());
+		Map<String, String> statuses = new LinkedHashMap<>();
+		submissions.forEach(s -> statuses.put(HandoffSupport.normalizeKey(s.transferKey()), String.valueOf(s.status())));
+		boolean restored = false;
+		boolean unknown = false;
+		for (ReconcileScope scope : scopes) {
+			String status = statuses.get(HandoffSupport.normalizeKey(scope.targets().getFirst().receiptId().toString()));
+			if ("RECEIVED".equals(status)) {
+				tx.executeWithoutResult(s -> applySubmissions(scope, submissions, tenantId));
+				restored = true;
+			}
+			else if (!"REJECTED".equals(status) && !"NOT_FOUND".equals(status)) {
+				unknown = true;
+			}
+		}
+		if (unknown && !restored) {
+			throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "미접수로 풀었던 견적의 ERP 접수 여부를 확인하지 못했습니다. 조회가 되면 다시 시도해 주세요.");
+		}
+		return restored;
+	}
+
 	/** 배경 실행 대상 행을 SKIP LOCKED + 30초 리스로 선점해 트랜잭션 밖에서 A-09를 부르고 결과를 반영한다. */
 	void reconcilePending() {
 		UUID tenantId = support.tenantId();
@@ -263,6 +306,11 @@ public class TransferReconciler {
 						WHERE handoff_receipt_id = ?""")
 					.params(sub.receiptNo(), sub.revision(), matched, target.receiptId())
 					.update();
+				if (receivedAfterManual) {
+					LineInfo info = support.findLine(scope.meta().lineId(), null);
+					support.appendWork(info.purchaseRequestId(), info.lineId(), "STATUS_CHANGED", "TOOL", "erp.transfer", "HANDOFF_RECEIPT",
+							target.receiptId(), "FAILED", "RECEIVED", Map.of("action", "RECEIVED_AFTER_MANUAL_RESOLVE", "draft_id", draftId.toString()));
+				}
 			}
 			else if ("REJECTED".equals(sub.status())) {
 				jdbc.sql("""

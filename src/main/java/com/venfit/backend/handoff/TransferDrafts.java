@@ -99,7 +99,7 @@ public class TransferDrafts {
 
 		SavedDraft saved = tx.execute(s -> savePatchedDraft(draftId, input.line(), tenantId,
 				buyer.empNo(), expectedHash, input.readVersionNo(), input.readStatus(),
-				built.content(), built.payloadHash(), built.excludedJson(), built.filledReceipts()));
+				built.content(), built.payloadHash(), built.excludedJson(), built.filledReceipts(), input.latestReceipts().values()));
 		return new TransferDraftResponse(saved.draftId(), saved.versionNo(), saved.payloadHash(), built.targets(), built.excluded());
 	}
 
@@ -838,7 +838,7 @@ public class TransferDrafts {
 
 	private SavedDraft savePatchedDraft(UUID draftId, LineInfo line, UUID tenantId, String buyerEmpNo,
 			String expectedHash, int readVersionNo, String readStatus, Map<String, Object> content, String payloadHash,
-			List<Map<String, Object>> excludedJson, Collection<ReceiptSummary> filledReceipts) {
+			List<Map<String, Object>> excludedJson, Collection<ReceiptSummary> filledReceipts, Collection<ReceiptSummary> latestReceipts) {
 		support.lockLine(line.lineId(), buyerEmpNo);
 		PatchDraftRow draft = loadPatchableDraft(draftId, tenantId, buyerEmpNo, true);
 		if (draft.currentVersionNo() != readVersionNo || !Objects.equals(draft.status(), readStatus)) {
@@ -883,10 +883,17 @@ public class TransferDrafts {
 		boolean completeNow = !counted.isEmpty()
 				&& counted.stream().allMatch(r -> "RECEIVED".equals(r.status()) && Boolean.TRUE.equals(r.matched()))
 				&& settled(jdbc, counted, parseBuyerExcluded(updatedContext).keySet());
-		// 추가 묶음의 업체가 새 회신 확인 때문에 잠깐 빠진 것이면 닫지 않고 기다린다.
+		// 추가 묶음의 업체가 새 회신 확인 때문에 잠깐 빠진 것이면 닫지 않고 기다린다. 앞 묶음에서 늦게 접수된 업체는 더 보낼 것이 없다.
 		Set<UUID> scope = parseScopeVendorIds(updatedContext);
+		Set<UUID> buyerExcluded = parseBuyerExcluded(updatedContext).keySet();
+		List<ReceiptState> receivedElsewhere = scope == null ? List.of() : latestReceipts.stream()
+			.filter(r -> scope.contains(r.rfqVendorId()) && !buyerExcluded.contains(r.rfqVendorId())
+					&& "RECEIVED".equals(r.status()) && Boolean.TRUE.equals(r.matched()))
+			.map(r -> new ReceiptState(r.receiptId(), r.rfqVendorId(), r.status(), r.receiptNo(), r.matched()))
+			.toList();
 		boolean closeNow = targetsEmpty && counted.isEmpty() && isSelected(line.lineId(), tenantId)
-				&& (scope == null || parseBuyerExcluded(updatedContext).keySet().containsAll(scope));
+				&& (scope == null || scope.stream().allMatch(v -> buyerExcluded.contains(v)
+						|| receivedElsewhere.stream().anyMatch(r -> v.equals(r.rfqVendorId()))) && settled(jdbc, receivedElsewhere, Set.of()));
 
 		if (completeNow) {
 			jdbc.sql("""

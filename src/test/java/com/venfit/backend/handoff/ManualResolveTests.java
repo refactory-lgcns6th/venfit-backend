@@ -921,8 +921,58 @@ class ManualResolveTests {
 		assertThat(jdbc.sql("SELECT status FROM venfit.draft WHERE draft_id = ?").param(s.draft().draftId()).query(String.class).single()).isEqualTo("DONE");
 	}
 
+	/** V16을 미접수로 풀고 빼서 묶음을 끝낸 뒤, V16만 담은 추가 묶음을 만든다. */
+	private TransferDrafts.TransferDraftResponse additionalDraftForV16(UnknownSetup s) {
+		handoffs.resolveUnknown(s.draft().draftId(), s.v16ReceiptId(), RESOLVE_KEY_1,
+				new Handoffs.ManualResolveRequest("CONFIRMED_NOT_RECEIVED", null, null, null, "ERP 견적 목록에서 미접수 확인 완료"));
+		transferDrafts.patchForBuyer(s.draft().draftId(), s.draft().payloadHash(),
+				new TransferDrafts.PatchDraftRequest(List.of(new TransferDrafts.BuyerExclusion(s.fixtures().rv16(), "나중에 보냄"))));
+		assertThat(draftStatus(s.draft().draftId())).isEqualTo("DONE");
+		return transferDrafts.createAdditionalForBuyer(HandoffFixtures.LINE, RESOLVE_KEY_2,
+				new TransferDrafts.CreateAdditionalDraftRequest(List.of(s.fixtures().rv16())));
+	}
+
+	private String draftStatus(UUID draftId) {
+		return jdbc.sql("SELECT status FROM venfit.draft WHERE draft_id = ?").param(draftId).query(String.class).single();
+	}
+
+	/** 추가 묶음의 업체가 앞 묶음에서 늦게 접수됐으면 추가 묶음은 보낼 것이 없어 닫힌다. */
+	@Test
+	void additionalDraftClosesWhenItsVendorWasReceivedLate() {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		var extra = additionalDraftForV16(s);
+		submissionOverrides.put("V16", Map.of("status", "RECEIVED", "receiptNo", "8000000888", "revision", 1));
+		assertReapproveRefused(extra.draftId(), new Handoffs.ReapproveRequest(extra.versionNo(), extra.payloadHash()), ErrorCode.ALREADY_COMPLETED);
+		assertThat(transferDrafts.patchForBuyer(extra.draftId(), extra.payloadHash(), new TransferDrafts.PatchDraftRequest(List.of())).targets()).isEmpty();
+		assertThat(draftStatus(extra.draftId())).isEqualTo("CLOSED");
+		assertThat(draftStatus(s.draft().draftId())).isEqualTo("DONE");
+	}
+
+	/** 늦게 접수된 내용이 승인본과 달라도 끝난 묶음을 다시 열지 않고, 열려 있는 추가 묶음에서 정정한다. */
+	@Test
+	void additionalDraftCorrectsWhatWasReceivedLateWithOtherContent() {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		var extra = additionalDraftForV16(s);
+		submissionOverrides.put("V16", Map.of("status", "RECEIVED", "receiptNo", "8000000888", "revision", 1, "content", Map.of("supplierCode", "V16", "finalAmount", "1.00")));
+		assertReapproveRefused(extra.draftId(), new Handoffs.ReapproveRequest(extra.versionNo(), extra.payloadHash()), ErrorCode.ALREADY_COMPLETED);
+		assertThat(jdbc.sql("SELECT status || ' ' || matched FROM venfit.handoff_receipt WHERE handoff_receipt_id = ?")
+			.param(s.v16ReceiptId()).query(String.class).single()).isEqualTo("RECEIVED false");
+		assertThat(draftStatus(s.draft().draftId())).isEqualTo("DONE");
+
+		var correction = transferDrafts.patchForBuyer(extra.draftId(), extra.payloadHash(), new TransferDrafts.PatchDraftRequest(List.of()));
+		assertThat(correction.targets()).hasSize(1);
+		submissionOverrides.clear();
+		dropOnSend = false;
+		assertThat(handoffs.reapprove(extra.draftId(), "33333333333333333333333333333333",
+				new Handoffs.ReapproveRequest(correction.versionNo(), correction.payloadHash())).status()).isEqualTo("DONE");
+	}
+
 	private void assertReapproveRefused(UnknownSetup s, Handoffs.ReapproveRequest request, ErrorCode code) {
-		assertThatThrownBy(() -> handoffs.reapprove(s.draft().draftId(), "33333333333333333333333333333333", request))
+		assertReapproveRefused(s.draft().draftId(), request, code);
+	}
+
+	private void assertReapproveRefused(UUID draftId, Handoffs.ReapproveRequest request, ErrorCode code) {
+		assertThatThrownBy(() -> handoffs.reapprove(draftId, "33333333333333333333333333333333", request))
 			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(code));
 		assertThat(jdbc.sql("SELECT count(*) FROM venfit.execution").query(Integer.class).single()).isEqualTo(1);
 	}

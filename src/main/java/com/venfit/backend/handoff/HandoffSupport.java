@@ -14,6 +14,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.UUID;
 
@@ -21,6 +22,7 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.erpclient.ErpClient;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.type.TypeReference;
@@ -214,6 +216,14 @@ class HandoffSupport {
 
 	static boolean hasSubWonFraction(BigDecimal value) {
 		return value != null && value.remainder(BigDecimal.ONE).compareTo(BigDecimal.ZERO) != 0;
+	}
+
+	/** A-03 응답에서 이 품목행을 찾는다. 없으면 ERP 상태를 확인하지 못한 것이다. */
+	static ErpClient.PrDetailLine erpLine(ErpClient.PrDetail pr, LineInfo line) {
+		return (pr.lines() == null ? List.<ErpClient.PrDetailLine>of() : pr.lines()).stream()
+			.filter(l -> Objects.equals(l.lineNo(), line.erpLineRef()))
+			.findFirst()
+			.orElseThrow(() -> new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 구매요청에서 품목행을 확인할 수 없습니다."));
 	}
 
 	static String normalizeKey(String key) {

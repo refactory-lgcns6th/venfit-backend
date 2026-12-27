@@ -245,9 +245,9 @@ class DodamQuotationTests {
 	}
 
 	@Test
-	void looksUpSubmissionsWithSiteOverrideAndBuildsVdfCompatibleContent() throws Exception {
+	void looksUpSubmissionsOfTheConfiguredSiteAndBuildsVdfCompatibleContent() throws Exception {
 		mvc.perform(get("/erp/v1/submissions").param("transferKeys", "older", "rejected", "absent")
-				.param("siteCode", "YS").header("X-ERP-Access-Token", TOKEN))
+				.param("siteCode", "IC").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.results[0].status").value("RECEIVED"))
 			.andExpect(jsonPath("$.data.results[0].supplierCode").value("V100"))
@@ -268,11 +268,49 @@ class DodamQuotationTests {
 			.andExpect(jsonPath("$.data.results[1].status").value("REJECTED"))
 			.andExpect(jsonPath("$.data.results[1].rejectReason").value("REQUEST_NOT_APPROVED"))
 			.andExpect(jsonPath("$.data.results[2].status").value("NOT_FOUND"));
-		assertEquals("/erp/purchase/sites/YS/integration-documents/quote/older", getPaths.getFirst());
+		assertEquals("/erp/purchase/sites/IC/integration-documents/quote/older", getPaths.getFirst());
 
 		mode = Mode.PR_LOOKUP_FAIL;
 		mvc.perform(get("/erp/v1/submissions").param("transferKeys", "older").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
+	}
+
+	@Test
+	void refusesSubmissionsOfAnotherSite() throws Exception {
+		mvc.perform(get("/erp/v1/submissions").param("transferKeys", "older").param("siteCode", "YS").header("X-ERP-Access-Token", TOKEN))
+			.andExpect(status().isUnprocessableContent()).andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+		assertEquals(List.of(), getPaths);
+	}
+
+	@Test
+	void rejectsUnitPriceOverErpLimitWithoutCallingErp() throws Exception {
+		send(LINE.formatted("V100", "V100", "3000000000", ",\"unitPrice\":\"1000000001.00\""))
+			.andExpect(status().isUnprocessableContent()).andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+		assertEquals(List.of(), payloads);
+		send(LINE.formatted("V100", "V100", "3000000000", ",\"unitPrice\":\"1000000000.00\"")).andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.results[0].status").value("RECEIVED"));
+	}
+
+	@Test
+	void preflightsBatchInMemory() throws Exception {
+		String preflightBody = """
+			{"prNo":"QP20261225001","quotes":[
+				{"supplierCode":"V100","lineNo":"1","rfqNo":null},
+				{"supplierCode":"V200","lineNo":"1","rfqNo":"RFQ-1"}
+			]}
+			""";
+		mvc.perform(post("/erp/v1/quotations/preflight").header("X-ERP-Access-Token", TOKEN)
+				.contentType("application/json").content(preflightBody))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.results.length()").value(2))
+			.andExpect(jsonPath("$.data.results[0].supplierCode").value("V100"))
+			.andExpect(jsonPath("$.data.results[0].eligible").value(true))
+			.andExpect(jsonPath("$.data.results[0].reason").doesNotExist())
+			.andExpect(jsonPath("$.data.results[1].supplierCode").value("V200"))
+			.andExpect(jsonPath("$.data.results[1].eligible").value(true))
+			.andExpect(jsonPath("$.data.results[1].reason").doesNotExist());
+		assertEquals(List.of(), payloads);
+		assertEquals(List.of(), getPaths);
 	}
 
 	private static String line(String supplier) {

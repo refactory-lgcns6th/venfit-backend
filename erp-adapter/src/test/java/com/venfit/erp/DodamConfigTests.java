@@ -4,8 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.venfit.erp.dodam.DodamApi;
-import com.venfit.erp.vdf.VdfApi;
+import com.venfit.erp.connector.dodam.DodamApi;
+import com.venfit.erp.connector.vdf.VdfApi;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -30,6 +30,8 @@ class DodamConfigTests {
 	@Test
 	void refusesUnsupportedErpTypeOrInvalidSiteCode() {
 		assertThrows(RuntimeException.class, () -> start("--venfit.erp.type=OTHER"));
+		assertThrows(RuntimeException.class, () -> start("--venfit.erp.connector=OTHER"));
+		assertThrows(RuntimeException.class, () -> start("--venfit.erp.connector=VDF", "--venfit.mail.connector=UNKNOWN"));
 		assertThrows(RuntimeException.class, () -> start("--venfit.erp.type=DODAM", "--venfit.erp.site-code=",
 			"--venfit.mail.address=procurement@dodam.example",
 			"--spring.http.serviceclient.dodam.base-url=http://127.0.0.1:8201",

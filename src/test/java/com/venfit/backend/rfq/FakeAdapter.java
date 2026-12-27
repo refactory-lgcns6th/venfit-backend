@@ -14,9 +14,13 @@ import java.util.regex.Pattern;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
-/** A-03·05·10~13을 흉내 낸다. VDF처럼 같은 요청 키의 메일은 한 번만 나간다. */
+/** A-03·05·09~14 및 preflight를 흉내 낸다. 같은 요청 키의 메일은 한 번만 나간다. */
 public class FakeAdapter {
+
+	private static final JsonMapper JSON = JsonMapper.builder().build();
 
 	public record Call(String method, String path, String key, String token, String body) {
 	}
@@ -31,6 +35,8 @@ public class FakeAdapter {
 	static final Map<String, String[]> SUPPLIERS = Map.of("0000001014", new String[] { "V14", "sales@v14.example" }, "0000001001",
 			new String[] { "V01", "sales@hangyeol.example" }, "0000001016", new String[] { "V16", "sales@v16.example" });
 
+	private static final String LINES = "{\"lineNo\":\"00001\"},{\"lineNo\":\"00002\"}";
+
 	public final List<Call> calls = new CopyOnWriteArrayList<>();
 	/** 요청 키별로 실제로 나간 메일 번호 */
 	final Map<String, String> sent = new ConcurrentHashMap<>();
@@ -43,13 +49,17 @@ public class FakeAdapter {
 	volatile boolean registered;
 	volatile boolean tradable;
 	volatile String otherEmail;
-	/** 도담: 거래처에 담당자가 없고 메일이 나가도 rfqNo가 없다. */
-	volatile boolean dodam;
+	public volatile boolean contactDirectorySupported;
+	/** 연락처 디렉토리 미지원·rfqNo 미발행 어댑터 동작 흉내 */
+	public volatile boolean dodam;
 	volatile String pr;
 	volatile String failRaw;
 	volatile boolean inboxDown;
+	volatile String submissionsJson;
 	/** 다른 사업장의 메일이라 ERP가 보여 주지 않는 것. "사번/메일 번호" */
 	final Set<String> hidden = ConcurrentHashMap.newKeySet();
+	/** 맡은 사업장의 ERP 권한이 없는 사번. 메일은 볼 수 있다. */
+	final Set<String> forbidden = ConcurrentHashMap.newKeySet();
 	volatile Runnable duringRaw;
 	volatile Runnable duringPr;
 	/** A-06의 records. DOWN이면 조회 실패 */
@@ -88,11 +98,14 @@ public class FakeAdapter {
 		registered = true;
 		tradable = true;
 		otherEmail = null;
+		contactDirectorySupported = true;
 		dodam = false;
 		pr = "APPROVED";
 		failRaw = null;
 		inboxDown = false;
+		submissionsJson = "{\"results\":[]}";
 		hidden.clear();
+		forbidden.clear();
 		duringRaw = null;
 		duringPr = null;
 		trades = "";
@@ -127,18 +140,34 @@ public class FakeAdapter {
 		else if (path.startsWith("/erp/v1/suppliers/")) {
 			supplier(ex, last);
 		}
+		else if (path.equals("/erp/v1/quotations/preflight")) {
+			preflight(ex, body);
+		}
+		else if (path.equals("/erp/v1/submissions")) {
+			data(ex, submissionsJson);
+		}
+		else if (path.equals("/erp/v1/purchase-requests")) {
+			if (forbidden.contains(ex.getRequestHeaders().getFirst("X-ERP-Access-Token").replace("token-", ""))) {
+				error(ex, 403, "ERP_FORBIDDEN");
+			}
+			else {
+				data(ex, "{\"found\":false}");
+			}
+		}
 		else if (path.startsWith("/erp/v1/purchase-requests/")) {
 			if (duringPr != null) {
 				duringPr.run();
 			}
 			switch (pr) {
-				case "APPROVED" -> data(ex, "{\"prNo\":\"" + last + "\",\"lines\":[],\"erpCondition\":{\"ready\":true}}");
+				case "APPROVED" -> pr(ex, last, LINES, "{\"ready\":true}");
+				case "DELETED" -> pr(ex, last, LINES.replace("\"00001\"", "\"00001\",\"deleted\":true"), "{\"ready\":false,\"reason\":\"DELETED\"}");
+				case "NO_LINE" -> pr(ex, last, "", "{\"ready\":true}");
 				case "DOWN" -> error(ex, 503, "ERP_UNAVAILABLE");
-				default -> data(ex, "{\"prNo\":\"" + last + "\",\"lines\":[],\"erpCondition\":{\"ready\":false,\"reason\":\"NOT_APPROVED\"}}");
+				default -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}");
 			}
 		}
 		else if (path.equals("/mail/v1/messages")) {
-			send(ex);
+			send(ex, body);
 		}
 		else if (path.endsWith("/raw")) {
 			String id = path.split("/")[4];
@@ -158,9 +187,33 @@ public class FakeAdapter {
 		else if (result.equals("DOWN")) {
 			error(ex, 503, "MAIL_UNAVAILABLE");
 		}
-		else {
-			data(ex, "{\"messageId\":\"" + last + "\",\"status\":\"" + result + "\",\"sentAt\":\"2026-12-26T01:02:03Z\"}");
+		else if (last.length() == 32 && !dodam) {
+			error(ex, 422, "VALIDATION_FAILED"); // VDF는 요청 키로 메일을 찾지 못한다
 		}
+		else if (last.length() == 32 && !sent.containsKey(last)) {
+			data(ex, "{\"messageId\":\"" + last + "\",\"status\":\"UNKNOWN\"}");
+		}
+		else {
+			String rfqNoField = "SENT".equals(result) && !dodam ? ",\"rfqNo\":\"700000000" + last + "\"" : "";
+			data(ex, "{\"messageId\":\"" + last + "\",\"status\":\"" + result + "\"" + rfqNoField + ",\"sentAt\":\"2026-12-26T01:02:03Z\"}");
+		}
+	}
+
+	private static void pr(HttpExchange ex, String prNo, String lines, String condition) throws IOException {
+		data(ex, "{\"prNo\":\"" + prNo + "\",\"lines\":[" + lines + "],\"erpCondition\":" + condition + "}");
+	}
+
+	private void preflight(HttpExchange ex, String body) throws IOException {
+		JsonNode root = JSON.readTree(body);
+		var items = new ArrayList<String>();
+		for (JsonNode q : root.path("quotes")) {
+			String code = q.path("supplierCode").asString();
+			String rfqNo = q.path("rfqNo").isNull() || q.path("rfqNo").isMissingNode() ? null : q.path("rfqNo").asString();
+			boolean eligible = dodam || (rfqNo != null && !rfqNo.isBlank());
+			items.add("{\"supplierCode\":\"" + code + "\",\"eligible\":" + eligible
+					+ (eligible ? "" : ",\"reason\":\"RFQ_NOT_PUBLISHED\"") + "}");
+		}
+		data(ex, "{\"results\":[" + String.join(",", items) + "]}");
 	}
 
 	private void supplier(HttpExchange ex, String bizNo) throws IOException {
@@ -168,13 +221,16 @@ public class FakeAdapter {
 			error(ex, 503, "ERP_UNAVAILABLE");
 			return;
 		}
+		boolean directory = contactDirectorySupported && !dodam;
 		String[] supplier = SUPPLIERS.get(bizNo);
-		data(ex, !registered ? "{\"registered\":false,\"tradable\":false,\"contacts\":[]}"
-				: "{\"supplierCode\":\"" + supplier[0] + "\",\"registered\":true,\"tradable\":" + tradable + ",\"contacts\":" + (dodam ? "[]}" : "[{\"contactCode\":\"S1\",\"name\":\"영업\",\"email\":\""
-						+ (otherEmail == null ? supplier[1] : otherEmail) + "\"}]}"));
+		data(ex, !registered ? "{\"registered\":false,\"tradable\":false,\"contactDirectorySupported\":" + directory + ",\"contacts\":[]}"
+				: "{\"supplierCode\":\"" + supplier[0] + "\",\"registered\":true,\"tradable\":" + tradable
+						+ ",\"contactDirectorySupported\":" + directory + ",\"contacts\":"
+						+ (!directory ? "[]}" : "[{\"contactCode\":\"S1\",\"name\":\"영업\",\"email\":\""
+								+ (otherEmail == null ? supplier[1] : otherEmail) + "\"}]}"));
 	}
 
-	private void send(HttpExchange ex) throws IOException {
+	private void send(HttpExchange ex, String body) throws IOException {
 		String key = ex.getRequestHeaders().getFirst("Idempotency-Key");
 		String mode = send;
 		if (mode.startsWith("4")) {
@@ -182,8 +238,21 @@ public class FakeAdapter {
 			error(ex, Integer.parseInt(part[0]), part[1], part.length > 2 ? "\"" + part[2] + "\"" : "");
 			return;
 		}
+		if (!dodam && !body.isBlank()) {
+			JsonNode req = JSON.readTree(body);
+			String kind = req.path("kind").asString("");
+			boolean hasRfqNo = !req.path("rfqNo").isNull() && !req.path("rfqNo").isMissingNode() && !req.path("rfqNo").asString("").isBlank();
+			if (!"RFQ".equals(kind) && !hasRfqNo) {
+				error(ex, 409, "ERP_NOT_READY");
+				return;
+			}
+		}
 		if (mode.equals("LOST")) {
 			ex.close();
+			return;
+		}
+		if (dodam && mode.equals("UNKNOWN")) {
+			data(ex, "{\"messageId\":\"" + key + "\",\"status\":\"UNKNOWN\"}"); // 도담은 메일 번호로 요청 키를 준다
 			return;
 		}
 		String id;

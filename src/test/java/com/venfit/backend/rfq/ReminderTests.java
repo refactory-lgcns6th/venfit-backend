@@ -193,7 +193,8 @@ class ReminderTests extends RfqApiTest {
 	void aReminderBeingSentIsSettledBeforeAnythingElse() {
 		run(MONDAY, "10:00");
 		Draft draft = followup(KIND, vendors.getFirst());
-		ADAPTER.send = "LOST";
+		ADAPTER.send = "QUEUED";
+		ADAPTER.result = "QUEUED";
 		String execution = approve(draft, key()).data().path("executionId").asString();
 		run(MONDAY.plusDays(1), "10:00");
 		assertThat(count("draft WHERE kind = 'REMINDER_MAIL' AND rfq_vendor_id = '" + vendors.getFirst() + "'")).isEqualTo(1);

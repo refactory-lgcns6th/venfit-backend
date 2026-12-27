@@ -133,6 +133,10 @@ public class Handoffs {
 
 	private void ensureErpReadyForSend(String erpWriteToken, LineInfo line) {
 		ErpClient.PrDetail prDetail = fetchPrForApproval(erpWriteToken, line.erpPrNo());
+		// ready는 구매요청 단위라 이 행이 ERP에서 삭제됐는지는 따로 본다.
+		if (Boolean.TRUE.equals(HandoffSupport.erpLine(prDetail, line).deleted())) {
+			throw new ApiException(ErrorCode.LINE_CLOSED, "ERP에서 삭제된 품목행입니다.");
+		}
 		if (prDetail.erpCondition() == null || !prDetail.erpCondition().ready()) {
 			String reason = prDetail.erpCondition() == null ? null : prDetail.erpCondition().reason();
 			throw new ApiException(ErrorCode.ERP_NOT_READY, "ERP 승인 조건이 충족되지 않았습니다.",
@@ -1063,7 +1067,7 @@ public class Handoffs {
 		}
 		catch (ApiException e) {
 			int st = e.code().status;
-			if (st == 401 || st == 403 || st == 422) {
+			if (st == 401 || st == 403 || st == 422 || e.details().contains(ErpClient.NOT_PROCESSED)) {
 				return new SendOutcome(List.of(), e.code().name(), true);
 			}
 			return new SendOutcome(List.of(), e.code().name(), false);

@@ -48,7 +48,7 @@ class MailTests {
 	private static final String BODY = "시험용 메일 본문";
 	private static final String KEY = "00000000000000000000000000000001";
 	private static final String POST = """
-		{"kind":"RFQ","mailboxId":"test","to":["%s"],"subject":"시험 제목","body":"%s","attachments":[],
+		{"kind":"RFQ","mailboxId":"purchase","to":["%s"],"subject":"시험 제목","body":"%s","attachments":[],
 		"rfq":{"prNo":"0010001047","lineNo":"00001","supplierCode":"V01","contactCode":"S1","currency":"KRW",
 		"replyDeadline":"2099-01-01T10:00:00+09:00"}}
 		""".formatted(RECIPIENT, BODY);
@@ -239,7 +239,7 @@ class MailTests {
 	@Test
 	void mapsOtherMailKindsAndChecksTheirRecipient() throws Exception {
 		String mail = """
-			{"kind":"%s","mailboxId":"test","to":["%s"],"subject":"제목","body":"본문","attachments":[],"rfqNo":"7000000107"}
+			{"kind":"%s","mailboxId":"purchase","to":["%s"],"subject":"제목","body":"본문","attachments":[],"rfqNo":"7000000107"}
 			""";
 		for (var kind : java.util.Map.of("REMINDER", "REMINDER", "NEGOTIATION", "NEGOTIATION", "REINQUIRY", "INQUIRY", "NOTICE", "INQUIRY").entrySet()) {
 			reset();
@@ -252,11 +252,12 @@ class MailTests {
 		assertEquals(List.of(), posts);
 	}
 
+	/** 문서는 만들어졌으므로 번호를 줘야 나중에 상태를 조회하고 이어서 보낼 수 있다. */
 	@Test
-	void mapsRepeatedCsrfRejectionToMailUnavailable() throws Exception {
+	void repeatedCsrfRejectionKeepsTheMessageId() throws Exception {
 		csrfRejection = DISPATCH;
-		send(POST).andExpect(status().isServiceUnavailable())
-			.andExpect(jsonPath("$.error.code").value("MAIL_UNAVAILABLE"));
+		send(POST).andExpect(status().isOk()).andExpect(jsonPath("$.data.messageId").value("7"))
+			.andExpect(jsonPath("$.data.status").value("UNKNOWN"));
 		assertEquals(List.of(DRAFT, APPROVE, DISPATCH, DISPATCH), posts);
 	}
 
@@ -274,7 +275,7 @@ class MailTests {
 		for (String state : List.of("pending", "failed", "unknown")) {
 			delivery = state;
 			send(POST).andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.status").value(state.equals("pending") ? "QUEUED" : state.toUpperCase(java.util.Locale.ROOT)))
+				.andExpect(jsonPath("$.data.status").value(state.equals("pending") ? "UNKNOWN" : state.toUpperCase(java.util.Locale.ROOT)))
 				.andExpect(jsonPath("$.data.rfqNo").doesNotExist());
 		}
 	}
@@ -291,25 +292,48 @@ class MailTests {
 	}
 
 	@Test
-	void refreshesOnlyMailThatHasAlreadyBeenDispatched() throws Exception {
+	void onlyTheConfiguredMailboxCanSendOrRead() throws Exception {
+		send(POST.replace("\"mailboxId\":\"purchase\"", "\"mailboxId\":\"other\"")).andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
+		mvc.perform(get("/mail/v1/mailboxes/other/messages").header("X-ERP-Access-Token", TOKEN))
+			.andExpect(status().isNotFound()).andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
+		assertEquals(List.of(), posts);
+	}
+
+	@Test
+	void statusIsReadOnlyAndReturnsRfqNoWhenSent() throws Exception {
 		mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
-			.andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("QUEUED"));
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("QUEUED"))
+			.andExpect(jsonPath("$.data.rfqNo").doesNotExist());
 		assertEquals(List.of(), posts);
 		documentState = "unknown";
 		attempts = 1;
 		mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
-			.andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SENT"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("UNKNOWN"))
 			.andExpect(jsonPath("$.data.rfqNo").doesNotExist());
-		assertEquals(List.of(DISPATCH), posts);
-		assertEquals(KEY, json.readTree(payloads.getLast()).path("approval_key").stringValue());
-		assertEquals(3, json.readTree(payloads.getLast()).path("revision").intValue());
+		assertEquals(List.of(), posts);
+		documentState = "accepted";
+		mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("SENT"))
+			.andExpect(jsonPath("$.data.rfqNo").value("7000000107"));
+		assertEquals(List.of(), posts);
 		mvc.perform(get("/mail/v1/messages/8").header("X-ERP-Access-Token", TOKEN)).andExpect(status().isNotFound());
+		mvc.perform(get("/mail/v1/mailboxes/bad mailbox/messages").header("X-ERP-Access-Token", TOKEN))
+			.andExpect(status().isUnprocessableContent())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+		send(POST.replace("\"mailboxId\":\"purchase\"", "\"mailboxId\":null"))
+			.andExpect(status().isUnprocessableContent())
+			.andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+		assertEquals(List.of(), posts);
 	}
 
 	@Test
 	void ordersIncomingMailByNumericCursorAndUsesTheVerifiedParent() throws Exception {
 		documentState = "accepted";
-		mvc.perform(get("/mail/v1/mailboxes/arbitrary/messages").param("since", "2").header("X-ERP-Access-Token", TOKEN))
+		mvc.perform(get("/mail/v1/mailboxes/purchase/messages").param("since", "2").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk()).andExpect(jsonPath("$.data.messages.length()").value(2))
 			.andExpect(jsonPath("$.data.messages[0].messageId").value("8"))
 			.andExpect(jsonPath("$.data.messages[0].inReplyTo").value("7"))
@@ -317,7 +341,7 @@ class MailTests {
 			.andExpect(jsonPath("$.data.messages[1].messageId").value("10"))
 			.andExpect(jsonPath("$.data.messages[1].inReplyTo").value(org.hamcrest.Matchers.nullValue()))
 			.andExpect(jsonPath("$.data.nextCursor").value("10"));
-		mvc.perform(get("/mail/v1/mailboxes/arbitrary/messages").param("since", "10").header("X-ERP-Access-Token", TOKEN))
+		mvc.perform(get("/mail/v1/mailboxes/purchase/messages").param("since", "10").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk()).andExpect(jsonPath("$.data.messages.length()").value(0))
 			.andExpect(jsonPath("$.data.nextCursor").value("10"));
 	}

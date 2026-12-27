@@ -146,10 +146,14 @@ class NoticeTests extends RfqApiTest {
 		ADAPTER.otherEmail = "other@v14.example";
 		assertThat(approve(draft, key()).code()).isEqualTo("RECIPIENT_NOT_ALLOWED");
 		ADAPTER.otherEmail = null;
-		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL").update();
-		assertThat(approve(draft, key()).code()).isEqualTo("ERP_NOT_READY");
 		assertThat(ADAPTER.sends()).isEmpty();
 		assertThat(count("approval a JOIN venfit.draft_version n USING (draft_version_id) WHERE n.draft_id = '" + draft.draftId() + "'")).isZero();
+		// erp_rfq_no 유무 정책은 백엔드가 아닌 어댑터가 판정한다.
+		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL").update();
+		var rejected = approve(draft, key());
+		assertThat(rejected.status()).isEqualTo(202);
+		assertThat(rejected.data().path("status").asString()).isEqualTo("REJECTED");
+		assertThat(count("approval a JOIN venfit.draft_version n USING (draft_version_id) WHERE n.draft_id = '" + draft.draftId() + "' AND a.effect_status <> 'VOID'")).isZero();
 	}
 
 	@Test
@@ -161,7 +165,10 @@ class NoticeTests extends RfqApiTest {
 		assertThat(approve(draft, key()).data().path("status").asString()).isEqualTo("FAILED");
 		assertThat(value("SELECT status FROM venfit.draft WHERE kind = 'NOTICE_MAIL'")).isEqualTo("APPROVAL_WAIT");
 		assertThat(vendor()).isEqualTo(before);
-		ADAPTER.send = "LOST";
+		ADAPTER.send = "QUEUED";
+		ADAPTER.result = "QUEUED";
+		// 통지는 삭제된 품목행에도 보낸다.
+		ADAPTER.pr = "DELETED";
 		String execution = approve(draft, key()).data().path("executionId").asString();
 		ADAPTER.send = "SENT";
 		assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");

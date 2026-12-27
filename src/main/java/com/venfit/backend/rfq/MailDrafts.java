@@ -59,8 +59,8 @@ public class MailDrafts {
 		this.jdbc = jdbc;
 		this.json = json;
 		this.internalDomains = internalDomains.stream().filter(d -> !d.isBlank()).map(d -> d.toLowerCase(Locale.ROOT)).toList();
-		if (suppliers.dodam() && this.internalDomains.isEmpty()) {
-			throw new IllegalStateException("도담은 받는 주소를 ERP와 대조하지 않으므로 venfit.mail.internal-domains(MAIL_INTERNAL_DOMAINS)가 필요합니다.");
+		if (this.internalDomains.isEmpty()) {
+			throw new IllegalStateException("사내 주소로 견적 메일이 나가지 않게 막으려면 MAIL_INTERNAL_DOMAINS가 필요합니다.");
 		}
 	}
 
@@ -339,7 +339,7 @@ public class MailDrafts {
 			.single();
 	}
 
-	/** 결과가 나올 때까지 협상을 바꾸거나 끝낼 수 없는 메일이 있는지. 철회를 요청했고 메일 번호도 없으면 다시 보내지도 확인하지도 못하므로 기다리지 않는다. 방금 보내기 시작한 것은 곧 결과가 나오므로 기다린다. */
+	/** 결과가 나올 때까지 협상을 바꾸거나 끝낼 수 없는 메일이 있는지. 철회를 요청했고 메일 번호도 없으면 다시 보내지 않고 결과도 알 수 없으므로 기다리지 않는다. 방금 보내기 시작한 것은 곧 결과가 나오므로 기다린다. */
 	public boolean sending(UUID rfqVendorId, String... kinds) {
 		return jdbc.sql("""
 				SELECT EXISTS (SELECT 1 FROM venfit.execution e JOIN venfit.draft_version n ON n.draft_version_id = e.target_id
@@ -362,9 +362,6 @@ public class MailDrafts {
 	}
 
 	RecipientCheck recipientCheck(DraftView draft) {
-		if (suppliers.dodam()) {
-			return RecipientCheck.NOT_APPLICABLE;
-		}
 		try {
 			return suppliers.check(suppliers.find(access.erpToken(false), draft.rfqVendorId()), draft.to());
 		}

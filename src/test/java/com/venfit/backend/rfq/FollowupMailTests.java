@@ -51,7 +51,7 @@ class FollowupMailTests extends RfqApiTest {
 		assertThat(approve(draft, key).data().path("status").asString()).isEqualTo("SUCCEEDED");
 		assertThat(approve(draft, key).status()).isEqualTo(202);
 		assertThat(ADAPTER.sends()).hasSize(2);
-		assertThat(ADAPTER.count("GET", "/purchase-requests/")).isZero();
+		assertThat(ADAPTER.count("GET", "/purchase-requests/")).isEqualTo(2);
 		JsonNode mail = json.readTree(ADAPTER.sends().getLast().body());
 		assertThat(mail.path("kind").asString()).isEqualTo(mailKind);
 		assertThat(mail.path("rfqNo").asString()).isEqualTo("7000000001");
@@ -93,7 +93,7 @@ class FollowupMailTests extends RfqApiTest {
 			approve(followup(KIND, vendor), key());
 		}
 		prepare(KIND, vendor);
-		ADAPTER.send = "DROP";
+		ADAPTER.send = "UNKNOWN";
 		String execution = approve(followup(KIND, vendor), key()).data().path("executionId").asString();
 		ADAPTER.send = "SENT";
 		prepare(KIND, vendor);
@@ -135,15 +135,41 @@ class FollowupMailTests extends RfqApiTest {
 		ADAPTER.otherEmail = "other@v14.example";
 		assertThat(approve(draft, key()).code()).isEqualTo("RECIPIENT_NOT_ALLOWED");
 		ADAPTER.otherEmail = null;
-		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL").update();
-		assertThat(approve(draft, key()).code()).isEqualTo("ERP_NOT_READY");
-		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = '7000000001'").update();
-
 		selectVendor();
 		assertRefused(draft, "ALREADY_SELECTED");
 		jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now()").update();
 		assertRefused(draft, "LINE_CLOSED");
 		assertThat(ADAPTER.sends()).isEmpty();
+	}
+
+	/** 구매요청이 삭제됐거나 확인하지 못하면 보내지 않는다. */
+	@ParameterizedTest
+	@ValueSource(strings = { "REINQUIRY_MAIL", "NEGOTIATION_MAIL" })
+	void isNotSentWithoutConfirmingTheErpLine(String kind) {
+		String vendor = vendors.getFirst();
+		prepare(kind, vendor);
+		Draft draft = followup(kind, vendor);
+		ADAPTER.pr = "DELETED";
+		assertThat(approve(draft, key()).code()).isEqualTo("LINE_CLOSED");
+		for (String mode : List.of("DOWN", "NO_LINE")) {
+			ADAPTER.pr = mode;
+			assertThat(approve(draft, key()).code()).as(mode).isEqualTo("ERP_UNAVAILABLE");
+		}
+		assertThat(ADAPTER.sends()).isEmpty();
+		ADAPTER.pr = "APPROVED";
+		assertThat(approve(draft, key()).data().path("status").asString()).isEqualTo("SUCCEEDED");
+	}
+
+	@Test
+	void missingRfqNoRejectionIsEnforcedByAdapter() {
+		String vendor = vendors.getFirst();
+		prepare(KIND, vendor);
+		Draft draft = followup(KIND, vendor);
+		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL WHERE rfq_vendor_id = ?::uuid").param(vendor).update();
+		var rejected = approve(draft, key());
+		assertThat(rejected.status()).isEqualTo(202);
+		assertThat(rejected.data().path("status").asString()).isEqualTo("REJECTED");
+		assertThat(ADAPTER.sent).hasSize(2);
 	}
 
 	private void assertRefused(Draft draft, String code) {

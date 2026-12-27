@@ -6,6 +6,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 
 import com.venfit.backend.common.Data;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -16,11 +17,13 @@ import org.springframework.web.service.annotation.PostExchange;
 /**
  * ERP·메일 어댑터 내부 규격(API 명세서 v0.6의 A-01~07·09~13).
  * 쓰기에서 ERP_UNAVAILABLE이나 MAIL_UNAVAILABLE이 나면 처리됐는지 모르는 상태다. 다시 보내지 말고 먼저 조회한다.
+ * 단, details에 NOT_PROCESSED가 있으면 ERP가 인증에서 거절해 처리하지 않은 것이 분명하다.
  */
 public interface ErpClient {
 
 	String TOKEN = "X-ERP-Access-Token";
 	String KEY = "Idempotency-Key";
+	String NOT_PROCESSED = "ERP_AUTH_REFUSED";
 
 	/** A-01 */
 	@GetExchange("/erp/v1/items")
@@ -50,7 +53,12 @@ public interface ErpClient {
 	/** A-06 */
 	@GetExchange("/erp/v1/suppliers/{bizNo}/transactions")
 	Data<Transactions> transactions(@RequestHeader(TOKEN) String token, @PathVariable String bizNo, @RequestParam(required = false) String itemCode,
-			@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to);
+			@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+			@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to);
+
+	/** 견적 전송 사전 적합성 확인(배치 1회 호출) */
+	@PostExchange("/erp/v1/quotations/preflight")
+	Data<PreflightResults> preflightQuotations(@RequestHeader(TOKEN) String token, @RequestBody QuotePreflight body);
 
 	/** A-07 */
 	@PostExchange("/erp/v1/quotations")
@@ -64,7 +72,7 @@ public interface ErpClient {
 	@PostExchange("/mail/v1/messages")
 	Data<MailResult> sendMail(@RequestHeader(TOKEN) String token, @RequestHeader(KEY) String key, @RequestBody MailSend body);
 
-	/** A-11. VDF는 결과 확인도 쓰기라서 구매 담당자의 erp.write 토큰이 필요하다. */
+	/** A-11. 읽기 토큰으로 조회한다. 발행된 견적요청 번호가 있으면 rfqNo를 함께 돌려준다. */
 	@GetExchange("/mail/v1/messages/{messageId}")
 	Data<MailResult> mail(@RequestHeader(TOKEN) String token, @PathVariable String messageId);
 
@@ -88,7 +96,7 @@ public interface ErpClient {
 	record PrCreate(String requester, List<PrCreateLine> lines) {
 	}
 
-	record PrCreateLine(int lineNo, String itemCode, String itemName, String spec, String qty, String unit, LocalDate desiredDate) {
+	record PrCreateLine(String lineNo, String itemCode, String itemName, String spec, String qty, String unit, LocalDate desiredDate) {
 	}
 
 	record Pr(String prNo, List<PrLine> lines) {
@@ -101,20 +109,25 @@ public interface ErpClient {
 	record PrDetail(String prNo, String status, List<PrDetailLine> lines, Closed closed, OffsetDateTime updatedAt, Condition erpCondition) {
 	}
 
-	record PrDetailLine(String lineNo, String itemCode, String itemName, String qty, String unit, LocalDate desiredDate, String status) {
+	record PrDetailLine(String lineNo, String itemCode, String itemName, String qty, String unit, LocalDate desiredDate, String status,
+			Boolean deleted) {
 	}
 
 	record Closed(String at, String by, String reason) {
 	}
 
-	/** reason: NOT_APPROVED | CLOSED */
+	/** reason: NOT_APPROVED | CLOSED | DELETED */
 	record Condition(boolean ready, String reason) {
 	}
 
 	record PrFound(boolean found, String prNo, List<PrLine> lines) {
 	}
 
-	record Supplier(String supplierCode, boolean registered, boolean tradable, String restriction, List<Contact> contacts) {
+	record Supplier(String supplierCode, boolean registered, boolean tradable, String restriction, boolean contactDirectorySupported,
+			List<Contact> contacts) {
+		public Supplier {
+			contacts = contacts == null ? List.of() : List.copyOf(contacts);
+		}
 	}
 
 	record Contact(String contactCode, String name, String email) {
@@ -146,7 +159,19 @@ public interface ErpClient {
 			String rejectReason) {
 	}
 
-	/** kind: RFQ | REMINDER | REINQUIRY | NEGOTIATION | NOTICE. VDF 견적요청은 rfq, 그 밖의 VDF 메일은 rfqNo가 필수다. */
+	record QuotePreflight(String prNo, List<PreflightQuote> quotes) {
+	}
+
+	record PreflightQuote(String supplierCode, String lineNo, String rfqNo, String vendorQuoteNo) {
+	}
+
+	record PreflightResults(List<PreflightResult> results) {
+	}
+
+	record PreflightResult(String supplierCode, boolean eligible, String reason) {
+	}
+
+	/** kind: RFQ | REMINDER | REINQUIRY | NEGOTIATION | NOTICE. 견적요청은 rfq, 후속 메일은 저장된 rfqNo를 전달한다. */
 	record MailSend(String kind, String mailboxId, List<String> to, String subject, String body, List<MailAttachment> attachments, MailRfq rfq,
 			String rfqNo) {
 	}
@@ -157,7 +182,7 @@ public interface ErpClient {
 	record MailRfq(String prNo, String lineNo, String supplierCode, String contactCode, String currency, OffsetDateTime replyDeadline) {
 	}
 
-	/** status: SENT | QUEUED | FAILED | UNKNOWN. rfqNo는 A-10, sentAt은 A-11 */
+	/** status: SENT | QUEUED | FAILED | UNKNOWN. rfqNo는 A-10·A-11, sentAt은 A-11 */
 	record MailResult(String messageId, String status, String rfqNo, OffsetDateTime sentAt) {
 	}
 

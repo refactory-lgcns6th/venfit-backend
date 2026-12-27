@@ -45,8 +45,10 @@ class ApiErrors {
 
 	private static ResponseEntity<Object> body(int status, String code, String message, List<String> details) {
 		// 메일 원문(message/rfc822)을 요청한 경우에도 오류는 JSON으로 준다.
+		String traceId = MDC.get("trace_id");
 		return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON)
-			.body(Map.of("error", Map.of("code", code, "message", message, "details", details, "traceId", MDC.get("trace_id"))));
+			.body(Map.of("error", Map.of("code", code, "message", message, "details", details,
+				"traceId", traceId == null ? "" : traceId)));
 	}
 
 }

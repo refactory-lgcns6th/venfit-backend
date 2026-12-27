@@ -135,6 +135,8 @@ class DodamMasterTests {
 			.andExpect(jsonPath("$.data.registered").value(true))
 			.andExpect(jsonPath("$.data.tradable").value(true))
 			.andExpect(jsonPath("$.data.restriction").doesNotExist())
+			.andExpect(jsonPath("$.data.contactDirectorySupported").value(false))
+			.andExpect(jsonPath("$.data.contacts").isArray())
 			.andExpect(jsonPath("$.data.contacts").isEmpty());
 		mvc.perform(get("/erp/v1/suppliers").param("supplierCode", "V470").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk())
@@ -145,6 +147,8 @@ class DodamMasterTests {
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.registered").value(false))
 			.andExpect(jsonPath("$.data.tradable").value(false))
+			.andExpect(jsonPath("$.data.contactDirectorySupported").value(false))
+			.andExpect(jsonPath("$.data.contacts").isArray())
 			.andExpect(jsonPath("$.data.supplierCode").doesNotExist());
 	}
 
@@ -159,6 +163,7 @@ class DodamMasterTests {
 			.andExpect(jsonPath("$.data.records[0].qty").value("10.000"))
 			.andExpect(jsonPath("$.data.records[0].unitPrice").value("2140.00"))
 			.andExpect(jsonPath("$.data.records[0].leadTimeDays").value(2))
+			.andExpect(jsonPath("$.data.records[0].appliedAt").value(org.hamcrest.Matchers.matchesPattern("\\d{4}-\\d{2}-\\d{2}")))
 			.andExpect(jsonPath("$.data.records[1].itemName").value("미확인"))
 			.andExpect(jsonPath("$.data.records[1].leadTimeDays").doesNotExist())
 			.andExpect(jsonPath("$.data.records[2].itemName").value("페룰 가스켓"))

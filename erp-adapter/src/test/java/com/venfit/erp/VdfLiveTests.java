@@ -62,17 +62,18 @@ class VdfLiveTests {
 		assertEquals("MULTIPLE", get("/items?spec=%CF%86", reader).path("result").stringValue());
 
 		String supplier = """
-			{"supplierCode":"V01","registered":true,"tradable":true,"contacts":[
+			{"supplierCode":"V01","registered":true,"tradable":true,"contactDirectorySupported":true,"contacts":[
 			{"contactCode":"S1","name":"한결세라믹 영업","email":"sales@hangyeol.example"}]}
 			""";
 		matches("A-05 사업자등록번호", get("/suppliers/0000001001", reader), supplier);
 		matches("A-05 거래처 코드", get("/suppliers?supplierCode=V01", reader), supplier);
 		matches("A-05 거래 제한", get("/suppliers/0000001020", reader), """
 			{"supplierCode":"V20","registered":true,"tradable":false,"restriction":"PURCHASING_BLOCKED",
+			"contactDirectorySupported":true,
 			"contacts":[{"contactCode":"S1","name":"종합상사 영업","email":"sales@v20.example"}]}
 			""");
 		matches("A-05 미등록", get("/suppliers/9999999999", reader),
-			"{\"registered\":false,\"tradable\":false,\"contacts\":[]}");
+			"{\"registered\":false,\"tradable\":false,\"contactDirectorySupported\":true,\"contacts\":[]}");
 		String transactions = "/transactions?itemCode=MAT-100110";
 		matches("A-06 거래 실적", get("/suppliers/0000001016" + transactions, reader), """
 			{"status":"FOUND","records":[{"date":"2026-07-28","itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
@@ -84,7 +85,7 @@ class VdfLiveTests {
 			"{\"status\":\"RESTRICTED\",\"records\":[]}");
 
 		String request = """
-			{"requester":"M20101","lines":[{"lineNo":1,"itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
+			{"requester":"M20101","lines":[{"lineNo":"1","itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
 			"spec":"알루미나 세라믹, φ6 x 120mm, CVD 서셉터용","qty":"2.000","unit":"EA","desiredDate":"%s"}]}
 			""".formatted(due);
 		matches("A-04 미등록", get(PURCHASE_REQUESTS + "?requestKey=" + key, requester), "{\"found\":false}");
@@ -113,7 +114,23 @@ class VdfLiveTests {
 			HttpResponse.BodyHandlers.discarding()).statusCode(), "VDF 구매요청 승인");
 		matches("A-03 승인 후", get(PURCHASE_REQUESTS + "/" + number, requester),
 			detail.formatted("Approved", "{\"ready\":true}"));
-		System.out.println("VDF 구매요청 검증 번호 " + number);
+
+		// preflight 배치 검증
+		var preflightResp = http.send(adapter("/quotations/preflight", reader)
+			.header("Content-Type", "application/json")
+			.POST(HttpRequest.BodyPublishers.ofString("""
+				{"prNo":"%s","quotes":[{"supplierCode":"V01","lineNo":"00001"},{"supplierCode":"V14","lineNo":"00001","rfqNo":"7000000107"}]}
+				""".formatted(number))).build(), HttpResponse.BodyHandlers.ofString());
+		JsonNode preflight = body(preflightResp, 200, "VDF preflight").path("data").path("results");
+		assertEquals(false, preflight.path(0).path("eligible").booleanValue());
+		assertEquals("RFQ_NOT_PUBLISHED", preflight.path(0).path("reason").stringValue());
+		assertEquals(true, preflight.path(1).path("eligible").booleanValue());
+
+		// A-14 완료 입고 조회
+		JsonNode completed = get("/completed-receipts", reader).path("receipts");
+		assertTrue(completed.isArray() && completed.size() > 0, "A-14 VDF 완료 입고 1건 이상");
+		assertTrue(completed.path(0).path("completedOn").stringValue("").matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"));
+		System.out.printf("VDF 구매요청 검증 번호 %s, A-14=%d건%n", number, completed.size());
 	}
 
 	private void matches(String label, JsonNode actual, String expected) {

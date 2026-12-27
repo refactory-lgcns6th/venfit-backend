@@ -230,7 +230,7 @@ public class TransferDrafts {
 		Map<String, ErpClient.PreflightResult> preflightBySupplier = preflight(readToken, line.erpPrNo(), preflightQuotes);
 
 		// 담당자가 판 번호 없이 접수로 푼 건을 정정하려면 ERP의 판 번호가 필요하다. 비운 채 보내면 VDF 어댑터가 묶음 전체를 거절한다.
-		Map<UUID, ReceiptSummary> filledReceipts = fillRevisions(readToken, lastReceived.values().stream()
+		Map<UUID, ReceiptSummary> filledReceipts = fillRevisions(lastReceived.values().stream()
 			.filter(r -> r.erpRevision() == null && resolvedCodes.containsKey(r.rfqVendorId())
 					&& preflightBySupplier.get(resolvedCodes.get(r.rfqVendorId())).eligible())
 			.toList());
@@ -648,12 +648,12 @@ public class TransferDrafts {
 	}
 
 	/** 판 번호를 모르는 접수를 A-09로 채운다. ERP가 접수로 답하지 않은 건은 결과에 넣지 않는다. */
-	private Map<UUID, ReceiptSummary> fillRevisions(String readToken, List<ReceiptSummary> receipts) {
+	private Map<UUID, ReceiptSummary> fillRevisions(List<ReceiptSummary> receipts) {
 		if (receipts.isEmpty()) {
 			return Map.of();
 		}
 		try {
-			var res = erp.submissions(readToken, receipts.stream().map(r -> r.receiptId().toString()).toList());
+			var res = erp.submissions(access.erpToken(false), receipts.stream().map(r -> r.receiptId().toString()).toList());
 			List<ErpClient.Submission> results = (res == null || res.data() == null || res.data().results() == null)
 					? List.of() : res.data().results();
 			Map<UUID, ReceiptSummary> filled = new LinkedHashMap<>();
@@ -669,6 +669,9 @@ public class TransferDrafts {
 			return filled;
 		}
 		catch (RuntimeException e) {
+			if (HandoffSupport.refused(e)) {
+				throw e;
+			}
 			throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 접수 상태 조회에 실패했습니다.");
 		}
 	}

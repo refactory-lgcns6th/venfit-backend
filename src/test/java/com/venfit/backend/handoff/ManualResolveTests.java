@@ -62,6 +62,7 @@ class ManualResolveTests {
 	static HttpServer server;
 	static volatile boolean dropOnSend;
 	static volatile boolean failSubmissions;
+	static volatile boolean forbidSubmissions;
 	static volatile Runnable onSubmissionsLookup;
 	static final List<String> submissionTokens = new CopyOnWriteArrayList<>();
 	static final Map<String, Map<String, Object>> submissionOverrides = new ConcurrentHashMap<>();
@@ -71,6 +72,7 @@ class ManualResolveTests {
 	static void adapter(DynamicPropertyRegistry registry) throws Exception {
 		JsonMapper mapper = JsonMapper.builder().build();
 		server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+		server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()); // 대사의 조회가 끝나기 전에 담당자의 조회도 받아야 한다
 		server.createContext("/erp/v1/suppliers", ex -> {
 			String q = ex.getRequestURI().getRawQuery();
 			String code = q != null && q.startsWith("supplierCode=") ? q.substring("supplierCode=".length()) : "";
@@ -144,6 +146,15 @@ class ManualResolveTests {
 			String token = ex.getRequestHeaders().getFirst("X-ERP-Access-Token");
 			if (token != null) {
 				submissionTokens.add(token);
+			}
+			if (forbidSubmissions) {
+				byte[] err = "{\"error\":{\"code\":\"ERP_FORBIDDEN\",\"message\":\"ERP 권한이 없습니다.\",\"details\":[],\"traceId\":\"\"}}"
+					.getBytes(StandardCharsets.UTF_8);
+				ex.getResponseHeaders().add("Content-Type", "application/json");
+				ex.sendResponseHeaders(403, err.length);
+				ex.getResponseBody().write(err);
+				ex.close();
+				return;
 			}
 			if (failSubmissions) {
 				byte[] err = "{\"error\":{\"code\":\"ERP_UNAVAILABLE\",\"message\":\"장애\",\"details\":[],\"traceId\":\"\"}}"
@@ -224,6 +235,7 @@ class ManualResolveTests {
 	void reset() {
 		dropOnSend = false;
 		failSubmissions = false;
+		forbidSubmissions = false;
 		onSubmissionsLookup = null;
 		submissionTokens.clear();
 		submissionOverrides.clear();
@@ -345,8 +357,7 @@ class ManualResolveTests {
 				.andExpect(jsonPath("$.data.resolvedBy").value("P20101"))
 				.andExpect(jsonPath("$.data.resolvedAt").isNotEmpty());
 
-			assertThat(submissionTokens).hasSize(1);
-			assertThat(submissionTokens).allSatisfy(tok -> assertThat(tok).doesNotContain("-write"));
+			assertThat(submissionTokens).containsExactly("token-P20101"); // 담당자 본인의 조회용 토큰
 
 			var draftRow = jdbc.sql("SELECT status, completed_at FROM venfit.draft WHERE draft_id = ?")
 				.param(s.draft().draftId()).query().singleRow();
@@ -834,6 +845,58 @@ class ManualResolveTests {
 		submissionOverrides.clear();
 		lastSentByKey.clear();
 		assertNotReceivedRefused(s, 503, "ERP_UNAVAILABLE");
+	}
+
+	/** ERP 권한 거절은 조회 장애와 다르다. 접수됨으로도 풀지 않고 그대로 알린다. */
+	@Test
+	void erpRefusalIsNotTreatedAsOutage() throws Exception {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		forbidSubmissions = true;
+		assertNotReceivedRefused(s, 403, "ERP_FORBIDDEN");
+		assertThatThrownBy(() -> handoffs.resolveUnknown(s.draft().draftId(), s.v16ReceiptId(), RESOLVE_KEY_1,
+				new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000999", null, true, "ERP 화면에서 접수번호 확인 완료")))
+			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.ERP_FORBIDDEN));
+
+		forbidSubmissions = false;
+		handoffs.resolveUnknown(s.draft().draftId(), s.v16ReceiptId(), RESOLVE_KEY_1,
+				new Handoffs.ManualResolveRequest("CONFIRMED_NOT_RECEIVED", null, null, null, "ERP 견적 목록에서 미접수 확인 완료"));
+		var v2 = transferDrafts.patchForBuyer(s.draft().draftId(), s.draft().payloadHash(), new TransferDrafts.PatchDraftRequest(List.of()));
+		submissionTokens.clear();
+		forbidSubmissions = true;
+		assertReapproveRefused(s, new Handoffs.ReapproveRequest(v2.versionNo(), v2.payloadHash()), ErrorCode.ERP_FORBIDDEN);
+		assertThat(submissionTokens).containsExactly("token-P20101");
+	}
+
+	/** 먼저 시작한 대사가 ERP의 답을 받아 오는 사이 담당자가 ERP 확인 없이 접수로 풀어 묶음이 끝났어도, ERP의 답을 반영한다. */
+	@ParameterizedTest
+	@ValueSource(strings = { "REJECTED", "MISMATCH", "MATCH" })
+	void erpAnswerSeenByReconcileWinsOverUnconfirmedManualReceived(String answer) {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		submissionOverrides.put("V16", switch (answer) {
+			case "REJECTED" -> Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_BLOCKED");
+			case "MISMATCH" -> Map.of("status", "RECEIVED", "receiptNo", "8000000888", "revision", 2, "content", Map.of("supplierCode", "V16", "finalAmount", "1.00"));
+			default -> Map.of("status", "RECEIVED", "receiptNo", "8000000888", "revision", 2);
+		});
+		// 대사의 조회가 응답하기 전에 담당자의 조회는 실패하고 접수로 푼다.
+		onSubmissionsLookup = () -> {
+			failSubmissions = true;
+			CompletableFuture.runAsync(() -> handoffs.resolveUnknown(s.draft().draftId(), s.v16ReceiptId(), RESOLVE_KEY_1,
+					new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "8000000999", null, true, "ERP 화면에서 접수번호 확인 완료"))).join();
+			assertThat(draftStatus(s.draft().draftId())).isEqualTo("DONE");
+			failSubmissions = false;
+		};
+		handoffs.reconcileForUser(s.draft().draftId());
+
+		assertThat(jdbc.sql("SELECT concat_ws(' ', status, receipt_no, erp_revision, matched) FROM venfit.handoff_receipt WHERE handoff_receipt_id = ?")
+			.param(s.v16ReceiptId()).query(String.class).single()).isEqualTo(switch (answer) {
+				case "REJECTED" -> "REJECTED";
+				case "MISMATCH" -> "RECEIVED 8000000888 2 f";
+				default -> "RECEIVED 8000000888 2 t";
+			});
+		assertThat(draftStatus(s.draft().draftId())).isEqualTo("MATCH".equals(answer) ? "DONE" : "CORRECTION_WAIT");
+		assertThat(jdbc.sql("SELECT detail->>'action' FROM venfit.work_record WHERE target_type = 'HANDOFF_RECEIPT' AND target_id = ? ORDER BY work_record_id")
+			.param(s.v16ReceiptId()).query(String.class).list())
+			.containsExactly("MANUAL_RESOLVE_RECEIVED", ("REJECTED".equals(answer) ? "REJECTED" : "RECEIVED") + "_AFTER_MANUAL_RESOLVE");
 	}
 
 	/** 담당자가 판 번호를 틀리게 적었어도 정정에는 ERP의 값을 쓴다. */

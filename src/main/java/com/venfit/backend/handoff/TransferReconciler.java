@@ -2,6 +2,7 @@ package com.venfit.backend.handoff;
 
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.handoff.HandoffSupport.LineInfo;
@@ -60,8 +61,11 @@ public class TransferReconciler {
             return;
         }
 
-        // 사람이 없는 조회이므로 조회 전용 토큰만 쓴다. 쓰기 토큰은 절대 쓰지 않는다.
-        String readToken = access.erpReadToken();
+        // 구매 담당자는 본인 토큰으로, 관리자·운영자는 조회 전용 계정으로 조회만 한다.
+        String readToken =
+                access.currentUser().roles().contains(Role.BUYER)
+                        ? access.erpToken(false)
+                        : access.erpReadToken();
         List<String> keys = scope.targets().stream().map(t -> t.receiptId().toString()).toList();
         List<ErpClient.Submission> submissions = fetchSubmissions(readToken, keys);
 
@@ -72,7 +76,7 @@ public class TransferReconciler {
         try {
             return submissions(readToken, keys);
         } catch (RuntimeException e) {
-            throw unavailable(e);
+            throw lookupError(e);
         }
     }
 
@@ -83,9 +87,11 @@ public class TransferReconciler {
                 : res.data().results();
     }
 
-    private static ApiException unavailable(RuntimeException e) {
-        return e instanceof ApiException a && a.code() == ErrorCode.ERP_UNAVAILABLE
-                ? a
+    /** 로그인 만료와 ERP 권한 거절은 그대로 알리고, 나머지는 조회 장애로 본다. */
+    private static RuntimeException lookupError(RuntimeException e) {
+        return HandoffSupport.refused(e)
+                        || (e instanceof ApiException a && a.code() == ErrorCode.ERP_UNAVAILABLE)
+                ? e
                 : new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 접수 상태 조회에 실패했습니다.");
     }
 
@@ -141,7 +147,7 @@ public class TransferReconciler {
                                     .map(s -> s.targets().getFirst().receiptId().toString())
                                     .toList());
         } catch (RuntimeException e) {
-            throw HandoffSupport.refused(e) ? e : unavailable(e);
+            throw lookupError(e);
         }
         Map<String, String> statuses = new LinkedHashMap<>();
         submissions.forEach(s ->

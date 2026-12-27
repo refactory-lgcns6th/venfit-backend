@@ -11,11 +11,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.venfit.backend.IntegrationTest;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.temp.TempCommon;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -59,6 +61,8 @@ class TransferReconcileTests {
     static final AtomicInteger sendCalls = new AtomicInteger();
     static final List<String> sentQuoteBodies = new CopyOnWriteArrayList<>();
     static final List<String> submissionTokens = new CopyOnWriteArrayList<>();
+    static final List<String> supplierAndPreflightTokens = new CopyOnWriteArrayList<>();
+    static volatile boolean forbidLookups;
     static final Map<String, Map<String, Object>> submissionOverrides = new ConcurrentHashMap<>();
     static final Map<String, Map<String, Object>> lastSentByKey = new ConcurrentHashMap<>();
 
@@ -69,6 +73,12 @@ class TransferReconcileTests {
         server.createContext(
                 "/erp/v1/suppliers",
                 ex -> {
+                    supplierAndPreflightTokens.add(
+                            ex.getRequestHeaders().getFirst("X-ERP-Access-Token"));
+                    if (forbidLookups) {
+                        forbidden(ex);
+                        return;
+                    }
                     String q = ex.getRequestURI().getRawQuery();
                     String code =
                             q != null && q.startsWith("supplierCode=")
@@ -87,6 +97,8 @@ class TransferReconcileTests {
         server.createContext(
                 "/erp/v1/quotations/preflight",
                 ex -> {
+                    supplierAndPreflightTokens.add(
+                            ex.getRequestHeaders().getFirst("X-ERP-Access-Token"));
                     String reqBody =
                             new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                     JsonNode root = mapper.readTree(reqBody);
@@ -177,6 +189,10 @@ class TransferReconcileTests {
                     if (token != null) {
                         submissionTokens.add(token);
                     }
+                    if (forbidLookups) {
+                        forbidden(ex);
+                        return;
+                    }
                     if (failSubmissions) {
                         byte[] err =
                                 "{\"error\":{\"code\":\"ERP_UNAVAILABLE\",\"message\":\"장애\",\"details\":[],\"traceId\":\"\"}}"
@@ -248,6 +264,16 @@ class TransferReconcileTests {
                 () -> "http://127.0.0.1:" + server.getAddress().getPort());
     }
 
+    private static void forbidden(HttpExchange ex) throws IOException {
+        byte[] err =
+                "{\"error\":{\"code\":\"ERP_FORBIDDEN\",\"message\":\"ERP 권한이 없습니다.\",\"details\":[],\"traceId\":\"\"}}"
+                        .getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().add("Content-Type", "application/json");
+        ex.sendResponseHeaders(403, err.length);
+        ex.getResponseBody().write(err);
+        ex.close();
+    }
+
     @AfterAll
     static void stop() {
         server.stop(0);
@@ -269,6 +295,8 @@ class TransferReconcileTests {
         sendCalls.set(0);
         sentQuoteBodies.clear();
         submissionTokens.clear();
+        supplierAndPreflightTokens.clear();
+        forbidLookups = false;
         submissionOverrides.clear();
         lastSentByKey.clear();
         TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
@@ -551,6 +579,50 @@ class TransferReconcileTests {
                 .andExpect(status().isForbidden());
     }
 
+    /** 구매 담당자가 시작한 조회는 본인 토큰을 쓰고, ERP의 권한 거절을 장애로 바꾸지 않는다. 도구 호출은 조회 전용 계정을 쓴다. */
+    @Test
+    void lookupsStartedByTheBuyerUseTheBuyersOwnToken() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        assertThat(supplierAndPreflightTokens).containsOnly("token-VENFIT_COMM");
+
+        supplierAndPreflightTokens.clear();
+        var patched =
+                transferDrafts.patchForBuyer(
+                        draft.draftId(),
+                        draft.payloadHash(),
+                        new TransferDrafts.PatchDraftRequest(List.of()));
+        assertThat(supplierAndPreflightTokens).containsOnly("token-P20101");
+
+        forbidLookups = true;
+        mvc.perform(
+                        patch("/api/v1/erp-transfers/{draftId}", draft.draftId())
+                                .header("If-Match", patched.payloadHash())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"excluded\":[]}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
+
+        // 전송 직후의 접수 확인이 거절돼도 승인은 성공한다.
+        dropOnSend = true;
+        handoffs.selectAndApprove(
+                HandoffFixtures.LINE,
+                KEY_1,
+                new Handoffs.SelectRequest(
+                        setup.finalReviewId(),
+                        setup.rv14(),
+                        "최저가",
+                        draft.draftId(),
+                        patched.versionNo(),
+                        patched.payloadHash()));
+        assertThat(submissionTokens).containsExactly("token-P20101");
+        mvc.perform(
+                        post("/api/v1/erp-transfers/{draftId}/reconcile", draft.draftId())
+                                .header("Idempotency-Key", "00000000000000000000000000000125"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("ERP_FORBIDDEN"));
+    }
+
     @Test
     void u098ReconcilesUnknownUsesReadOnlyTokenHandles503NotFoundPreApprovalAndRoles()
             throws Exception {
@@ -608,6 +680,8 @@ class TransferReconcileTests {
         // V16은 NOT_FOUND -> UNKNOWN 유지, 재전송(A-07) 절대 없음. ADMIN은 담당 아니어도 호출 가능.
         failSubmissions = false;
         submissionOverrides.put("V16", Map.of("status", "NOT_FOUND"));
+        assertThat(submissionTokens).containsOnly("token-P20101"); // 구매 담당자는 본인 토큰
+        submissionTokens.clear();
         TempCommon.user = new CurrentUser("A00001", Set.of(Role.ADMIN));
         mvc.perform(
                         post("/api/v1/erp-transfers/{draftId}/reconcile", draft.draftId())
@@ -618,7 +692,7 @@ class TransferReconcileTests {
                 .andExpect(jsonPath("$.data.status").value("PARTIAL"))
                 .andExpect(jsonPath("$.data.receipts.length()").value(3));
         assertThat(sendCalls.get()).isEqualTo(1);
-        assertThat(submissionTokens).allSatisfy(tok -> assertThat(tok).doesNotContain("-write"));
+        assertThat(submissionTokens).containsOnly("token-VENFIT_COMM"); // 관리자는 조회 전용 계정
 
         // V16 정상 접수 복구 -> OPERATOR가 호출해 DONE으로 전환
         submissionOverrides.clear();
@@ -1112,6 +1186,7 @@ class TransferReconcileTests {
         assertThat(doneRow.get("status")).isEqualTo("DONE");
         assertThat(doneRow.get("completed_at")).isNotNull();
 
+        supplierAndPreflightTokens.clear();
         // 뺀 V16은 나중에 U-130으로 추가 묶음을 만들어 보낼 수 있다.
         submissionOverrides.clear();
         String addRes =
@@ -1136,6 +1211,7 @@ class TransferReconcileTests {
                         .andReturn()
                         .getResponse()
                         .getContentAsString();
+        assertThat(supplierAndPreflightTokens).containsOnly("token-P20101");
         String addDraftId = json.readTree(addRes).path("data").path("draftId").asString();
         String addHash = json.readTree(addRes).path("data").path("payloadHash").asString();
 

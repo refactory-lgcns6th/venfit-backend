@@ -119,7 +119,7 @@ public class TransferDrafts {
                         loadPatchInput(
                                 draftId, tenantId, buyer.empNo(), expectedHash, buyerExcluded));
 
-        String readToken = access.erpReadToken();
+        String readToken = access.erpToken(false);
         BuiltPayload built =
                 buildPayload(
                         input.line(),
@@ -193,7 +193,7 @@ public class TransferDrafts {
         }
 
         // 2단계: A-05 거래처 등록 확인 및 사전 적합성 배치 확인(트랜잭션 밖). 하나라도 미등록·사전 미충족·조회 실패면 아무것도 만들지 않는다.
-        String readToken = access.erpReadToken();
+        String readToken = access.erpToken(false);
         Map<UUID, String> resolvedCodes = new LinkedHashMap<>();
         List<ErpClient.PreflightQuote> preflightQuotes = new ArrayList<>();
         for (VendorCandidate v : input.selectedVendors()) {
@@ -796,7 +796,7 @@ public class TransferDrafts {
             var res = erp.supplierByCode(readToken, supplierCode);
             return res == null ? null : res.data();
         } catch (ApiException e) {
-            if (e.code().status == 503) {
+            if (e.code().status == 503 || HandoffSupport.refused(e)) {
                 throw e;
             }
             throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 거래처 조회에 실패했습니다.");
@@ -838,7 +838,7 @@ public class TransferDrafts {
             }
             return bySupplier;
         } catch (ApiException e) {
-            if (e.code().status == 503) {
+            if (e.code().status == 503 || HandoffSupport.refused(e)) {
                 throw e;
             }
             throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 견적 전송 사전 확인에 실패했습니다.");

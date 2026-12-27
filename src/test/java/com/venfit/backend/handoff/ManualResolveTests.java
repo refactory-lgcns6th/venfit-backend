@@ -959,7 +959,11 @@ class ManualResolveTests {
 			.param(s.v16ReceiptId()).query(String.class).single()).isEqualTo("RECEIVED false");
 		assertThat(draftStatus(s.draft().draftId())).isEqualTo("DONE");
 
-		var correction = transferDrafts.patchForBuyer(extra.draftId(), extra.payloadHash(), new TransferDrafts.PatchDraftRequest(List.of()));
+		// 그 업체를 빼도 ERP에 틀린 견적이 남아 있으므로 닫지 않는다. 닫으면 정정할 방법이 없다.
+		var excluded = transferDrafts.patchForBuyer(extra.draftId(), extra.payloadHash(),
+				new TransferDrafts.PatchDraftRequest(List.of(new TransferDrafts.BuyerExclusion(s.fixtures().rv16(), "보내지 않음"))));
+		assertThat(draftStatus(extra.draftId())).isEqualTo("APPROVAL_WAIT");
+		var correction = transferDrafts.patchForBuyer(extra.draftId(), excluded.payloadHash(), new TransferDrafts.PatchDraftRequest(List.of()));
 		assertThat(correction.targets()).hasSize(1);
 		submissionOverrides.clear();
 		dropOnSend = false;

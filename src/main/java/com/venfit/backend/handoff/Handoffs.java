@@ -273,6 +273,10 @@ public class Handoffs {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "올바르지 않은 resolution 값입니다.");
 		}
 
+		if ((req.evidenceNote() != null && req.evidenceNote().indexOf('\0') >= 0) || (req.receiptNo() != null && req.receiptNo().indexOf('\0') >= 0)) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.");
+		}
+
 		String evidenceNote = req.evidenceNote() == null ? "" : req.evidenceNote().trim();
 		if (evidenceNote.length() < 10) {
 			throw new ApiException(ErrorCode.EVIDENCE_REQUIRED, "수동 해소 근거는 10자 이상 입력해야 합니다.");

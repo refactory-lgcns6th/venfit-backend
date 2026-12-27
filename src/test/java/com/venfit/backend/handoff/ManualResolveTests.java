@@ -1,6 +1,7 @@
 package com.venfit.backend.handoff;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -26,8 +27,10 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.sun.net.httpserver.HttpServer;
 import com.venfit.backend.IntegrationTest;
+import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.temp.TempCommon;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -860,6 +863,32 @@ class ManualResolveTests {
 				.content(json.writeValueAsString(new Handoffs.ReapproveRequest(3, patched.path("payloadHash").asString()))))
 			.andExpect(status().isAccepted())
 			.andExpect(jsonPath("$.data.status").value("DONE"));
+	}
+
+	/** 대사가 ERP에서 접수됨을 받아 오는 사이 미접수로 풀어도 접수 결과를 버리지 않는다. 버리면 다시 보낼 때 두 번 접수된다. */
+	@Test
+	void receivedSeenByReconcileWinsOverManualNotReceived() {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		submissionOverrides.clear();
+		onSubmissionsLookup = () -> jdbc.sql("""
+				UPDATE venfit.handoff_receipt SET status = 'FAILED', reject_reason = 'MANUAL_CONFIRMED_NOT_RECEIVED'
+				WHERE handoff_receipt_id = ?""").param(s.v16ReceiptId()).update();
+		handoffs.reconcileForUser(s.draft().draftId());
+		var row = jdbc.sql("SELECT status, receipt_no, reject_reason FROM venfit.handoff_receipt WHERE handoff_receipt_id = ?")
+			.param(s.v16ReceiptId()).query().singleRow();
+		assertThat(row.get("status")).isEqualTo("RECEIVED");
+		assertThat(row.get("receipt_no")).isNotNull();
+		assertThat(row.get("reject_reason")).isNull();
+	}
+
+	@Test
+	void nulInTheEvidenceIsRefused() {
+		UnknownSetup s = setupPartialWithV16Unknown();
+		for (var req : List.of(new Handoffs.ManualResolveRequest("CONFIRMED_NOT_RECEIVED", null, null, null, "ERP 화면에서\0확인했습니다"),
+				new Handoffs.ManualResolveRequest("CONFIRMED_RECEIVED", "RC\0-1", 1, true, "ERP 화면에서 확인했습니다"))) {
+			assertThatThrownBy(() -> handoffs.resolveUnknown(s.draft().draftId(), s.v16ReceiptId(), UUID.randomUUID().toString(), req))
+				.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.VALIDATION_FAILED));
+		}
 	}
 
 }

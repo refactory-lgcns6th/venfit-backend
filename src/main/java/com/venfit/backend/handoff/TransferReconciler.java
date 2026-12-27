@@ -215,18 +215,21 @@ public class TransferReconciler {
 		for (TargetReceipt target : scope.targets()) {
 			executionId = target.executionId();
 			CurrentReceipt cur = jdbc.sql("""
-					SELECT status, matched FROM venfit.handoff_receipt WHERE handoff_receipt_id = ? FOR UPDATE""")
+					SELECT status, matched, COALESCE(reject_reason = 'MANUAL_CONFIRMED_NOT_RECEIVED', false) AS manual
+					FROM venfit.handoff_receipt WHERE handoff_receipt_id = ? FOR UPDATE""")
 				.param(target.receiptId())
-				.query((rs, i) -> new CurrentReceipt(rs.getString("status"), rs.getObject("matched", Boolean.class)))
+				.query((rs, i) -> new CurrentReceipt(rs.getString("status"), rs.getObject("matched", Boolean.class), rs.getBoolean("manual")))
 				.single();
 
+			ErpClient.Submission sub = byKey.get(HandoffSupport.normalizeKey(target.receiptId().toString()));
+			// 조회하는 사이 담당자가 미접수로 풀었어도 ERP가 접수됨으로 답했으면 접수다. 버리면 다시 보낼 때 두 번 접수된다.
+			boolean receivedAfterManual = "FAILED".equals(cur.status()) && cur.manual() && sub != null && "RECEIVED".equals(sub.status());
 			// 이미 확정된 행(검증 완료 RECEIVED, REJECTED, FAILED)은 되돌리지 않는다.
-			if ("REJECTED".equals(cur.status()) || "FAILED".equals(cur.status())
+			if ("REJECTED".equals(cur.status()) || ("FAILED".equals(cur.status()) && !receivedAfterManual)
 					|| ("RECEIVED".equals(cur.status()) && cur.matched() != null)) {
 				continue;
 			}
 
-			ErpClient.Submission sub = byKey.get(HandoffSupport.normalizeKey(target.receiptId().toString()));
 			if (sub == null || "NOT_FOUND".equals(sub.status())) {
 				// NOT_FOUND만으로 성공·거절·미처리를 단정하지 않고 UNKNOWN 유지(이미 RECEIVED면 유지).
 				if ("PENDING".equals(cur.status()) || "UNKNOWN".equals(cur.status())) {
@@ -254,6 +257,7 @@ public class TransferReconciler {
 						    receipt_no = COALESCE(?, receipt_no),
 						    erp_revision = COALESCE(?, erp_revision),
 						    matched = ?,
+						    reject_reason = NULL,
 						    last_checked_at = now(),
 						    updated_at = now()
 						WHERE handoff_receipt_id = ?""")
@@ -414,7 +418,7 @@ public class TransferReconciler {
 	private record ReconcileScope(DraftMeta meta, List<TargetReceipt> targets) {
 	}
 
-	private record CurrentReceipt(String status, Boolean matched) {
+	private record CurrentReceipt(String status, Boolean matched, boolean manual) {
 	}
 
 	@Configuration

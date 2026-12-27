@@ -240,7 +240,7 @@ public class Handoffs {
 				ErpClient.Submission sub = lookup.submission();
 				finalReceiptNo = (sub.receiptNo() != null && !sub.receiptNo().isBlank())
 						? sub.receiptNo().trim() : validated.receiptNo();
-				finalRevision = sub.revision() != null ? sub.revision() : validated.revision();
+				finalRevision = sub.revision();
 				finalMatched = TransferReconciler.contentMatches(
 						findApprovedQuote(pre.target().contentJson(), pre.target().rfqVendorId()), sub.content());
 			}
@@ -1077,7 +1077,7 @@ public class Handoffs {
 				throw new ApiException(ErrorCode.TRANSFER_IN_PROGRESS, "결과를 확인하지 못한 이전 접수가 있습니다.");
 			}
 			if (hasAlreadyReceivedSameQuote(lineId, tenantId, rvId, qId, null)) {
-				throw new ApiException(ErrorCode.ALREADY_COMPLETED, "이미 같은 견적이 ERP에 접수되었습니다.");
+				throw new ApiException(ErrorCode.ALREADY_COMPLETED, "이미 같은 견적이 ERP에 접수되었습니다. 그 업체를 전송 대상에서 빼 주세요.");
 			}
 			LatestReceived latestRec = latestReceivedReceipt(lineId, tenantId, rvId, null);
 			if (!matchesPrevious(latestRec, parsePrevious(q.get("previous")))) {
@@ -1538,6 +1538,14 @@ public class Handoffs {
 			}
 			else {
 				newDraftStatus = "EXECUTING";
+			}
+			// 진행 중 묶음은 품목행에 하나뿐이다(uq_draft_2). 추가 묶음이 열려 있으면 끝난 묶음은 그대로 두고, 정정은 열린 묶음에서 한다.
+			if ("DONE".equals(prevDraftStatus) && jdbc.sql("""
+					SELECT EXISTS (SELECT 1 FROM venfit.draft
+					WHERE purchase_request_line_id = (SELECT purchase_request_line_id FROM venfit.draft WHERE draft_id = ?) AND kind = 'ERP_TRANSFER'
+					  AND draft_id <> ? AND status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT'))""")
+				.params(draftId, draftId).query(Boolean.class).single()) {
+				newDraftStatus = "DONE";
 			}
 
 			if ("DONE".equals(newDraftStatus)) {

@@ -1,9 +1,8 @@
 package com.venfit.backend.quote;
 
-import java.util.UUID;
-
 import com.venfit.backend.rfq.QuoteReplyClassified;
 import com.venfit.backend.rfq.Replies;
+import java.util.UUID;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
@@ -11,22 +10,21 @@ import org.springframework.stereotype.Component;
 @Component
 class QuoteReplies implements MailTexts {
 
-	private final Replies replies;
-	private final Quotes quotes;
+    private final Replies replies;
+    private final Quotes quotes;
 
-	QuoteReplies(Replies replies, Quotes quotes) {
-		this.replies = replies;
-		this.quotes = quotes;
-	}
+    QuoteReplies(Replies replies, Quotes quotes) {
+        this.replies = replies;
+        this.quotes = quotes;
+    }
 
-	@EventListener
-	void open(QuoteReplyClassified reply) {
-		quotes.open(reply.mailMessageId());
-	}
+    @EventListener
+    void open(QuoteReplyClassified reply) {
+        quotes.open(reply.mailMessageId());
+    }
 
-	@Override
-	public String body(UUID mailMessageId) {
-		return replies.bodyText(mailMessageId);
-	}
-
+    @Override
+    public String body(UUID mailMessageId) {
+        return replies.bodyText(mailMessageId);
+    }
 }

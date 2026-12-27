@@ -22,50 +22,51 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 class ErpWriteController {
 
-    private final ConnectorRegistry registry;
+	private final ConnectorRegistry registry;
 
-    ErpWriteController(ConnectorRegistry registry) {
-        this.registry = registry;
-    }
+	ErpWriteController(ConnectorRegistry registry) {
+		this.registry = registry;
+	}
 
-    @PostMapping("/erp/v1/purchase-requests")
-    ResponseEntity<Data<PrReceipt>> createPurchaseRequest(
-            @RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
-            @RequestHeader(value = "Idempotency-Key", required = false) String key,
-            @RequestBody PrCreate request) {
-        String auth = bearer(token);
-        validateKey(key);
-        var outcome = registry.erp().createPurchaseRequest(auth, key, request);
-        return ResponseEntity.status(outcome.status()).body(new Data<>(outcome.receipt()));
-    }
+	@PostMapping("/erp/v1/purchase-requests")
+	ResponseEntity<Data<PrReceipt>> createPurchaseRequest(
+			@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
+			@RequestHeader(value = "Idempotency-Key", required = false) String key,
+			@RequestBody PrCreate request) {
+		String auth = bearer(token);
+		validateKey(key);
+		var outcome = registry.erp().createPurchaseRequest(auth, key, request);
+		return ResponseEntity.status(outcome.status()).body(new Data<>(outcome.receipt()));
+	}
 
-    @PostMapping("/erp/v1/quotations")
-    Data<Submissions> sendQuotations(
-            @RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
-            @RequestHeader(value = "Idempotency-Key", required = false) String key,
-            @RequestBody QuoteSend batch) {
-        String auth = bearer(token);
-        validateKey(key);
-        if (batch.quotes() == null || batch.quotes().isEmpty()) {
-            throw ApiException.validation();
-        }
-        return new Data<>(registry.erp().sendQuotations(auth, key, batch));
-    }
+	@PostMapping("/erp/v1/quotations")
+	Data<Submissions> sendQuotations(
+			@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
+			@RequestHeader(value = "Idempotency-Key", required = false) String key,
+			@RequestBody QuoteSend batch) {
+		String auth = bearer(token);
+		validateKey(key);
+		if (batch.quotes() == null || batch.quotes().isEmpty()) {
+			throw ApiException.validation();
+		}
+		return new Data<>(registry.erp().sendQuotations(auth, key, batch));
+	}
 
-    @PostMapping("/erp/v1/quotations/preflight")
-    Data<PreflightResults> preflightQuotations(
-            @RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
-            @RequestBody QuotePreflight request) {
-        String auth = bearer(token);
-        if (request.quotes() == null || request.quotes().isEmpty()) {
-            throw ApiException.validation();
-        }
-        for (var quote : request.quotes()) {
-            if (quote == null) {
-                throw ApiException.validation();
-            }
-            required(quote.supplierCode());
-        }
-        return new Data<>(registry.erp().preflightQuotations(auth, request));
-    }
+	@PostMapping("/erp/v1/quotations/preflight")
+	Data<PreflightResults> preflightQuotations(
+			@RequestHeader(value = "X-ERP-Access-Token", required = false) String token,
+			@RequestBody QuotePreflight request) {
+		String auth = bearer(token);
+		if (request.quotes() == null || request.quotes().isEmpty()) {
+			throw ApiException.validation();
+		}
+		for (var quote : request.quotes()) {
+			if (quote == null) {
+				throw ApiException.validation();
+			}
+			required(quote.supplierCode());
+		}
+		return new Data<>(registry.erp().preflightQuotations(auth, request));
+	}
+
 }

@@ -10,12 +10,8 @@ import tools.jackson.databind.JsonNode;
 
 interface DodamQuoteApi {
 
-    @PostExchange(
-            url = "/erp/purchase/sites/{site}/approval-requests/{no}/quotes",
-            contentType = "application/json")
-    ResponseEntity<JsonNode> submit(
-            @PathVariable String site,
-            @PathVariable String no,
-            @RequestHeader(HttpHeaders.AUTHORIZATION) String bearer,
-            @RequestBody byte[] body);
+	@PostExchange(url = "/erp/purchase/sites/{site}/approval-requests/{no}/quotes", contentType = "application/json")
+	ResponseEntity<JsonNode> submit(@PathVariable String site, @PathVariable String no,
+			@RequestHeader(HttpHeaders.AUTHORIZATION) String bearer, @RequestBody byte[] body);
+
 }

@@ -20,49 +20,42 @@ import org.springframework.test.web.servlet.MockMvc;
 @IntegrationTest
 class DodamTransferDraftTests {
 
-    @DynamicPropertySource
-    static void adapter(DynamicPropertyRegistry registry) throws Exception {
-        TransferDraftTests.adapter(registry);
-        registry.add("venfit.mail.internal-domains", () -> "dodam.example");
-    }
+	@DynamicPropertySource
+	static void adapter(DynamicPropertyRegistry registry) throws Exception {
+		TransferDraftTests.adapter(registry);
+		registry.add("venfit.mail.internal-domains", () -> "dodam.example");
+	}
 
-    @BeforeEach
-    void allowMissingRfqNo() {
-        TransferDraftTests.requireRfqNo = false;
-        TransferDraftTests.preflightCalls.set(0);
-    }
+	@BeforeEach
+	void allowMissingRfqNo() {
+		TransferDraftTests.requireRfqNo = false;
+		TransferDraftTests.preflightCalls.set(0);
+	}
 
-    @AfterEach
-    void restoreDefault() {
-        TransferDraftTests.requireRfqNo = true;
-    }
+	@AfterEach
+	void restoreDefault() {
+		TransferDraftTests.requireRfqNo = true;
+	}
 
-    @AfterAll
-    static void stop() {
-        TransferDraftTests.stop();
-    }
+	@AfterAll
+	static void stop() {
+		TransferDraftTests.stop();
+	}
 
-    @Autowired MockMvc mvc;
-    @Autowired JdbcClient jdbc;
+	@Autowired
+	MockMvc mvc;
+	@Autowired
+	JdbcClient jdbc;
 
-    @Test
-    void vendorsWithoutAnRfqNumberAreTargets() throws Exception {
-        HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL").update();
-        mvc.perform(
-                        post(
-                                        "/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts",
-                                        HandoffFixtures.LINE)
-                                .header("X-Pr-Line-Id", HandoffFixtures.LINE))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.targets.length()").value(3))
-                .andExpect(jsonPath("$.data.excluded.length()").value(0));
-        assertThat(
-                        jdbc.sql(
-                                        "SELECT content::text FROM venfit.draft_version WHERE content ? 'quotes'"
-                                                .replace("?", "??"))
-                                .query(String.class)
-                                .single())
-                .doesNotContain("rfqNo");
-    }
+	@Test
+	void vendorsWithoutAnRfqNumberAreTargets() throws Exception {
+		HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+		jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL").update();
+		mvc.perform(post("/tools/v1/purchase-request-lines/{id}/erp-transfer-drafts", HandoffFixtures.LINE).header("X-Pr-Line-Id", HandoffFixtures.LINE))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.targets.length()").value(3))
+			.andExpect(jsonPath("$.data.excluded.length()").value(0));
+		assertThat(jdbc.sql("SELECT content::text FROM venfit.draft_version WHERE content ? 'quotes'".replace("?", "??")).query(String.class).single()).doesNotContain("rfqNo");
+	}
+
 }

@@ -1,6 +1,8 @@
 package com.venfit.backend.common;
 
+
 import java.util.UUID;
+
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
@@ -8,40 +10,31 @@ import tools.jackson.databind.json.JsonMapper;
 @Component
 class JdbcTasks implements Tasks {
 
-    private final JdbcClient jdbc;
+	private final JdbcClient jdbc;
 
-    private final Access access;
+	private final Access access;
 
-    private final JsonMapper json;
+	private final JsonMapper json;
 
-    JdbcTasks(JdbcClient jdbc, Access access, JsonMapper json) {
-        this.jdbc = jdbc;
-        this.access = access;
-        this.json = json;
-    }
+	JdbcTasks(JdbcClient jdbc, Access access, JsonMapper json) {
+		this.jdbc = jdbc;
+		this.access = access;
+		this.json = json;
+	}
 
-    @Override
-    public UUID enqueue(TaskCommand c) {
-        jdbc.sql(
-                        """
-                        INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_id, purchase_request_line_id, actor, payload)
-                        VALUES (?, ?, ?, ?, 'PENDING', (SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?), ?, ?, ?::jsonb)
-                        ON CONFLICT DO NOTHING\
-                        """)
-                .params(
-                        access.tenantId(),
-                        c.startKind(),
-                        c.eventId(),
-                        c.task(),
-                        c.purchaseRequestLineId(),
-                        c.purchaseRequestLineId(),
-                        c.actor(),
-                        json.writeValueAsString(c.payload()))
-                .update();
-        return jdbc.sql(
-                        "SELECT task_run_id FROM venfit.task_run WHERE tenant_id = ? AND event_id = ? AND task = ?")
-                .params(access.tenantId(), c.eventId(), c.task())
-                .query(UUID.class)
-                .single();
-    }
+	@Override
+	public UUID enqueue(TaskCommand c) {
+		jdbc.sql("""
+				INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_id, purchase_request_line_id, actor, payload)
+				VALUES (?, ?, ?, ?, 'PENDING', (SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?), ?, ?, ?::jsonb)
+				ON CONFLICT DO NOTHING""")
+			.params(access.tenantId(), c.startKind(), c.eventId(), c.task(), c.purchaseRequestLineId(), c.purchaseRequestLineId(), c.actor(),
+					json.writeValueAsString(c.payload()))
+			.update();
+		return jdbc.sql("SELECT task_run_id FROM venfit.task_run WHERE tenant_id = ? AND event_id = ? AND task = ?")
+			.params(access.tenantId(), c.eventId(), c.task())
+			.query(UUID.class)
+			.single();
+	}
+
 }

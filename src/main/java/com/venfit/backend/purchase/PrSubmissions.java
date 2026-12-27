@@ -1,0 +1,531 @@
+package com.venfit.backend.purchase;
+
+import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.Executions;
+import com.venfit.backend.common.Executions.ExecutionAction;
+import com.venfit.backend.common.Executions.ExecutionCommand;
+import com.venfit.backend.common.Executions.ExecutionResult;
+import com.venfit.backend.common.Executions.ExecutionStatus;
+import com.venfit.backend.common.Executions.ExecutionTargetType;
+import com.venfit.backend.common.Tasks;
+import com.venfit.backend.common.Tasks.TaskCommand;
+import com.venfit.backend.erpclient.ErpClient;
+import com.venfit.backend.erpclient.ErpClient.Pr;
+import com.venfit.backend.erpclient.ErpClient.PrCreate;
+import com.venfit.backend.erpclient.ErpClient.PrCreateLine;
+import com.venfit.backend.erpclient.ErpClient.PrDetail;
+import com.venfit.backend.erpclient.ErpClient.PrDetailLine;
+import com.venfit.backend.erpclient.ErpClient.PrLine;
+import com.venfit.backend.rfq.Hashes;
+import com.venfit.backend.rfq.RfqLines;
+import com.venfit.backend.rfq.WorkRecords;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
+
+@Service
+class PrSubmissions {
+
+    private final Access access;
+    private final JdbcClient jdbc;
+    private final ErpClient erp;
+    private final Executions executions;
+    private final WorkRecords records;
+    private final Tasks tasks;
+    private final RfqLines locks;
+    private final JsonMapper json;
+    private final TransactionTemplate tx;
+    private final String erpSystem;
+
+    PrSubmissions(
+            Access access,
+            JdbcClient jdbc,
+            ErpClient erp,
+            Executions executions,
+            WorkRecords records,
+            Tasks tasks,
+            RfqLines locks,
+            JsonMapper json,
+            PlatformTransactionManager transactions,
+            @Value("${venfit.auth.erp}") String erpSystem) {
+        this.access = access;
+        this.jdbc = jdbc;
+        this.erp = erp;
+        this.executions = executions;
+        this.records = records;
+        this.tasks = tasks;
+        this.locks = locks;
+        this.json = json;
+        this.tx = new TransactionTemplate(transactions);
+        this.erpSystem = erpSystem;
+    }
+
+    record Submitted(UUID executionId, String status) {}
+
+    record RegisteredLine(UUID purchaseRequestLineId, String erpLineRef) {}
+
+    record RejectedLine(UUID purchaseRequestLineId, String reason) {}
+
+    record Submission(
+            String status,
+            UUID purchaseRequestId,
+            String erpPrNo,
+            String erpDocStatus,
+            List<RegisteredLine> lines,
+            String rejectReason,
+            List<RejectedLine> rejectedLines,
+            OffsetDateTime lastCheckedAt) {}
+
+    private record Request(
+            UUID purchaseRequestId,
+            String status,
+            int version,
+            String requestKey,
+            Integer confirmedVersion,
+            String confirmedHash,
+            String erpPrNo,
+            OffsetDateTime registeredAt) {}
+
+    private record Line(
+            UUID id,
+            int number,
+            String state,
+            String itemCode,
+            String name,
+            String specs,
+            BigDecimal qty,
+            String unit,
+            LocalDate desiredDate) {
+
+        boolean ready() {
+            return "READY".equals(state)
+                    && present(itemCode)
+                    && present(name)
+                    && present(specs)
+                    && !List.of("[]", "{}", "null", "\"\"").contains(specs.strip())
+                    && qty != null
+                    && qty.signum() > 0
+                    && present(unit)
+                    && desiredDate != null;
+        }
+
+        PrCreateLine erpLine() {
+            return new PrCreateLine(
+                    Integer.toString(number),
+                    itemCode,
+                    name,
+                    specs,
+                    qty.toPlainString(),
+                    unit,
+                    desiredDate);
+        }
+    }
+
+    private record Dispatch(ExecutionResult execution, PrCreate body, List<Line> lines) {}
+
+    private record Check(UUID executionId, String rejectReason, OffsetDateTime lastCheckedAt) {}
+
+    Submitted submit(UUID id, String key, int version) {
+        String requester = requester();
+        Request current = owned(id, requester, false);
+        String token =
+                !key.equals(current.requestKey()) && "CONFIRM_WAIT".equals(current.status())
+                        ? access.erpToken(true)
+                        : null;
+        Dispatch dispatch =
+                tx.execute(status -> prepare(id, requester, key, version, token != null));
+        if (dispatch.execution().created()) {
+            dispatch(id, requester, key, token, dispatch);
+        }
+        return new Submitted(dispatch.execution().executionId(), "STARTED");
+    }
+
+    private void dispatch(UUID id, String requester, String key, String token, Dispatch dispatch) {
+        UUID executionId = dispatch.execution().executionId();
+        Pr receipt;
+        try {
+            receipt = erp.createPr(token, key, dispatch.body()).data();
+        } catch (ApiException e) {
+            String rejection =
+                    e.code() == ErrorCode.VALIDATION_FAILED || e.code() == ErrorCode.ERP_FORBIDDEN
+                            ? e.getMessage()
+                            : null;
+            unresolved(id, requester, executionId, rejection);
+            return;
+        }
+        if (receipt != null && present(receipt.prNo())) {
+            Map<Integer, String> refs = references(dispatch.lines(), receipt.lines());
+            if (refs.size() == dispatch.lines().size()) {
+                registered(id, requester, executionId, receipt.prNo(), dispatch.lines(), refs);
+                return;
+            }
+        }
+        unresolved(id, requester, executionId, null);
+    }
+
+    private Dispatch prepare(
+            UUID id, String requester, String key, int version, boolean authorized) {
+        locks.serialize("ERP_PR_CREATE/" + key);
+        Request request = owned(id, requester, true);
+        if (key.equals(request.requestKey())) {
+            if (!Integer.valueOf(version).equals(request.confirmedVersion())) {
+                throw new ApiException(ErrorCode.IDEMPOTENCY_CONFLICT, "같은 요청 키로 다른 버전을 제출했습니다.");
+            }
+            return new Dispatch(
+                    executions.start(command(id, key, request.confirmedHash(), requester)),
+                    null,
+                    List.of());
+        }
+        if ("REGISTERED".equals(request.status())) {
+            throw new ApiException(ErrorCode.ALREADY_REGISTERED, "이미 등록된 구매요청입니다.");
+        }
+        List<Line> lines = lines(id, true);
+        if (version != request.version()
+                || !"CONFIRM_WAIT".equals(request.status())
+                || !authorized) {
+            throw new ApiException(
+                    ErrorCode.VERSION_MISMATCH,
+                    "최신 구매요청 초안을 다시 확인해 주세요.",
+                    lines.stream().map(line -> line.id().toString()).toList());
+        }
+        var missing =
+                lines.stream()
+                        .filter(line -> !line.ready())
+                        .map(line -> line.id().toString())
+                        .toList();
+        if (lines.isEmpty() || !missing.isEmpty()) {
+            throw new ApiException(ErrorCode.MISSING_REQUIRED, "품목행의 필수 등록 정보를 확인해 주세요.", missing);
+        }
+        boolean keyUsed =
+                jdbc.sql(
+                                """
+                                SELECT EXISTS (SELECT 1 FROM venfit.execution WHERE tenant_id = ? AND action = 'ERP_PR_CREATE' AND request_key = ?)
+                                """)
+                        .params(access.tenantId(), key)
+                        .query(Boolean.class)
+                        .single();
+        if (keyUsed) {
+            throw new ApiException(ErrorCode.IDEMPOTENCY_CONFLICT, "이미 사용한 구매요청 키입니다.");
+        }
+        var body = new PrCreate(requester, lines.stream().map(Line::erpLine).toList());
+        String hash = Hashes.sha256(json.writeValueAsBytes(body));
+        var execution = executions.start(command(id, key, hash, requester));
+        jdbc.sql(
+                        """
+                        UPDATE venfit.purchase_request SET request_key = ?, confirmed_version = ?, confirmed_hash = ?,
+                            confirmed_at = now(), status = 'SUBMITTING', wait_kind = NULL, wait_reason = NULL, updated_at = now()
+                        WHERE tenant_id = ? AND purchase_request_id = ?
+                        """)
+                .params(key, version, hash, access.tenantId(), id)
+                .update();
+        return new Dispatch(execution, body, lines);
+    }
+
+    Submission submission(UUID id) {
+        String requester = requester();
+        Request request = owned(id, requester, false);
+        if (!List.of("SUBMITTING", "RESULT_WAIT", "CORRECTION_WAIT", "REGISTERED", "CANCELLED")
+                .contains(request.status())) {
+            throw RfqLines.notFound();
+        }
+        PrDetail detail = null;
+        if ("RESULT_WAIT".equals(request.status()) || "SUBMITTING".equals(request.status())) {
+            Check check = check(request);
+            if (check != null) {
+                verifyLostResponse(request, requester, check.executionId());
+            }
+            request = owned(id, requester, false);
+        }
+        if ("REGISTERED".equals(request.status())) {
+            try {
+                detail = erp.pr(access.erpToken(false), request.erpPrNo()).data();
+            } catch (ApiException e) {
+                if (e.code() == ErrorCode.AUTH_REQUIRED || e.code() == ErrorCode.ERP_FORBIDDEN) {
+                    throw e;
+                }
+                // ERP 조회가 실패해도 이미 확인한 등록 결과를 보존한다.
+            }
+        }
+        Request observed = request;
+        String docStatus =
+                detail != null && request.erpPrNo().equals(detail.prNo())
+                        ? documentStatus(detail)
+                        : null;
+        return tx.execute(status -> {
+            Request snapshot = owned(id, requester, true);
+            Check check = check(snapshot);
+            var registered =
+                    jdbc.sql(
+                                    """
+                                    SELECT purchase_request_line_id, erp_line_ref FROM venfit.purchase_request_line
+                                    WHERE tenant_id = ? AND purchase_request_id = ? AND erp_line_ref IS NOT NULL ORDER BY line_no
+                                    """)
+                            .params(access.tenantId(), id)
+                            .query(RegisteredLine.class)
+                            .list();
+            return new Submission(
+                    snapshot.status(),
+                    id,
+                    snapshot.erpPrNo(),
+                    snapshot.status().equals(observed.status()) ? docStatus : null,
+                    registered,
+                    check == null ? null : check.rejectReason(),
+                    List.of(),
+                    check == null ? null : check.lastCheckedAt());
+        });
+    }
+
+    private void verifyLostResponse(Request request, String requester, UUID executionId) {
+        var expected = lines(request.purchaseRequestId(), false);
+        if (expected.isEmpty()) {
+            return;
+        }
+        var requestBody = new PrCreate(requester, expected.stream().map(Line::erpLine).toList());
+        if (!Hashes.sha256(json.writeValueAsBytes(requestBody)).equals(request.confirmedHash())) {
+            return;
+        }
+        try {
+            var found = erp.findPr(access.erpToken(false), request.requestKey()).data();
+            if (found != null && found.found() && present(found.prNo())) {
+                var refs = references(expected, found.lines());
+                if (refs.size() == expected.size()) {
+                    registered(
+                            request.purchaseRequestId(),
+                            requester,
+                            executionId,
+                            found.prNo(),
+                            expected,
+                            refs);
+                    return;
+                }
+            }
+        } catch (ApiException e) {
+            if (e.code() == ErrorCode.AUTH_REQUIRED || e.code() == ErrorCode.ERP_FORBIDDEN) {
+                throw e;
+            }
+        }
+        jdbc.sql(
+                        """
+                        UPDATE venfit.execution SET last_checked_at = now(), updated_at = now()
+                        WHERE tenant_id = ? AND execution_id = ? AND status IN ('STARTED', 'UNKNOWN')
+                        """)
+                .params(access.tenantId(), executionId)
+                .update();
+    }
+
+    private void registered(
+            UUID id,
+            String requester,
+            UUID executionId,
+            String prNo,
+            List<Line> lines,
+            Map<Integer, String> refs) {
+        tx.executeWithoutResult(status -> {
+            Request request = owned(id, requester, true);
+            if (!awaiting(request, executionId)) {
+                return;
+            }
+            jdbc.sql(
+                            """
+                            UPDATE venfit.purchase_request SET erp_pr_no = ?, status = 'REGISTERED',
+                                wait_kind = NULL, wait_reason = NULL, updated_at = now()
+                            WHERE tenant_id = ? AND purchase_request_id = ?
+                            """)
+                    .params(prNo, access.tenantId(), id)
+                    .update();
+            for (Line line : lines) {
+                jdbc.sql(
+                                """
+                                UPDATE venfit.purchase_request_line SET erp_line_ref = ?, line_status = 'REGISTERED', updated_at = now()
+                                WHERE tenant_id = ? AND purchase_request_id = ? AND purchase_request_line_id = ?
+                                """)
+                        .params(refs.get(line.number()), access.tenantId(), id, line.id())
+                        .update();
+                records.add(
+                        "PR_REGISTERED",
+                        "USER",
+                        requester,
+                        line.id(),
+                        "PURCHASE_REQUEST",
+                        id,
+                        Map.of("erp_pr_no", prNo));
+            }
+            queueRegistered(request, prNo, lines, executionId, requester);
+            executions.finish(executionId, ExecutionStatus.SUCCEEDED, prNo, null);
+        });
+    }
+
+    private void queueRegistered(
+            Request request, String prNo, List<Line> lines, UUID executionId, String requester) {
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("purchaseRequestId", request.purchaseRequestId());
+        payload.put("erpPrNo", prNo);
+        payload.put("erpSystem", erpSystem);
+        payload.put("purchaseRequestLineIds", lines.stream().map(Line::id).toList());
+        // VDF 어댑터 응답에는 ERP 등록 시각이 없어 확인 시각과 구분한다.
+        payload.put("registeredAt", request.registeredAt());
+        var event = new LinkedHashMap<String, Object>();
+        event.put("eventId", executionId);
+        event.put("type", "pr.registered");
+        event.put("occurredAt", OffsetDateTime.now(ZoneOffset.UTC));
+        event.put("source", "backend");
+        event.put("traceId", MDC.get("trace_id"));
+        event.put("payload", payload);
+        tasks.enqueue(
+                new TaskCommand(
+                        "OUTBOX",
+                        executionId.toString(),
+                        "PUBLISH",
+                        lines.getFirst().id(),
+                        requester,
+                        event));
+    }
+
+    private void unresolved(UUID id, String requester, UUID executionId, String rejection) {
+        tx.executeWithoutResult(status -> {
+            Request request = owned(id, requester, true);
+            if (!awaiting(request, executionId)) {
+                return;
+            }
+            jdbc.sql(
+                            """
+                            UPDATE venfit.purchase_request SET status = ?, wait_kind = ?, updated_at = now()
+                            WHERE tenant_id = ? AND purchase_request_id = ?
+                            """)
+                    .params(
+                            rejection == null ? "RESULT_WAIT" : "CORRECTION_WAIT",
+                            rejection == null ? "EXTERNAL_RESULT" : "HUMAN_REVIEW",
+                            access.tenantId(),
+                            id)
+                    .update();
+            executions.finish(
+                    executionId,
+                    rejection == null ? ExecutionStatus.UNKNOWN : ExecutionStatus.REJECTED,
+                    null,
+                    rejection == null ? null : Map.of("rejectReason", rejection));
+        });
+    }
+
+    private boolean awaiting(Request request, UUID executionId) {
+        if (!List.of("SUBMITTING", "RESULT_WAIT").contains(request.status())) {
+            return false;
+        }
+        Check check = check(request);
+        return check != null && executionId.equals(check.executionId());
+    }
+
+    private Check check(Request request) {
+        return jdbc.sql(
+                        """
+                        SELECT execution_id, result ->> 'rejectReason' AS reject_reason, last_checked_at
+                        FROM venfit.execution WHERE tenant_id = ? AND action = 'ERP_PR_CREATE'
+                          AND target_type = 'PURCHASE_REQUEST' AND target_id = ? AND request_key = ?
+                        """)
+                .params(access.tenantId(), request.purchaseRequestId(), request.requestKey())
+                .query(Check.class)
+                .optional()
+                .orElse(null);
+    }
+
+    private Request owned(UUID id, String requester, boolean lock) {
+        return jdbc.sql(
+                        """
+                        SELECT purchase_request_id, status, version, request_key, confirmed_version, confirmed_hash, erp_pr_no, registered_at
+                        FROM venfit.purchase_request WHERE tenant_id = ? AND purchase_request_id = ? AND requester_emp_no = ?
+                        """
+                                + (lock ? " FOR UPDATE" : ""))
+                .params(access.tenantId(), id, requester)
+                .query(Request.class)
+                .optional()
+                .orElseThrow(RfqLines::notFound);
+    }
+
+    private List<Line> lines(UUID id, boolean lock) {
+        return jdbc.sql(
+                        """
+                        SELECT purchase_request_line_id AS id, line_no AS number, line_status AS state, erp_item_code AS item_code,
+                            item_name AS name, specs::text, erp_qty AS qty, erp_uom AS unit, requested_delivery_date AS desired_date
+                        FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? ORDER BY line_no
+                        """
+                                + (lock ? " FOR UPDATE" : ""))
+                .params(access.tenantId(), id)
+                .query(Line.class)
+                .list();
+    }
+
+    private String requester() {
+        var user = access.currentUser();
+        if (!user.roles().contains(Role.REQUESTER)) {
+            throw RfqLines.notFound();
+        }
+        return user.empNo();
+    }
+
+    private static ExecutionCommand command(UUID id, String key, String hash, String requester) {
+        return new ExecutionCommand(
+                ExecutionAction.ERP_PR_CREATE,
+                ExecutionTargetType.PURCHASE_REQUEST,
+                id,
+                key,
+                hash,
+                null,
+                requester);
+    }
+
+    private static Map<Integer, String> references(List<Line> expected, List<PrLine> actual) {
+        if (actual == null || actual.size() != expected.size()) {
+            return Map.of();
+        }
+        var refs = new HashMap<Integer, String>();
+        for (PrLine line : actual) {
+            if (line.lineNo() == null || !line.lineNo().matches("[0-9]{1,9}")) {
+                return Map.of();
+            }
+            int number = Integer.parseInt(line.lineNo());
+            if (refs.put(number, line.lineNo()) != null
+                    || expected.stream()
+                            .noneMatch(l ->
+                                    l.number() == number && l.itemCode().equals(line.itemCode()))) {
+                return Map.of();
+            }
+        }
+        return refs;
+    }
+
+    private static String documentStatus(PrDetail detail) {
+        if (present(detail.status())) {
+            return detail.status();
+        }
+        if (detail.lines() == null) {
+            return null;
+        }
+        var statuses =
+                detail.lines().stream()
+                        .filter(line -> !Boolean.TRUE.equals(line.deleted()))
+                        .map(PrDetailLine::status)
+                        .filter(PrSubmissions::present)
+                        .distinct()
+                        .toList();
+        return statuses.size() == 1 ? statuses.getFirst() : null;
+    }
+
+    private static boolean present(String value) {
+        return value != null && !value.isBlank();
+    }
+}

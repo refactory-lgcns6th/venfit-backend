@@ -40,6 +40,8 @@ public class FakeAdapter {
                     new String[] {"V16", "sales@v16.example"});
 
     private static final String LINES = "{\"lineNo\":\"00001\"},{\"lineNo\":\"00002\"}";
+    private static final String PR_RECEIPT =
+            "{\"prNo\":\"0010001046\",\"lines\":[{\"lineNo\":\"00001\",\"itemCode\":\"MAT-100110\"}]}";
 
     public final List<Call> calls = new CopyOnWriteArrayList<>();
 
@@ -67,6 +69,10 @@ public class FakeAdapter {
     public volatile boolean dodam;
 
     volatile String pr;
+    volatile boolean losePrResponse;
+    volatile boolean partialPrLookup;
+    volatile boolean rejectPr;
+    volatile String registeredPrKey;
     volatile String failRaw;
     volatile boolean inboxDown;
     volatile String submissionsJson;
@@ -120,6 +126,10 @@ public class FakeAdapter {
         contactDirectorySupported = true;
         dodam = false;
         pr = "APPROVED";
+        losePrResponse = false;
+        partialPrLookup = false;
+        rejectPr = false;
+        registeredPrKey = null;
         failRaw = null;
         inboxDown = false;
         submissionsJson = "{\"results\":[]}";
@@ -182,6 +192,24 @@ public class FakeAdapter {
             if (forbidden.contains(
                     ex.getRequestHeaders().getFirst("X-ERP-Access-Token").replace("token-", ""))) {
                 error(ex, 403, "ERP_FORBIDDEN");
+            } else if ("POST".equals(ex.getRequestMethod())) {
+                if (rejectPr) {
+                    error(ex, 422, "VALIDATION_FAILED");
+                } else {
+                    registeredPrKey = ex.getRequestHeaders().getFirst("Idempotency-Key");
+                    if (losePrResponse) {
+                        error(ex, 503, "ERP_UNAVAILABLE");
+                    } else {
+                        data(ex, PR_RECEIPT);
+                    }
+                }
+            } else if (registeredPrKey != null
+                    && ("requestKey=" + registeredPrKey).equals(ex.getRequestURI().getRawQuery())) {
+                data(
+                        ex,
+                        partialPrLookup
+                                ? "{\"found\":true,\"prNo\":\"0010001046\",\"lines\":[]}"
+                                : PR_RECEIPT.replaceFirst("\\{", "{\"found\":true,"));
             } else {
                 data(ex, "{\"found\":false}");
             }
@@ -190,7 +218,14 @@ public class FakeAdapter {
                 duringPr.run();
             }
             switch (pr) {
-                case "APPROVED" -> pr(ex, last, LINES, "{\"ready\":true}");
+                case "APPROVED" ->
+                        pr(
+                                ex,
+                                last,
+                                registeredPrKey == null
+                                        ? LINES
+                                        : "{\"lineNo\":\"00001\",\"itemCode\":\"MAT-100110\",\"status\":\"Approved\"}",
+                                "{\"ready\":true}");
                 case "DELETED" ->
                         pr(
                                 ex,

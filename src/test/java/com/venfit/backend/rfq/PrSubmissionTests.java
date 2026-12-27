@@ -1,0 +1,161 @@
+package com.venfit.backend.rfq;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.venfit.backend.common.CurrentUser.Role;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class PrSubmissionTests extends RfqApiTest {
+
+    private static final String PR =
+            "/api/v1/purchase-requests/10000000-0000-4000-8000-000000000001";
+    private static final String RECOMMENDATION =
+            "/api/v1/purchase-request-lines/" + LINE + "/recommendation";
+
+    @BeforeEach
+    void confirmedDemoDraft() {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.purchase_request SET status = 'CONFIRM_WAIT', request_key = NULL,
+                            erp_pr_no = NULL, registered_at = NULL
+                        """)
+                .update();
+        jdbc.sql(
+                        """
+                        UPDATE venfit.purchase_request_line SET line_status = 'READY', erp_line_ref = NULL, recommended_at = NULL
+                        """)
+                .update();
+        jdbc.sql(
+                        "UPDATE venfit.eval_run SET status = 'CANDIDATE_LOOKUP', result = NULL, completed_at = NULL")
+                .update();
+        jdbc.sql("UPDATE venfit.eval_candidate SET shown_round = NULL").update();
+        login("M20101", Role.REQUESTER);
+    }
+
+    @Test
+    void registersVdfDraftAndReadsMockAgentRecommendationForReturnedLine() {
+        String key = key();
+        var submitted = submit(key, 1);
+        assertThat(submitted.status()).isEqualTo(202);
+        assertThat(submitted.data().path("status").asString()).isEqualTo("STARTED");
+        assertThat(submitted.data().path("executionId").asString()).isNotBlank();
+        assertThat(submit(key, 1).data()).isEqualTo(submitted.data());
+        assertThat(submit(key, 2).code()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
+        assertThat(ADAPTER.calls.getFirst().token()).isEqualTo("token-M20101-write");
+
+        var result = read(PR + "/submission");
+        assertThat(result.status()).isEqualTo(200);
+        assertThat(result.data().path("status").asString()).isEqualTo("REGISTERED");
+        assertThat(result.data().path("erpPrNo").asString()).isEqualTo("0010001046");
+        assertThat(result.data().path("erpDocStatus").asString()).isEqualTo("Approved");
+        var line = result.data().path("lines").get(0);
+        assertThat(line.path("erpLineRef").asString()).isEqualTo("00001");
+        String lineId = line.path("purchaseRequestLineId").asString();
+        assertThat(lineId).isEqualTo(LINE);
+        assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isEqualTo(1);
+        assertThat(
+                        count(
+                                "task_run WHERE task = 'PUBLISH' AND payload ->> 'type' = 'pr.registered'"))
+                .isEqualTo(1);
+
+        login("P20101", Role.BUYER);
+        String recommendation = "/api/v1/purchase-request-lines/" + lineId + "/recommendation";
+        assertThat(read(recommendation).data().path("runs").get(0).path("vendors").size()).isZero();
+        completeMockRecommendation();
+        var resultAfterAgent = read(recommendation);
+        assertThat(resultAfterAgent.status()).isEqualTo(200);
+        var run = resultAfterAgent.data().path("runs").get(0);
+        assertThat(run.path("shownRounds").asInt()).isEqualTo(1);
+        assertThat(run.path("vendors").get(0).path("vendorName").asString()).isEqualTo("유니진공");
+        assertThat(run.path("vendors").get(0).path("evalCandidateId").asString())
+                .isEqualTo("10000000-0000-4000-8000-000000000031");
+        assertThat(run.path("vendors").get(0).path("matchedSpecCount").asInt()).isEqualTo(1);
+        assertThat(run.path("vendors").get(0).path("judgments").get(0).path("verdict").asString())
+                .isEqualTo("MET");
+        assertThat(read(recommendation + "?evalRunId=" + run.path("evalRunId").asString()).data())
+                .isEqualTo(resultAfterAgent.data());
+        assertThat(read(recommendation + "?evalRunId=" + UUID.randomUUID()).status())
+                .isEqualTo(404);
+    }
+
+    @Test
+    void checksOriginalKeyAfterLostResponseWithoutSendingTwice() {
+        ADAPTER.losePrResponse = true;
+        ADAPTER.partialPrLookup = true;
+        String originalKey = key();
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("RESULT_WAIT");
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isZero();
+        assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isEqualTo(1);
+
+        ADAPTER.partialPrLookup = false;
+        var recovered = read(PR + "/submission");
+        assertThat(recovered.data().path("status").asString()).isEqualTo("REGISTERED");
+        assertThat(recovered.data().path("lines").get(0).path("purchaseRequestLineId").asString())
+                .isEqualTo(LINE);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
+        assertThat(
+                        ADAPTER.calls.stream()
+                                .filter(call -> call.method().equals("GET"))
+                                .findFirst()
+                                .orElseThrow()
+                                .token())
+                .isEqualTo("token-M20101");
+    }
+
+    @Test
+    void preservesRejectedDraftAndChecksOwnerAndRequiredValues() {
+        login("M99999", Role.REQUESTER);
+        assertThat(submit(key(), 1).status()).isEqualTo(404);
+        login("P99999", Role.BUYER);
+        assertThat(read(RECOMMENDATION).status()).isEqualTo(404);
+
+        login("M20101", Role.REQUESTER);
+        assertThat(submit(key(), 2).code()).isEqualTo("VERSION_MISMATCH");
+        jdbc.sql("UPDATE venfit.purchase_request_line SET erp_qty = NULL").update();
+        assertThat(submit(key(), 1).code()).isEqualTo("MISSING_REQUIRED");
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isZero();
+
+        jdbc.sql("UPDATE venfit.purchase_request_line SET erp_qty = 2").update();
+        ADAPTER.rejectPr = true;
+        assertThat(submit(key(), 1).status()).isEqualTo(202);
+        var rejected = read(PR + "/submission");
+        assertThat(rejected.data().path("status").asString()).isEqualTo("CORRECTION_WAIT");
+        assertThat(rejected.data().path("rejectReason").asString()).isNotBlank();
+        assertThat(rejected.data().path("lines").size()).isZero();
+        assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isZero();
+    }
+
+    private Reply submit(String key, int version) {
+        return write(PR + "/submit", key, Map.of("confirmedVersionNo", version));
+    }
+
+    private void completeMockRecommendation() {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.eval_run SET status = 'DONE', result = 'RECOMMENDED', completed_at = now(), shown_rounds = 1,
+                            criteria = '[{"criterionKey":"spec","criterionSource":"PR_EXTRA","isRequired":true}]'
+                        """)
+                .update();
+        jdbc.sql(
+                        """
+                        UPDATE venfit.eval_candidate SET shown_round = 1, item_match = '{"matchedSpecCount":1,"totalSpecCount":1}'
+                        WHERE vendor_id = 1014
+                        """)
+                .update();
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.eval_judgment (tenant_id, eval_candidate_id, criterion_key, round, verdict, judged_by,
+                            reason, is_final)
+                        SELECT tenant_id, eval_candidate_id, 'spec', 'CODE', 'MET', 'CODE', '가상 규격 확인', true
+                        FROM venfit.eval_candidate WHERE vendor_id = 1014
+                        """)
+                .update();
+    }
+}

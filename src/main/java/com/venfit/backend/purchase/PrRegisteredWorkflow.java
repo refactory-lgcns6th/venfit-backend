@@ -276,7 +276,7 @@ class PrRegisteredWorkflow {
                                             WHERE t.tenant_id = ? AND t.start_kind = 'ERP_EVENT' AND t.task = 'VENDOR_RECOMMEND'
                                               AND l.closed_at IS NULL AND p.deleted_at IS NULL
                                               AND (t.status = 'PENDING' OR (t.status = 'RUNNING' AND t.started_at IS NULL
-                                                   AND t.updated_at < now() - interval '30 seconds'))
+                                                   AND t.updated_at < now() - interval '5 minutes'))
                                             ORDER BY t.updated_at, t.task_run_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
                                         )
                                         UPDATE venfit.task_run t SET status = 'RUNNING', updated_at = now(), attempt_count = attempt_count + 1

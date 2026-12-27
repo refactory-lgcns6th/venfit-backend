@@ -144,13 +144,14 @@ class PrSubmissions {
 
     private record Dispatch(ExecutionResult execution, PrCreate body, List<Line> lines) {}
 
-    private record Check(UUID executionId, String rejectReason, OffsetDateTime lastCheckedAt) {}
+    private record Check(
+            UUID executionId, String status, String rejectReason, OffsetDateTime lastCheckedAt) {}
 
     Submitted submit(UUID id, String key, int version) {
         String requester = requester();
         Request current = owned(id, requester, false);
         String token =
-                !key.equals(current.requestKey()) && "CONFIRM_WAIT".equals(current.status())
+                !key.equals(current.requestKey()) && submittable(current)
                         ? access.erpToken(true)
                         : null;
         Dispatch dispatch =
@@ -167,16 +168,25 @@ class PrSubmissions {
         try {
             receipt = erp.createPr(token, key, dispatch.body()).data();
         } catch (ApiException e) {
-            boolean rejected =
-                    e.code() == ErrorCode.VALIDATION_FAILED
-                            || e.code() == ErrorCode.ERP_FORBIDDEN
-                            || e.code() == ErrorCode.AUTH_REQUIRED
-                            || e.details().contains(ErpClient.NOT_PROCESSED);
-            unresolved(id, requester, executionId, rejected ? e.getMessage() : null);
+            logFailure("A-02", id, e);
+            if (e.code() == ErrorCode.AUTH_REQUIRED) {
+                notRegistered(
+                        id, requester, executionId, ExecutionStatus.NOT_PROCESSED, "RELOGIN", e);
+            } else if (e.details().contains(ErpClient.NOT_PROCESSED)) {
+                notRegistered(
+                        id, requester, executionId, ExecutionStatus.NOT_PROCESSED, "RETRY", e);
+            } else if (e.code() == ErrorCode.VALIDATION_FAILED
+                    || e.code() == ErrorCode.ERP_FORBIDDEN) {
+                notRegistered(
+                        id, requester, executionId, ExecutionStatus.REJECTED, "HUMAN_REVIEW", e);
+            } else {
+                resultUnknown(id, requester, executionId);
+            }
             return;
         } catch (RuntimeException e) {
             // 응답을 읽지 못했을 뿐 ERP에는 등록됐을 수 있다.
-            unresolved(id, requester, executionId, null);
+            logFailure("A-02", id, e);
+            resultUnknown(id, requester, executionId);
             return;
         }
         if (receipt != null && present(receipt.prNo())) {
@@ -186,7 +196,7 @@ class PrSubmissions {
                 return;
             }
         }
-        unresolved(id, requester, executionId, null);
+        resultUnknown(id, requester, executionId);
     }
 
     private Dispatch prepare(
@@ -206,9 +216,7 @@ class PrSubmissions {
             throw new ApiException(ErrorCode.ALREADY_REGISTERED, "이미 등록된 구매요청입니다.");
         }
         List<Line> lines = lines(id, true);
-        if (version != request.version()
-                || !"CONFIRM_WAIT".equals(request.status())
-                || !authorized) {
+        if (version != request.version() || !submittable(request) || !authorized) {
             throw new ApiException(
                     ErrorCode.VERSION_MISMATCH,
                     "최신 구매요청 초안을 다시 확인해 주세요.",
@@ -269,9 +277,9 @@ class PrSubmissions {
                 if (e.code() == ErrorCode.AUTH_REQUIRED || e.code() == ErrorCode.ERP_FORBIDDEN) {
                     throw e;
                 }
-                logReadFailure("A-03", id, e);
+                logFailure("A-03", id, e);
             } catch (RuntimeException e) {
-                logReadFailure("A-03", id, e);
+                logFailure("A-03", id, e);
             }
         }
         Request observed = request;
@@ -319,9 +327,9 @@ class PrSubmissions {
             if (e.code() == ErrorCode.AUTH_REQUIRED || e.code() == ErrorCode.ERP_FORBIDDEN) {
                 throw e;
             }
-            logReadFailure("A-04", request.purchaseRequestId(), e);
+            logFailure("A-04", request.purchaseRequestId(), e);
         } catch (RuntimeException e) {
-            logReadFailure("A-04", request.purchaseRequestId(), e);
+            logFailure("A-04", request.purchaseRequestId(), e);
         }
         if (found != null && found.found() && present(found.prNo())) {
             var refs = references(expected, found.lines());
@@ -413,7 +421,42 @@ class PrSubmissions {
                         event));
     }
 
-    private void unresolved(UUID id, String requester, UUID executionId, String rejection) {
+    private void resultUnknown(UUID id, String requester, UUID executionId) {
+        settle(
+                id,
+                requester,
+                executionId,
+                "RESULT_WAIT",
+                "EXTERNAL_RESULT",
+                ExecutionStatus.UNKNOWN,
+                null);
+    }
+
+    private void notRegistered(
+            UUID id,
+            String requester,
+            UUID executionId,
+            ExecutionStatus result,
+            String waitKind,
+            ApiException e) {
+        settle(
+                id,
+                requester,
+                executionId,
+                "CORRECTION_WAIT",
+                waitKind,
+                result,
+                Map.of("rejectReason", e.getMessage()));
+    }
+
+    private void settle(
+            UUID id,
+            String requester,
+            UUID executionId,
+            String state,
+            String waitKind,
+            ExecutionStatus result,
+            Map<String, Object> detail) {
         tx.executeWithoutResult(status -> {
             Request request = owned(id, requester, true);
             if (!awaiting(request, executionId)) {
@@ -424,18 +467,19 @@ class PrSubmissions {
                             UPDATE venfit.purchase_request SET status = ?, wait_kind = ?, updated_at = now()
                             WHERE tenant_id = ? AND purchase_request_id = ?
                             """)
-                    .params(
-                            rejection == null ? "RESULT_WAIT" : "CORRECTION_WAIT",
-                            rejection == null ? "EXTERNAL_RESULT" : "HUMAN_REVIEW",
-                            access.tenantId(),
-                            id)
+                    .params(state, waitKind, access.tenantId(), id)
                     .update();
-            executions.finish(
-                    executionId,
-                    rejection == null ? ExecutionStatus.UNKNOWN : ExecutionStatus.REJECTED,
-                    null,
-                    rejection == null ? null : Map.of("rejectReason", rejection));
+            executions.finish(executionId, result, null, detail);
         });
+    }
+
+    /** ERP가 인증에서 거절해 처리하지 않은 제출은 고칠 내용이 없으므로 새 요청 키로 다시 받는다. */
+    private boolean submittable(Request request) {
+        if ("CONFIRM_WAIT".equals(request.status())) {
+            return true;
+        }
+        Check check = "CORRECTION_WAIT".equals(request.status()) ? check(request) : null;
+        return check != null && ExecutionStatus.NOT_PROCESSED.name().equals(check.status());
     }
 
     private boolean awaiting(Request request, UUID executionId) {
@@ -449,7 +493,7 @@ class PrSubmissions {
     private Check check(Request request) {
         return jdbc.sql(
                         """
-                        SELECT execution_id, result ->> 'rejectReason' AS reject_reason, last_checked_at
+                        SELECT execution_id, status, result ->> 'rejectReason' AS reject_reason, last_checked_at
                         FROM venfit.execution WHERE tenant_id = ? AND action = 'ERP_PR_CREATE'
                           AND target_type = 'PURCHASE_REQUEST' AND target_id = ? AND request_key = ?
                         """)
@@ -541,13 +585,12 @@ class PrSubmissions {
         return statuses.size() == 1 ? statuses.getFirst() : null;
     }
 
-    /** 조회가 실패해도 이미 확인한 결과는 보존한다. */
-    private static void logReadFailure(String api, UUID id, RuntimeException e) {
+    private static void logFailure(String api, UUID id, RuntimeException e) {
         log.warn(
-                "ERP 구매요청 조회 실패 api={} purchaseRequestId={} error={}",
+                "ERP 구매요청 호출 실패 api={} purchaseRequestId={} error={}",
                 api,
                 id,
-                e.getClass().getSimpleName());
+                e instanceof ApiException failure ? failure.code() : e.getClass().getSimpleName());
     }
 
     private static boolean present(String value) {

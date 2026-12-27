@@ -89,13 +89,27 @@ class PrSubmissionTests extends RfqApiTest {
     }
 
     @Test
-    void endsAsRejectedWhenErpRefusesTheTokenBeforeProcessing() {
+    void acceptsNewKeyAfterErpRefusedTheTokenBeforeProcessing() {
         ADAPTER.refusePrToken = true;
-        assertThat(submit(key(), 1).status()).isEqualTo(202);
+        String refusedKey = key();
+        assertThat(submit(refusedKey, 1).status()).isEqualTo(202);
         var refused = read(PR + "/submission");
         assertThat(refused.data().path("status").asString()).isEqualTo("CORRECTION_WAIT");
         assertThat(refused.data().path("rejectReason").asString()).isNotBlank();
         assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isZero();
+        assertThat(value("SELECT wait_kind FROM venfit.purchase_request")).isEqualTo("RETRY");
+        assertThat(count("execution WHERE status = 'NOT_PROCESSED'")).isEqualTo(1);
+
+        ADAPTER.refusePrToken = false;
+        long sent = ADAPTER.count("POST", "/erp/v1/purchase-requests");
+        assertThat(submit(refusedKey, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(sent);
+        assertThat(submit(key(), 2).code()).isEqualTo("VERSION_MISMATCH");
+        assertThat(submit(key(), 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(sent + 1);
+        var registered = read(PR + "/submission").data();
+        assertThat(registered.path("status").asString()).isEqualTo("REGISTERED");
+        assertThat(registered.path("rejectReason").isNull()).isTrue();
     }
 
     @Test
@@ -154,6 +168,7 @@ class PrSubmissionTests extends RfqApiTest {
         var rejected = read(PR + "/submission");
         assertThat(rejected.data().path("status").asString()).isEqualTo("CORRECTION_WAIT");
         assertThat(rejected.data().path("rejectReason").asString()).isNotBlank();
+        assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
         assertThat(rejected.data().path("lines").size()).isZero();
         assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isZero();
     }

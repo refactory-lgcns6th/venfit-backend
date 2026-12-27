@@ -138,7 +138,7 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                         assertThat(calls).hasSize(1);
                         rotate(token);
                         jdbc.sql(
-                                        "UPDATE venfit.task_run SET updated_at = now() - interval '31 seconds' WHERE task = 'VENDOR_RECOMMEND'")
+                                        "UPDATE venfit.task_run SET updated_at = now() - interval '301 seconds' WHERE task = 'VENDOR_RECOMMEND'")
                                 .update();
 
                         workflow.startRecommendations();
@@ -336,7 +336,7 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
 
     private void expireStart() {
         jdbc.sql(
-                        "UPDATE venfit.task_run SET updated_at = now() - interval '31 seconds' WHERE task = 'VENDOR_RECOMMEND'")
+                        "UPDATE venfit.task_run SET updated_at = now() - interval '301 seconds' WHERE task = 'VENDOR_RECOMMEND'")
                 .update();
     }
 

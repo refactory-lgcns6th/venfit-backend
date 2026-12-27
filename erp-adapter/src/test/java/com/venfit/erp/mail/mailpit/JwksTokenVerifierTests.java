@@ -118,6 +118,17 @@ class JwksTokenVerifierTests {
 		server.verify(1, getRequestedFor(urlPathEqualTo("/certs")));
 	}
 
+	/** 헤더만 오고 본문이 늦어도 시간 제한 안에 끝난다. */
+	@Test
+	void slowBodyEndsWithinTheTimeout() throws Exception {
+		server.stubFor(get(urlPathEqualTo("/certs")).willReturn(aResponse().withStatus(200)
+			.withBody(jwksJson("k1", (RSAPublicKey) keyPair.getPublic())).withChunkedDribbleDelay(5, 12_000)));
+		var verifier = new JwksTokenVerifier(JSON, "https://issuer.test", "http://127.0.0.1:" + server.port() + "/certs", "erp-dodam", FIXED_CLOCK, Duration.ofSeconds(30));
+		String token = sign("k1", Map.of("iss", "https://issuer.test"));
+		org.junit.jupiter.api.Assertions.assertTimeout(Duration.ofSeconds(8), () ->
+			assertEquals(503, assertThrows(ApiException.class, () -> verifier.verify(token, false)).status()));
+	}
+
 	@Test
 	void knownKeyDoesNotWaitForSlowFetch() throws Exception {
 		server.stubFor(get(urlPathEqualTo("/certs")).willReturn(aResponse().withStatus(200)

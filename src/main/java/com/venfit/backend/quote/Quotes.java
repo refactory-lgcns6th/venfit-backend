@@ -674,7 +674,8 @@ public class Quotes {
 		}
 		QuoteTarget target = loadQuoteTarget(quoteId, ref.rfqVendorId(), tenantId);
 		String previousStatus = target.row().status();
-		if (req.rawDocId().equals(source.rawDocId())) {
+		// 읽지 못한 견적은 같은 PDF로도 다시 읽게 한다.
+		if (req.rawDocId().equals(source.rawDocId()) && !"EXTRACT_FAILED".equals(previousStatus)) {
 			return new SourceSelectionResponse(quoteId, source.rawDocId(), previousStatus);
 		}
 		if ("SUPERSEDED".equals(previousStatus)) {
@@ -1373,11 +1374,11 @@ public class Quotes {
 			.single();
 
 		QuoteRow current = loadQuoteRow(quoteId, tenantId);
-		if (isExtracted(current.status())) {
-			return toExtractResponse(current);
-		}
 		if (!Objects.equals(rawDocId, loadSource(quoteId, tenantId).rawDocId())) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "읽는 동안 담당자가 견적서 PDF를 바꿨습니다. 바뀐 PDF로 다시 추출해 주세요.", List.of("rawDocId"));
+		}
+		if (isExtracted(current.status())) {
+			return toExtractResponse(current);
 		}
 
 		Fields mail = extracted == null ? null : extracted.mail();

@@ -189,6 +189,40 @@ class SourceSelectionTests {
 		assertThat(state(quote)).isEqualTo("REVIEWING/false");
 	}
 
+	/** 추출하는 사이에 다른 PDF로 바뀌고 그 추출이 먼저 끝나도, 앞 PDF의 요청은 새 PDF의 값을 받지 않는다. */
+	@Test
+	void theRequestForThePreviousPdfDoesNotGetTheNewValues() {
+		UUID quote = quotes.open(reply(NOW, pdf("사업자등록증.pdf", license), pdf("견적서.pdf", quotation)));
+		select(quote, license);
+		TestQuoteSupport.overrideExtractor = (mail, md) -> {
+			TestQuoteSupport.overrideExtractor = null;
+			select(quote, quotation);
+			extract(quote, "196,000");
+			return new QuoteExtractor.Extracted(null, TestQuoteSupport.parse(md, "pdf"));
+		};
+		assertThatThrownBy(() -> extract(quote, "210,000")).isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED"));
+		assertThat(quotes.detail(quote).finalAmount()).isEqualTo("196000.00");
+		assertThat(state(quote)).isEqualTo("VALID/true");
+	}
+
+	/** 추출에 실패하면 PDF가 하나뿐이어도 같은 PDF를 다시 골라 읽게 할 수 있다. */
+	@Test
+	void aFailedPdfCanBePickedAgain() {
+		UUID quote = quotes.open(reply(NOW, pdf("견적서.pdf", quotation)));
+		TestQuoteSupport.overrideExtractor = (mail, md) -> {
+			throw new IllegalStateException("읽기 실패");
+		};
+		assertThatThrownBy(() -> extract(quote, "196,000")).isInstanceOf(ResponseStatusException.class);
+		assertThat(state(quote)).isEqualTo("EXTRACT_FAILED/false");
+
+		assertThat(select(quote, quotation).body().at("/data/status").asString()).isEqualTo("REVIEWING");
+		assertThat(select(quote, quotation).body().at("/data/status").asString()).isEqualTo("REVIEWING");
+		assertThat(extractTasks(quote)).containsExactly("MAIL_RECEIVED " + quotation, "USER_ACTION " + quotation);
+		TestQuoteSupport.overrideExtractor = null;
+		extract(quote, "196,000");
+		assertThat(state(quote)).isEqualTo("VALID/true");
+	}
+
 	/** PDF를 바꾼 뒤에 앞 PDF의 추출 작업이 늦게 끝나도 바뀐 PDF의 값이 되지 않는다. */
 	@Test
 	void aLateResultOfThePreviousPdfIsRefused() {

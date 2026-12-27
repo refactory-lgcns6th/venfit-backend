@@ -1,6 +1,5 @@
 package com.venfit.erp.mail.mailpit;
 
-import java.io.IOException;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -19,6 +18,9 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import com.venfit.erp.ApiException;
 import com.venfit.erp.port.ContractValues;
@@ -145,19 +147,22 @@ class JwksTokenVerifier implements MailTokenAuthorizer {
 
 	private Map<String, RSAPublicKey> fetchJwks() {
 		HttpRequest request = HttpRequest.newBuilder(jwksUri)
-			.timeout(FETCH_TIMEOUT)
 			.header("Accept", "application/json")
 			.GET()
 			.build();
+		// 요청의 timeout은 응답 헤더까지만 재므로 본문까지 받는 전체 시간을 여기서 묶는다.
+		var fetch = http.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
 		HttpResponse<byte[]> response;
 		try {
-			response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+			response = fetch.get(FETCH_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
 		}
 		catch (InterruptedException e) {
+			fetch.cancel(true);
 			Thread.currentThread().interrupt();
 			throw jwksUnavailable();
 		}
-		catch (IOException e) {
+		catch (ExecutionException | TimeoutException e) {
+			fetch.cancel(true);
 			throw jwksUnavailable();
 		}
 		if (response.statusCode() != 200 || response.body() == null) {

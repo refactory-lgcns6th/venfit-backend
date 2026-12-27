@@ -1,6 +1,7 @@
 package com.venfit.backend.handoff;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -25,6 +26,7 @@ import com.venfit.backend.IntegrationTest;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.temp.TempCommon;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,6 +49,7 @@ class TransferDraftTests {
 	static volatile boolean failPrLookup;
 	static volatile boolean prReady = true;
 	static volatile boolean requireRfqNo = true;
+	static volatile String omitPreflight;
 	static final AtomicInteger preflightCalls = new AtomicInteger();
 	static volatile Runnable onSupplierLookup;
 
@@ -92,6 +95,9 @@ class TransferDraftTests {
 			List<Map<String, Object>> results = new ArrayList<>();
 			for (JsonNode q : root.path("quotes")) {
 				String code = q.path("supplierCode").asString();
+				if (code.equals(omitPreflight)) {
+					continue;
+				}
 				String rfqNo = q.path("rfqNo").isNull() || q.path("rfqNo").isMissingNode() ? null : q.path("rfqNo").asString();
 				boolean eligible = !requireRfqNo || (rfqNo != null && !rfqNo.isBlank());
 				results.add(eligible
@@ -148,6 +154,7 @@ class TransferDraftTests {
 		failPrLookup = false;
 		prReady = true;
 		requireRfqNo = true;
+		omitPreflight = null;
 		preflightCalls.set(0);
 		onSupplierLookup = null;
 		TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
@@ -646,6 +653,16 @@ class TransferDraftTests {
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.draftId").value(firstId))
 			.andExpect(jsonPath("$.data.payloadHash").value(firstHash));
+	}
+
+	/** 사전 확인 결과에 빠진 업체는 보낼 수 있는 것으로 보지 않는다. */
+	@Test
+	void aVendorMissingFromThePreflightResultStopsTheDraft() {
+		HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+		omitPreflight = "V16";
+		assertThatThrownBy(() -> transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE))
+			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.ERP_UNAVAILABLE));
+		assertThat(jdbc.sql("SELECT count(*) FROM venfit.draft WHERE kind = 'ERP_TRANSFER'").query(Long.class).single()).isZero();
 	}
 
 	@Test

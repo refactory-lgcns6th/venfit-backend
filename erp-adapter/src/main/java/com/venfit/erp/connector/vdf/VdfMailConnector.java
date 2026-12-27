@@ -83,9 +83,6 @@ class VdfMailConnector implements MailConnector {
 			}
 			return result(id, action(auth, id, "dispatch", key, revision), false);
 		}
-		catch (VdfWrites.CsrfRejected e) {
-			throw unavailable();
-		}
 		catch (HttpClientErrorException e) {
 			ApiException error = mailError(e);
 			if (error.status() != 503) {

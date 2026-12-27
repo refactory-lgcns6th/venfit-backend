@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -98,7 +99,7 @@ public class TransferDrafts {
 
 		SavedDraft saved = tx.execute(s -> savePatchedDraft(draftId, input.line(), tenantId,
 				buyer.empNo(), expectedHash, input.readVersionNo(), input.readStatus(),
-				built.content(), built.payloadHash(), built.excludedJson()));
+				built.content(), built.payloadHash(), built.excludedJson(), built.filledReceipts()));
 		return new TransferDraftResponse(saved.draftId(), saved.versionNo(), saved.payloadHash(), built.targets(), built.excluded());
 	}
 
@@ -228,6 +229,12 @@ public class TransferDrafts {
 		// 후보 견적 전체를 단 1회 배치 호출로 사전 적합성 판정한다(N+1 금지).
 		Map<String, ErpClient.PreflightResult> preflightBySupplier = preflight(readToken, line.erpPrNo(), preflightQuotes);
 
+		// 담당자가 판 번호 없이 접수로 푼 건을 정정하려면 ERP의 판 번호가 필요하다. 비운 채 보내면 VDF 어댑터가 묶음 전체를 거절한다.
+		Map<UUID, ReceiptSummary> filledReceipts = fillRevisions(readToken, lastReceived.values().stream()
+			.filter(r -> r.erpRevision() == null && resolvedCodes.containsKey(r.rfqVendorId())
+					&& preflightBySupplier.get(resolvedCodes.get(r.rfqVendorId())).eligible())
+			.toList());
+
 		for (VendorCandidate v : vendors) {
 			EarlyExclusion early = earlyExcluded.get(v.rfqVendorId());
 			if (early != null) {
@@ -248,16 +255,19 @@ public class TransferDrafts {
 			}
 
 			Map<String, Object> prevMap = null;
-			ReceiptSummary prevRec = lastReceived.get(v.rfqVendorId());
+			ReceiptSummary prevRec = filledReceipts.getOrDefault(v.rfqVendorId(), lastReceived.get(v.rfqVendorId()));
+			if (prevRec != null && prevRec.erpRevision() == null) {
+				excluded.add(new ExcludedItem(v.rfqVendorId(), v.vendorName(), v.quoteId(), "ERP_NOT_READY"));
+				excludedJson.add(excludedEntry(v.rfqVendorId(), v.vendorName(), v.quoteId(), "ERP_NOT_READY", false));
+				continue;
+			}
 			if (prevRec != null) {
 				prevMap = new LinkedHashMap<>();
 				prevMap.put("transferKey", prevRec.receiptId().toString());
 				if (prevRec.receiptNo() != null) {
 					prevMap.put("receiptNo", prevRec.receiptNo());
 				}
-				if (prevRec.erpRevision() != null) {
-					prevMap.put("revision", prevRec.erpRevision());
-				}
+				prevMap.put("revision", prevRec.erpRevision());
 			}
 
 			payloadQuotes.add(buildQuoteMap(line, v, resolvedCode, prevMap));
@@ -270,7 +280,7 @@ public class TransferDrafts {
 		content.put("prNo", line.erpPrNo());
 		content.put("quotes", payloadQuotes);
 		String payloadHash = support.canonicalHash(content);
-		return new BuiltPayload(content, payloadHash, targets, excluded, excludedJson);
+		return new BuiltPayload(content, payloadHash, targets, excluded, excludedJson, filledReceipts.values());
 	}
 
 	private static Map<String, Object> buildQuoteMap(LineInfo line, VendorCandidate v, String resolvedCode,
@@ -621,6 +631,32 @@ public class TransferDrafts {
 		}
 	}
 
+	/** 판 번호를 모르는 접수를 A-09로 채운다. ERP가 접수로 답하지 않은 건은 결과에 넣지 않는다. */
+	private Map<UUID, ReceiptSummary> fillRevisions(String readToken, List<ReceiptSummary> receipts) {
+		if (receipts.isEmpty()) {
+			return Map.of();
+		}
+		try {
+			var res = erp.submissions(readToken, receipts.stream().map(r -> r.receiptId().toString()).toList());
+			List<ErpClient.Submission> results = (res == null || res.data() == null || res.data().results() == null)
+					? List.of() : res.data().results();
+			Map<UUID, ReceiptSummary> filled = new LinkedHashMap<>();
+			for (ReceiptSummary r : receipts) {
+				String key = HandoffSupport.normalizeKey(r.receiptId().toString());
+				results.stream()
+					.filter(s -> s != null && key.equals(HandoffSupport.normalizeKey(s.transferKey())) && "RECEIVED".equals(s.status())
+							&& s.revision() != null && s.receiptNo() != null && !s.receiptNo().isBlank())
+					.findFirst()
+					.ifPresent(s -> filled.put(r.rfqVendorId(), new ReceiptSummary(r.receiptId(), r.rfqVendorId(), r.quoteId(),
+							r.status(), s.receiptNo().trim(), s.revision(), r.matched())));
+			}
+			return filled;
+		}
+		catch (RuntimeException e) {
+			throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 접수 상태 조회에 실패했습니다.");
+		}
+	}
+
 	private void ensureNotSelected(UUID lineId, UUID tenantId) {
 		if (isSelected(lineId, tenantId)) {
 			throw new ApiException(ErrorCode.ALREADY_SELECTED, "이미 업체 선정이 완료된 품목행입니다.");
@@ -804,13 +840,22 @@ public class TransferDrafts {
 
 	private SavedDraft savePatchedDraft(UUID draftId, LineInfo line, UUID tenantId, String buyerEmpNo,
 			String expectedHash, int readVersionNo, String readStatus, Map<String, Object> content, String payloadHash,
-			List<Map<String, Object>> excludedJson) {
+			List<Map<String, Object>> excludedJson, Collection<ReceiptSummary> filledReceipts) {
 		support.lockLine(line.lineId(), buyerEmpNo);
 		PatchDraftRow draft = loadPatchableDraft(draftId, tenantId, buyerEmpNo, true);
 		if (draft.currentVersionNo() != readVersionNo || !Objects.equals(draft.status(), readStatus)) {
 			throw new ApiException(ErrorCode.VERSION_MISMATCH, "전송 묶음이 다른 요청에 의해 변경되었습니다.");
 		}
 		verifyPatchable(draft, expectedHash);
+
+		// 승인할 때 previous와 저장된 접수를 대조하므로 ERP에서 받은 값을 함께 저장한다.
+		for (ReceiptSummary r : filledReceipts) {
+			jdbc.sql("""
+					UPDATE venfit.handoff_receipt SET receipt_no = ?, erp_revision = ?, updated_at = now()
+					WHERE handoff_receipt_id = ? AND status = 'RECEIVED' AND erp_revision IS NULL""")
+				.params(r.receiptNo(), r.erpRevision(), r.receiptId())
+				.update();
+		}
 
 		int nextVersion = draft.currentVersionNo() + 1;
 		String contentJson = support.toJson(content);
@@ -1219,7 +1264,8 @@ public class TransferDrafts {
 			String payloadHash,
 			List<TargetItem> targets,
 			List<ExcludedItem> excluded,
-			List<Map<String, Object>> excludedJson) {
+			List<Map<String, Object>> excludedJson,
+			Collection<ReceiptSummary> filledReceipts) {
 	}
 
 	private record PreparedInput(LineInfo line, UUID finalReviewId, List<VendorCandidate> vendors,

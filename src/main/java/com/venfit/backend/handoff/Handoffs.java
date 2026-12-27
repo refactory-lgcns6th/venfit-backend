@@ -199,36 +199,33 @@ public class Handoffs {
 		});
 	}
 
-	/** Issue #17: 확인 불가(UNKNOWN) 접수 행을 담당자·운영자 확인 근거와 함께 수동 해소한다. */
+	/** Issue #17: 확인 불가(UNKNOWN) 접수 행을 담당 구매 담당자의 확인 근거와 함께 수동 해소한다. */
 	public ManualResolveResponse resolveUnknown(UUID draftId, UUID handoffReceiptId, String key, ManualResolveRequest req) {
-		CurrentUser user = support.requireAnyRole(CurrentUser.Role.BUYER, CurrentUser.Role.ADMIN, CurrentUser.Role.OPERATOR);
+		CurrentUser buyer = support.requireBuyer();
 		ValidatedManualResolve validated = validateManualResolve(req);
 		UUID tenantId = support.tenantId();
-		String buyerFilter = HandoffSupport.isOperatorOrAdmin(user) ? null : user.empNo();
 		String reqHash = manualResolveFingerprint(draftId, handoffReceiptId, validated);
 
 		// 1단계: 권한·소속·멱등·UNKNOWN 사전 확인(트랜잭션 내 저장 없음).
-		ManualResolvePreCheck pre = tx.execute(s -> preCheckManualResolve(draftId, handoffReceiptId, tenantId, buyerFilter, key, reqHash));
+		ManualResolvePreCheck pre = tx.execute(s -> preCheckManualResolve(draftId, handoffReceiptId, tenantId, buyer.empNo(), key, reqHash));
 		if (pre.replay() != null) {
 			return pre.replay();
 		}
 
-		// 2단계: CONFIRMED_RECEIVED는 트랜잭션 밖에서 A-09 1회 Best-effort 재대조.
+		// 2단계: 트랜잭션 밖에서 A-09를 1회 조회해 ERP가 아는 결과와 어긋나는 해소를 막는다.
 		boolean confirmedReceived = "CONFIRMED_RECEIVED".equals(validated.resolution());
 		String finalReceiptStatus;
 		String finalReceiptNo;
 		Integer finalRevision;
 		Boolean finalMatched;
-		String erpLookupStatus;
 
+		ErpLookupOutcome lookup = lookupSubmissionBestEffort(handoffReceiptId);
 		if (confirmedReceived) {
-			ErpLookupOutcome lookup = lookupSubmissionBestEffort(handoffReceiptId);
 			if ("REJECTED".equals(lookup.status())) {
 				String rejectReason = lookup.submission() == null ? null : lookup.submission().rejectReason();
 				List<String> details = (rejectReason == null || rejectReason.isBlank()) ? List.of() : List.of(rejectReason);
 				throw new ApiException(ErrorCode.ALREADY_COMPLETED, "ERP에서 거절된 접수입니다. 대사 후 정정해 주세요.", details);
 			}
-			erpLookupStatus = lookup.status();
 			finalReceiptStatus = "RECEIVED";
 			if ("RECEIVED".equals(lookup.status()) && lookup.submission() != null) {
 				ErpClient.Submission sub = lookup.submission();
@@ -245,7 +242,13 @@ public class Handoffs {
 			}
 		}
 		else {
-			erpLookupStatus = "SKIPPED";
+			if ("UNAVAILABLE".equals(lookup.status())) {
+				// 접수된 건을 미접수로 풀면 다시 보낼 때 두 번 접수된다.
+				throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP에서 접수 여부를 확인하지 못했습니다. 조회가 되면 다시 시도해 주세요.");
+			}
+			if (!"NOT_FOUND".equals(lookup.status())) {
+				throw new ApiException(ErrorCode.ALREADY_COMPLETED, "ERP에 결과가 있는 접수입니다. 대사로 확인해 주세요.");
+			}
 			finalReceiptStatus = "FAILED";
 			finalReceiptNo = null;
 			finalRevision = null;
@@ -254,8 +257,8 @@ public class Handoffs {
 
 		// 3단계: 잠금·조건부 UNKNOWN 전이·묶음/실행 집계·감사 기록을 한 트랜잭션으로 커밋한다.
 		ResolvedValues values = new ResolvedValues(confirmedReceived, finalReceiptStatus, finalReceiptNo,
-				finalRevision, finalMatched, erpLookupStatus);
-		return tx.execute(s -> commitManualResolve(draftId, handoffReceiptId, tenantId, user.empNo(), buyerFilter,
+				finalRevision, finalMatched, lookup.status());
+		return tx.execute(s -> commitManualResolve(draftId, handoffReceiptId, tenantId, buyer.empNo(),
 				key, reqHash, validated.evidenceNote(), values));
 	}
 
@@ -286,7 +289,10 @@ public class Handoffs {
 			if (req.revision() != null && req.revision() < 1) {
 				throw new ApiException(ErrorCode.VALIDATION_FAILED, "revision은 1 이상의 정수여야 합니다.");
 			}
-			return new ValidatedManualResolve(resolution, receiptNo, req.revision() == null ? 1 : req.revision(), evidenceNote);
+			if (!Boolean.TRUE.equals(req.contentConfirmed())) {
+				throw new ApiException(ErrorCode.VALIDATION_FAILED, "승인한 견적과 ERP 접수 내용이 같은지 확인(contentConfirmed)해야 합니다.");
+			}
+			return new ValidatedManualResolve(resolution, receiptNo, req.revision(), evidenceNote);
 		}
 
 		if (req.receiptNo() != null && !req.receiptNo().isBlank()) {
@@ -295,17 +301,20 @@ public class Handoffs {
 		if (req.revision() != null) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "CONFIRMED_NOT_RECEIVED에는 revision을 지정할 수 없습니다.");
 		}
+		if (req.contentConfirmed() != null) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "CONFIRMED_NOT_RECEIVED에는 contentConfirmed를 지정할 수 없습니다.");
+		}
 		return new ValidatedManualResolve(resolution, null, null, evidenceNote);
 	}
 
 	private ManualResolvePreCheck preCheckManualResolve(UUID draftId, UUID handoffReceiptId, UUID tenantId,
-			String buyerFilter, String key, String reqHash) {
-		verifyDraftAccess(draftId, tenantId, buyerFilter);
+			String buyerEmpNo, String key, String reqHash) {
+		verifyDraftAccess(draftId, tenantId, buyerEmpNo);
 		ManualResolveResponse replay = findManualResolveReplay(tenantId, key, reqHash);
 		if (replay != null) {
 			return new ManualResolvePreCheck(replay, null);
 		}
-		ManualResolveTarget target = loadManualResolveTarget(draftId, handoffReceiptId, tenantId, buyerFilter);
+		ManualResolveTarget target = loadManualResolveTarget(draftId, handoffReceiptId, tenantId, buyerEmpNo);
 		if (!"UNKNOWN".equals(target.status())) {
 			throw new ApiException(ErrorCode.ALREADY_COMPLETED, "이미 확정된 접수 건입니다.");
 		}
@@ -313,9 +322,9 @@ public class Handoffs {
 	}
 
 	private ManualResolveResponse commitManualResolve(UUID draftId, UUID handoffReceiptId, UUID tenantId,
-			String actorEmpNo, String buyerFilter, String key, String reqHash, String evidenceNote, ResolvedValues values) {
+			String buyerEmpNo, String key, String reqHash, String evidenceNote, ResolvedValues values) {
 		support.serialize("erp-transfer-reconcile/" + draftId);
-		support.lockLineOf(draftId, buyerFilter);
+		support.lockLineOf(draftId, buyerEmpNo);
 		jdbc.sql("SELECT 1 FROM venfit.draft WHERE draft_id = ? AND tenant_id = ? AND kind = 'ERP_TRANSFER' FOR UPDATE")
 			.params(draftId, tenantId)
 			.query(Integer.class)
@@ -327,7 +336,7 @@ public class Handoffs {
 			return replay;
 		}
 
-		ManualResolveTarget target = loadManualResolveTarget(draftId, handoffReceiptId, tenantId, buyerFilter);
+		ManualResolveTarget target = loadManualResolveTarget(draftId, handoffReceiptId, tenantId, buyerEmpNo);
 		OffsetDateTime resolvedAt = OffsetDateTime.now(ZoneOffset.UTC);
 		int updated;
 		if (values.confirmedReceived()) {
@@ -368,7 +377,7 @@ public class Handoffs {
 
 		Map<String, Object> detail = new LinkedHashMap<>();
 		detail.put("action", values.confirmedReceived() ? "MANUAL_RESOLVE_RECEIVED" : "MANUAL_RESOLVE_NOT_RECEIVED");
-		detail.put("actor", actorEmpNo);
+		detail.put("actor", buyerEmpNo);
 		detail.put("idempotency_key", key);
 		detail.put("payload_hash", reqHash);
 		if (values.receiptNo() != null) {
@@ -380,13 +389,16 @@ public class Handoffs {
 		if (values.matched() != null) {
 			detail.put("matched", values.matched());
 		}
+		if (values.confirmedReceived()) {
+			detail.put("content_confirmed", true);
+		}
 		detail.put("evidence_note", evidenceNote);
 		detail.put("erp_lookup_status", values.erpLookupStatus());
 		detail.put("draft_id", draftId.toString());
 		detail.put("draft_status", draftStatus);
 		detail.put("resolved_at", resolvedAt.toString());
 
-		support.recordWork(line.purchaseRequestId(), line.lineId(), "STATUS_CHANGED", "USER", actorEmpNo,
+		support.recordWork(line.purchaseRequestId(), line.lineId(), "STATUS_CHANGED", "USER", buyerEmpNo,
 				"HANDOFF_RECEIPT", handoffReceiptId, "UNKNOWN", values.receiptStatus(), detail);
 
 		return new ManualResolveResponse(
@@ -398,11 +410,11 @@ public class Handoffs {
 				values.matched(),
 				draftStatus,
 				values.erpLookupStatus(),
-				actorEmpNo,
+				buyerEmpNo,
 				resolvedAt);
 	}
 
-	private ManualResolveTarget loadManualResolveTarget(UUID draftId, UUID handoffReceiptId, UUID tenantId, String buyerFilter) {
+	private ManualResolveTarget loadManualResolveTarget(UUID draftId, UUID handoffReceiptId, UUID tenantId, String buyerEmpNo) {
 		return jdbc.sql("""
 				SELECT d.purchase_request_line_id, dv.draft_version_id, dv.content::text AS content,
 				       r.rfq_vendor_id, r.execution_id, r.status
@@ -413,8 +425,8 @@ public class Handoffs {
 				JOIN venfit.purchase_request pr ON pr.purchase_request_id = l.purchase_request_id
 				WHERE d.draft_id = ? AND r.handoff_receipt_id = ?
 				  AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'
-				  AND (?::text IS NULL OR pr.buyer_emp_no = ?)""")
-			.params(draftId, handoffReceiptId, tenantId, buyerFilter, buyerFilter)
+				  AND pr.buyer_emp_no = ?""")
+			.params(draftId, handoffReceiptId, tenantId, buyerEmpNo)
 			.query((rs, i) -> new ManualResolveTarget(
 					rs.getObject("purchase_request_line_id", UUID.class),
 					rs.getObject("draft_version_id", UUID.class),
@@ -468,6 +480,7 @@ public class Handoffs {
 				resolvedAtStr == null ? row.createdAt() : OffsetDateTime.parse(resolvedAtStr));
 	}
 
+	/** 어댑터는 접수가 없는 건도 NOT_FOUND로 돌려준다. 응답에 그 건이 없거나 모르는 상태면 확인하지 못한 것이다. */
 	private ErpLookupOutcome lookupSubmissionBestEffort(UUID handoffReceiptId) {
 		try {
 			var res = erp.submissions(access.erpReadToken(), List.of(handoffReceiptId.toString()));
@@ -476,19 +489,14 @@ public class Handoffs {
 			String normalizedKey = HandoffSupport.normalizeKey(handoffReceiptId.toString());
 			for (ErpClient.Submission sub : results) {
 				if (sub != null && normalizedKey.equals(HandoffSupport.normalizeKey(sub.transferKey()))) {
-					if ("RECEIVED".equals(sub.status())) {
-						return new ErpLookupOutcome("RECEIVED", sub);
-					}
-					if ("REJECTED".equals(sub.status())) {
-						return new ErpLookupOutcome("REJECTED", sub);
-					}
-					return new ErpLookupOutcome("NOT_FOUND", sub);
+					boolean known = List.of("RECEIVED", "REJECTED", "NOT_FOUND").contains(String.valueOf(sub.status()));
+					return known ? new ErpLookupOutcome(sub.status(), sub) : new ErpLookupOutcome("UNAVAILABLE", null);
 				}
 			}
-			return new ErpLookupOutcome("NOT_FOUND", null);
+			return new ErpLookupOutcome("UNAVAILABLE", null);
 		}
 		catch (RuntimeException e) {
-			log.warn("수동 해소 전 ERP 접수 조회에 실패해 수동 입력으로 진행합니다. receiptId={} 원인={}",
+			log.warn("수동 해소 전 ERP 접수 조회에 실패했습니다. receiptId={} 원인={}",
 					handoffReceiptId, e.getClass().getSimpleName());
 			return new ErpLookupOutcome("UNAVAILABLE", null);
 		}
@@ -1741,6 +1749,7 @@ public class Handoffs {
 			String resolution,
 			String receiptNo,
 			Integer revision,
+			Boolean contentConfirmed,
 			String evidenceNote) {
 	}
 

@@ -152,11 +152,12 @@ class ErpTokenTests {
 	}
 
 	@Test
-	void secondRefusalIsNotALoginProblem() {
+	void secondRefusalIsNotALoginProblem(CapturedOutput output) {
 		refusals = 5;
 		String token = access.erpToken(false);
 		assertNotProcessed(token);
 		assertThat(CALLS).hasSize(2);
+		assertThat(output.getAll()).contains("새로 받은 토큰도 거절함").doesNotContain(token, CALLS.get(1).get(0));
 	}
 
 	@Test

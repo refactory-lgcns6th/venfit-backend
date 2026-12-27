@@ -9,6 +9,8 @@ import java.util.List;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -22,6 +24,8 @@ import tools.jackson.databind.json.JsonMapper;
 @Configuration
 @ImportHttpServices(group = "erp", types = ErpClient.class)
 class ErpClientConfig {
+
+	private static final Logger log = LoggerFactory.getLogger(ErpClientConfig.class);
 
 	@Bean
 	RestClientHttpServiceGroupConfigurer erpGroup(JsonMapper json, Access access) {
@@ -65,6 +69,7 @@ class ErpClientConfig {
 	private static ApiException error(JsonMapper json, boolean mail, ClientHttpResponse response) throws IOException {
 		if (response.getStatusCode().value() == 401) {
 			// 새로 받은 토큰도 거절했다. 직원의 로그인 문제가 아니므로 다시 로그인하라고 하지 않는다
+			log.error("ERP 어댑터가 새로 받은 토큰도 거절함(401). 어댑터와 Keycloak의 토큰 설정 확인 필요");
 			return new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP가 벤핏의 인증을 받아들이지 않았습니다.", List.of(ErpClient.NOT_PROCESSED));
 		}
 		try (InputStream body = response.getBody()) {

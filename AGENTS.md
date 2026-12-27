@@ -4,9 +4,9 @@
 
 ## 이 레포
 
-업무 서비스(Spring Boot). 인증·권한, 업무 API·승인 게이트, 에이전트 도구 API, 이벤트 처리, 동기화, 웹 탐색을 맡음. 에이전트와 DB·ERP·메일 사이의 유일한 문이며, ERP는 직접 부르지 않고 ERP 어댑터(`erp-adapter/`, 별도 배포 단위)의 내부 규격 API만 부름.
+업무 서비스(Spring Boot). 인증·권한, 업무 API·승인 게이트, 에이전트 도구 API, 이벤트 처리, 동기화, 웹 탐색을 맡음. 에이전트와 DB·ERP·메일 사이의 유일한 문이며, ERP는 직접 부르지 않고 ERP 어댑터(현재 `erp-adapter/`, 별도 배포 단위)의 내부 규격 API만 부름.
 
-- 검사: 고친 Gradle 프로젝트 폴더에서 `./gradlew build`. PR에서는 `check`가 모든 Gradle 프로젝트에 같은 명령을 돌림. 서식은 셀프 리뷰 전에 `./gradlew spotlessApply`로 맞춤(CI는 확인만 함). 컴파일 경고는 오류로 처리하고, 금지 import는 `ArchitectureTests`가 확인함. 새 Gradle 프로젝트에도 세 가지를 모두 넣음. 지금 CI는 DB를 띄우지 않음. DB가 필요한 테스트를 CI에서 돌리는 방법은 공통 개발 환경(#5)에서 정함.
+- 검사: 고친 Gradle 프로젝트 폴더에서 `./gradlew build`. PR에서는 `check`가 모든 Gradle 프로젝트에 같은 명령을 돌림. 서식은 셀프 리뷰 전에 `./gradlew spotlessApply`로 맞춤(CI는 확인만 함). 루트와 `erp-adapter`는 컴파일 경고를 오류로 처리하고, 금지 import는 `ArchitectureTests`와 `AdapterArchitectureTests`가 확인함. 테스트용 DB는 CI에서 자동으로 뜨고, 공개하지 않는 DB 설계 SQL은 시크릿 `TEST_DB_SQL`에서 풀어 씀. 로컬에서는 `bash .github/scripts/db-sql.sh <DB 설계 폴더>`로 넣음. 이 SQL은 커밋하지 않음.
 
 ## 작업 순서
 
@@ -20,6 +20,7 @@
 7. 리뷰 코멘트마다 작성자가 고쳐서 push하고, 어떻게 해결했는지(고치지 않으면 그 이유) 답글을 단 뒤 Resolve conversation을 누름. 답글 없이 닫지 않음.
 8. 코멘트가 모두 resolve되고 승인 1명을 받으면 작성자가 최신 `main`을 반영하고, 마지막 커밋의 검사 통과를 확인한 뒤 머지함.
 9. 커밋·PR·댓글에 `Co-Authored-By`, `Generated with` 같은 자동 서명을 넣지 않음.
+10. 이슈·PR·커밋·댓글의 문장은 명사형(~함, ~음, 명사)으로 끝냄. 결론부터 적고 한 문장에 한 가지만 담음. 코드로 보이는 내용이나 배경을 길게 풀어 쓰지 않음.
 
 작업이 아래 때가 되면 사용자가 따로 말하지 않아도 해당 스킬 파일을 읽고 그대로 따름. 스킬 기능이 없는 에이전트도 파일을 직접 열어 읽음.
 
@@ -29,7 +30,7 @@
 | draft PR의 CI가 통과했을 때, Ready for review로 바꾸기 전(5~6번) | `.agents/skills/venfit-self-review/SKILL.md` |
 | 리뷰 코멘트가 달렸을 때, 머지하기 전(7~8번) | `.agents/skills/venfit-resolve-review/SKILL.md` |
 
-PR 형식은 `pr-rules`, 셀프 리뷰 기록은 `self-review` 검사가 확인하며, 통과하지 않으면 머지되지 않음. `self-review`는 Ready for review인 PR만 보고, 기록한 커밋 뒤에 기준 브랜치만 합친 경우는 통과시킴.
+PR과 연결된 이슈의 형식은 `pr-rules`, 셀프 리뷰 기록은 `self-review` 검사가 확인하며, 통과하지 않으면 머지되지 않음. 말투와 길이는 `pr-rules`가 경고만 표시함. `self-review`는 Ready for review인 PR만 보고, 기록한 커밋 뒤에 기준 브랜치만 합친 경우는 통과시킴.
 
 ## 작업 범위
 

@@ -7,7 +7,7 @@ description: Take Venfit work from issue to draft PR following the team rules (i
 
 The formats are defined in steps 1–4 of "작업 순서" in the root `AGENTS.md`. Exceptions under "이 레포" win.
 
-**Language:** write everything people read (issues, commit messages, PR titles and bodies, replies to the user) in Korean. Keep code, identifiers, commands and error text as they are.
+**Language:** write everything people read (issues, commit messages, PR titles and bodies, replies to the user) in Korean. Keep code, identifiers, commands and error text as they are. End every sentence of an issue, commit, PR or comment in noun form (명사형: ~함, ~음 or a noun), never ~합니다, ~해요 or ~다. Lead with the conclusion, one point per sentence; leave out background and anything the diff already shows.
 
 Do only what was asked: "작업 시작해 줘" covers step 1 and creating the branch, "커밋해 줘" covers step 2. Go on to steps 3–4 and push only when a PR was requested.
 

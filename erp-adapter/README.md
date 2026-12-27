@@ -2,13 +2,23 @@
 
 VDF·도담 ERP의 품목, 구매요청, 거래처, 거래 실적, 견적 전송·접수 조회와 메일 연동을 제공하는 ERP 어댑터입니다.
 백엔드와 별도로 배포합니다. 아래 명령은 모두 이 폴더(`erp-adapter/`)에서 실행합니다.
-업무 호출에는 백엔드에서 받은 `X-ERP-Access-Token`을 전달합니다.
+업무 호출에는 백엔드에서 받은 `X-ERP-Access-Token`을 전달합니다. 구매요청 등록(A-02), 견적 전송(A-07),
+메일 발송(A-10)은 `erp.write`가 있는 토큰이 필요합니다. 나머지는 읽기 토큰으로 조회합니다.
+
+어댑터는 요청 키 기록을 보관하지 않습니다. 구매요청과 메일은 ERP·메일 서버에 남은 내용과 비교해 같은 키의 다른 내용을
+409로 막고, 견적 전송(A-07)은 백엔드가 부르기 전에 요청 내용의 해시로 막습니다.
+VDF는 재문의와 통지를 같은 종류(`INQUIRY`)로 저장하므로, 종류만 다른 이 두 메일이 같은 키로 오는 경우도 백엔드가 막습니다.
 
 | 환경 변수 | 기본값 | 용도 |
 | --- | --- | --- |
-| `ERP_TYPE` | `VDF` | 연동 ERP (`VDF` 또는 `DODAM`) |
+| `ERP_CONNECTOR` | `VDF` | 연동 ERP (`VDF` 또는 `DODAM`). 없으면 `ERP_TYPE`을 읽음 |
+| `MAIL_CONNECTOR` | ERP에 맞춤 | 메일 (`VDF_MAIL` 또는 `MAILPIT`). 비우면 VDF는 `VDF_MAIL`, 도담은 `MAILPIT` |
+| `MAIL_MAILBOX_ID` | `purchase` | 이 어댑터가 맡는 메일함. 다른 메일함으로 온 요청은 404 |
 | `ERP_BASE_URL` | `http://127.0.0.1:8101` (VDF) / 미설정 (`DODAM`일 때 필수) | ERP gateway 주소 |
-| `ERP_SITE_CODE` | 미설정 (`DODAM`일 때 필수) | 도담 기본 사업장 코드 (`[A-Za-z0-9_-]+`) |
+| `ERP_SITE_CODE` | 미설정 (`DODAM`일 때 필수) | 어댑터가 맡는 사업장 하나 (`[A-Za-z0-9_-]+`). `siteCode`를 생략하면 이 사업장이고 다르면 422 |
+| `ERP_TOKEN_ISSUER` | 미설정 | 메일 요청의 토큰을 어댑터가 직접 검증할 때 쓰는 발급자(`iss`). 비우면 도담 gateway에 물어봄. 도담이 아닌 ERP에 `MAILPIT`을 쓰면 필수 |
+| `ERP_TOKEN_JWKS_URL` | 발급자 주소에서 만듦 | 토큰 검증용 공개키 주소. 넣으려면 `ERP_TOKEN_ISSUER`도 필요 |
+| `ERP_TOKEN_AUDIENCE` | `erp-dodam` | 토큰의 대상(`aud`) |
 | `ERP_TIME_ZONE` | `Asia/Seoul` | 도담의 시간대 없는 시각을 UTC로 변환할 때 쓰는 기준 시간대 |
 | `MAIL_ADDRESS` | 미설정 (`DODAM`일 때 필수) | 도담 메일 발송·회신 수신 주소 |
 | `MAILPIT_BASE_URL` | 미설정 (`DODAM`일 때 필수) | 도담 메일 조회용 Mailpit HTTP 주소 |

@@ -8,6 +8,9 @@ plugins {
 group = 'com.venfit'
 version = '0.0.1-SNAPSHOT'
 
+// Spring Boot 4.2.0의 Tomcat 11.0.27에 CVE-2026-118028이 있다. Spring Boot를 4.2.1 이상으로 올리면 지운다
+ext['tomcat.version'] = '11.0.30'
+
 java {
 	toolchain {
 		languageVersion = JavaLanguageVersion.of(21)
@@ -25,7 +28,8 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
-	testImplementation 'com.tngtech.archunit:archunit:1.5.1'
+	testImplementation 'com.tngtech.archunit:archunit-junit5:1.4.0'
+	testImplementation 'org.wiremock:wiremock-standalone:3.12.1'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

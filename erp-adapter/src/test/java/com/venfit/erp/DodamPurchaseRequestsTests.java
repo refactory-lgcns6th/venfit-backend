@@ -61,9 +61,12 @@ class DodamPurchaseRequestsTests {
 		"need_by":"2027-01-22","deleted":null}
 		""";
 
+	private static final String DELETED =
+		"\"deleted\":{\"at\":\"2026-12-25 11:00:00\",\"by\":\"E1001\",\"reason\":\"불필요\"}";
+
 	enum Scenario {
 		CREATED, MULTILINE, DUPLICATE, DIFFERENT_QTY, CONFLICT_OTHER_SITE, DROPPED, BAD_RESPONSE, SERVER_ERROR,
-		SUBMITTED, NO_HISTORY, APPROVED, CLOSED, CLOSED_OFFSET, DELETED_LINE, NOT_FOUND, LOOKUP_FOUND, LOOKUP_EMPTY, LOOKUP_FAIL
+		SUBMITTED, NO_HISTORY, APPROVED, CLOSED, CLOSED_OFFSET, DELETED_LINE, ONE_DELETED, NOT_FOUND, LOOKUP_FOUND, LOOKUP_EMPTY, LOOKUP_FAIL
 	}
 
 	private static HttpServer erp;
@@ -132,7 +135,7 @@ class DodamPurchaseRequestsTests {
 					return;
 				}
 				String state = switch (scenario) {
-					case APPROVED, CLOSED, CLOSED_OFFSET, DELETED_LINE -> "approved";
+					case APPROVED, CLOSED, CLOSED_OFFSET, DELETED_LINE, ONE_DELETED -> "approved";
 					default -> "submitted";
 				};
 				String closed = switch (scenario) {
@@ -144,7 +147,8 @@ class DodamPurchaseRequestsTests {
 				String line = switch (scenario) {
 					case DIFFERENT_QTY -> LINE1_DETAIL.replace("2000", "3000");
 					case DELETED_LINE -> LINE1_DETAIL.replace("\"deleted\":null",
-						"\"deleted\":{\"at\":\"2026-12-25 11:00:00\",\"by\":\"E1001\",\"reason\":\"불필요\"}");
+						DELETED);
+					case ONE_DELETED -> LINE1_DETAIL.replace("\"deleted\":null", DELETED) + "," + LINE2;
 					default -> LINE1_DETAIL;
 				};
 				reply(ex, 200, """
@@ -288,6 +292,12 @@ class DodamPurchaseRequestsTests {
 			.andExpect(jsonPath("$.data.lines[0].deleted").value(true))
 			.andExpect(jsonPath("$.data.erpCondition.ready").value(false))
 			.andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"));
+
+		scenario = Scenario.ONE_DELETED;
+		detail().andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.lines[0].deleted").value(true))
+			.andExpect(jsonPath("$.data.lines[1].deleted").doesNotExist())
+			.andExpect(jsonPath("$.data.erpCondition.ready").value(true));
 
 		scenario = Scenario.NOT_FOUND;
 		detail().andExpect(status().isNotFound()).andExpect(jsonPath("$.error.code").value("NOT_FOUND"));

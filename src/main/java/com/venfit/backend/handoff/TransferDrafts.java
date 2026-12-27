@@ -367,17 +367,15 @@ public class TransferDrafts {
 
 		// A-03은 트랜잭션 밖에서 로그인한 구매 담당자 토큰으로 조회한다.
 		ErpClient.PrDetail prDetail = fetchPrCondition(access.erpToken(false), loaded.line().erpPrNo());
-		String erpStatus = prDetail.status();
-		if (erpStatus == null && prDetail.lines() != null) {
-			erpStatus = prDetail.lines().stream()
-				.filter(l -> Objects.equals(l.lineNo(), loaded.line().erpLineRef()))
-				.map(ErpClient.PrDetailLine::status)
-				.filter(Objects::nonNull)
-				.findFirst()
-				.orElse(null);
-		}
+		ErpClient.PrDetailLine erpLine = HandoffSupport.erpLine(prDetail, loaded.line());
+		String erpStatus = prDetail.status() == null ? erpLine.status() : prDetail.status();
 		boolean ready = prDetail.erpCondition() != null && prDetail.erpCondition().ready();
 		String reason = prDetail.erpCondition() == null ? null : prDetail.erpCondition().reason();
+		if (ready && Boolean.TRUE.equals(erpLine.deleted())) {
+			// 삭제된 행의 사유는 명세에 없어 어댑터가 모든 행이 삭제됐을 때 주는 값과 같게 둔다.
+			ready = false;
+			reason = "NOT_APPROVED";
+		}
 
 		return new TransferTargetsResponse(
 				loaded.draftId(),

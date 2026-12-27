@@ -201,12 +201,12 @@ class DodamErpConnector implements ErpConnector {
 		String status = text(doc, "approval_state");
 		ClosedInfo closed = closedInfo(doc.path("closed"), config.timeZone());
 		List<PrDetailLine> lines = linesNode.valueStream().map(DodamErpConnector::detailLine).toList();
-		boolean anyDeleted = lines.stream().anyMatch(line -> Boolean.TRUE.equals(line.deleted()));
+		boolean allDeleted = lines.stream().allMatch(line -> Boolean.TRUE.equals(line.deleted()));
 		Map<String, Object> condition;
 		if (closed != null) {
 			condition = Map.of("ready", false, "reason", "CLOSED");
 		}
-		else if ("approved".equals(status) && !anyDeleted) {
+		else if ("approved".equals(status) && !allDeleted) {
 			condition = Map.of("ready", true);
 		}
 		else {

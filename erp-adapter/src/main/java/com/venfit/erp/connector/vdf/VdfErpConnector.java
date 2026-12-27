@@ -227,7 +227,9 @@ class VdfErpConnector implements ErpConnector {
 		}
 		Map<String, String> descriptions = productDescriptions(auth, missingNameCodes);
 		List<PrDetailLine> lines = rows.stream().map(row -> detailLine(row, descriptions)).toList();
-		boolean ready = lines.stream().allMatch(line -> "Approved".equals(line.status()) && !Boolean.TRUE.equals(line.deleted()));
+		// 삭제된 행은 빼고 남은 행만으로 정한다. 삭제 여부는 행마다 deleted로 알린다.
+		List<PrDetailLine> remaining = lines.stream().filter(line -> !Boolean.TRUE.equals(line.deleted())).toList();
+		boolean ready = !remaining.isEmpty() && remaining.stream().allMatch(line -> "Approved".equals(line.status()));
 		Map<String, Object> condition = ready ? Map.of("ready", true) : Map.of("ready", false, "reason", "NOT_APPROVED");
 		return new PrDetail(number, null, lines, null, null, condition);
 	}

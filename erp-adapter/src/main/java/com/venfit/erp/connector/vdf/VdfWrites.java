@@ -2,6 +2,7 @@ package com.venfit.erp.connector.vdf;
 
 import java.util.Map;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import com.venfit.erp.ApiException;
@@ -34,27 +35,62 @@ class VdfWrites {
 
 	ResponseEntity<JsonNode> post(Supplier<ResponseEntity<Void>> fetch, Map<String, Object> body,
 			BiFunction<String, byte[], ResponseEntity<JsonNode>> send) {
-		// VDF gateway는 Content-Length로 본문을 읽는다.
-		byte[] payload = json.writeValueAsBytes(body);
-		String csrf = csrf(fetch);
-		try {
-			return send.apply(csrf, payload);
+		return session(fetch, () -> true).post(body, send);
+	}
+
+	/** 요청 스코프 로컬 변수로만 생성해 배치 안에서 CSRF 토큰을 1회 조회·재사용한다. */
+	CsrfSession session(Supplier<ResponseEntity<Void>> fetch, BooleanSupplier mayRetry) {
+		return new CsrfSession(fetch, mayRetry);
+	}
+
+	final class CsrfSession {
+
+		private final Supplier<ResponseEntity<Void>> fetch;
+		private final BooleanSupplier mayRetry;
+		private String token;
+
+		private CsrfSession(Supplier<ResponseEntity<Void>> fetch, BooleanSupplier mayRetry) {
+			this.fetch = fetch;
+			this.mayRetry = mayRetry;
 		}
-		catch (HttpClientErrorException.Forbidden e) {
-			if (!requiresCsrf(e)) {
-				throw e;
+
+		boolean hasToken() {
+			return token != null;
+		}
+
+		ResponseEntity<JsonNode> post(Map<String, Object> body,
+				BiFunction<String, byte[], ResponseEntity<JsonNode>> send) {
+			// VDF gateway는 Content-Length로 본문을 읽는다.
+			byte[] payload = json.writeValueAsBytes(body);
+			if (token == null) {
+				token = csrf(fetch);
 			}
-			String refreshed = csrf(fetch);
 			try {
-				return send.apply(refreshed, payload);
+				return send.apply(token, payload);
 			}
-			catch (HttpClientErrorException.Forbidden retry) {
-				if (requiresCsrf(retry)) {
+			catch (HttpClientErrorException.Forbidden e) {
+				if (!requiresCsrf(e)) {
+					throw e;
+				}
+				token = null;
+				if (!mayRetry.getAsBoolean()) {
 					throw new CsrfRejected();
 				}
-				throw retry;
+				String refreshed = csrf(fetch);
+				token = refreshed;
+				try {
+					return send.apply(refreshed, payload);
+				}
+				catch (HttpClientErrorException.Forbidden retry) {
+					if (requiresCsrf(retry)) {
+						token = null;
+						throw new CsrfRejected();
+					}
+					throw retry;
+				}
 			}
 		}
+
 	}
 
 	private static boolean requiresCsrf(HttpClientErrorException.Forbidden error) {

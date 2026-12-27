@@ -124,6 +124,24 @@ public final class ErpModels {
 			@JsonInclude(JsonInclude.Include.NON_NULL) String reason) {
 	}
 
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record CompletedReceipts(List<CompletedReceipt> receipts, String nextCursor) {
+		public CompletedReceipts {
+			receipts = receipts == null ? List.of() : List.copyOf(receipts);
+		}
+	}
+
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record CompletedReceipt(
+			String siteCode,
+			String orderNo,
+			String lineNo,
+			String supplierCode,
+			String businessRegNo,
+			String itemCode,
+			LocalDate completedOn) {
+	}
+
 	public record MailSend(String kind, String mailboxId, List<String> to, String subject, String body,
 			List<MailAttachment> attachments, MailRfq rfq, String rfqNo) {
 	}

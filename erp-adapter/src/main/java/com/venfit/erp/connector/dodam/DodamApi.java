@@ -47,4 +47,12 @@ public interface DodamApi {
 	JsonNode quoteReceipt(@PathVariable String site, @PathVariable String externalRef,
 			@RequestHeader(HttpHeaders.AUTHORIZATION) String bearer);
 
+	@GetExchange("/erp/purchase/sites/{site}/purchase-orders")
+	List<JsonNode> purchaseOrders(@PathVariable String site,
+			@RequestHeader(HttpHeaders.AUTHORIZATION) String bearer);
+
+	@GetExchange("/erp/receiving/sites/{site}/receipts")
+	List<JsonNode> receipts(@PathVariable String site,
+			@RequestHeader(HttpHeaders.AUTHORIZATION) String bearer);
+
 }

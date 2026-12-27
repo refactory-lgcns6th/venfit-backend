@@ -92,6 +92,7 @@ class SupplierTests {
 			.andExpect(jsonPath("$.data.supplierCode").value("V01"))
 			.andExpect(jsonPath("$.data.tradable").value(true))
 			.andExpect(jsonPath("$.data.restriction").doesNotExist())
+			.andExpect(jsonPath("$.data.contactDirectorySupported").value(true))
 			.andExpect(jsonPath("$.data.contacts[0].email").value(EMAIL));
 		supplier("/erp/v1/suppliers?supplierCode=V01").andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.supplierCode").value("V01"));
@@ -108,6 +109,9 @@ class SupplierTests {
 			.andExpect(jsonPath("$.data.contacts.length()").value(1));
 		supplier("/erp/v1/suppliers/9999999999").andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.registered").value(false))
+			.andExpect(jsonPath("$.data.contactDirectorySupported").value(true))
+			.andExpect(jsonPath("$.data.contacts").isArray())
+			.andExpect(jsonPath("$.data.contacts").isEmpty())
 			.andExpect(jsonPath("$.data.supplierCode").doesNotExist());
 	}
 

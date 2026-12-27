@@ -1,4 +1,4 @@
-package com.venfit.erp.vdf;
+package com.venfit.erp.connector.vdf;
 
 import java.util.List;
 import java.util.Map;

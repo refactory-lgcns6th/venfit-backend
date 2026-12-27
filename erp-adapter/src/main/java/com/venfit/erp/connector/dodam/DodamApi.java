@@ -1,4 +1,4 @@
-package com.venfit.erp.dodam;
+package com.venfit.erp.connector.dodam;
 
 import java.util.List;
 import java.util.Map;

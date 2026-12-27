@@ -62,17 +62,18 @@ class VdfLiveTests {
 		assertEquals("MULTIPLE", get("/items?spec=%CF%86", reader).path("result").stringValue());
 
 		String supplier = """
-			{"supplierCode":"V01","registered":true,"tradable":true,"contacts":[
+			{"supplierCode":"V01","registered":true,"tradable":true,"contactDirectorySupported":true,"contacts":[
 			{"contactCode":"S1","name":"한결세라믹 영업","email":"sales@hangyeol.example"}]}
 			""";
 		matches("A-05 사업자등록번호", get("/suppliers/0000001001", reader), supplier);
 		matches("A-05 거래처 코드", get("/suppliers?supplierCode=V01", reader), supplier);
 		matches("A-05 거래 제한", get("/suppliers/0000001020", reader), """
 			{"supplierCode":"V20","registered":true,"tradable":false,"restriction":"PURCHASING_BLOCKED",
+			"contactDirectorySupported":true,
 			"contacts":[{"contactCode":"S1","name":"종합상사 영업","email":"sales@v20.example"}]}
 			""");
 		matches("A-05 미등록", get("/suppliers/9999999999", reader),
-			"{\"registered\":false,\"tradable\":false,\"contacts\":[]}");
+			"{\"registered\":false,\"tradable\":false,\"contactDirectorySupported\":true,\"contacts\":[]}");
 		String transactions = "/transactions?itemCode=MAT-100110";
 		matches("A-06 거래 실적", get("/suppliers/0000001016" + transactions, reader), """
 			{"status":"FOUND","records":[{"date":"2026-07-28","itemCode":"MAT-100110","itemName":"글라스 리프트 핀",

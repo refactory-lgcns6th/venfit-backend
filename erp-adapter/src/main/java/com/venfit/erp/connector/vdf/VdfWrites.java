@@ -1,11 +1,11 @@
-package com.venfit.erp.vdf;
+package com.venfit.erp.connector.vdf;
 
 import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
 import com.venfit.erp.ApiException;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
@@ -16,7 +16,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
-@ConditionalOnProperty(name = "venfit.erp.type", havingValue = "VDF")
+@ConditionalOnExpression("'VDF'.equals('${venfit.erp.connector:}') || 'VDF_MAIL'.equals('${venfit.mail.connector:}')")
 class VdfWrites {
 
 	private final VdfApi vdf;

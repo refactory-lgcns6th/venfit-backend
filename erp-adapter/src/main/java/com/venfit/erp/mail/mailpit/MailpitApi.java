@@ -1,11 +1,11 @@
-package com.venfit.erp.dodam;
+package com.venfit.erp.mail.mailpit;
 
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.service.annotation.GetExchange;
 import tools.jackson.databind.JsonNode;
 
-interface MailpitApi {
+public interface MailpitApi {
 
 	@GetExchange("/api/v1/messages")
 	JsonNode messages(@RequestParam int start, @RequestParam int limit);

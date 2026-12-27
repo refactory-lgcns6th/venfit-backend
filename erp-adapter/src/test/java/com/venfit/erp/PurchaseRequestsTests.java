@@ -215,7 +215,9 @@ class PurchaseRequestsTests {
 			.andExpect(jsonPath("$.data.lines.length()").value(2))
 			.andExpect(jsonPath("$.data.lines[1].lineNo").value("00002"))
 			.andExpect(jsonPath("$.data.lines[1].itemCode").value(org.hamcrest.Matchers.nullValue()));
-		var items = json.readTree(postBodies.getFirst()).path("to_PurchaseReqnItem");
+		var root = json.readTree(postBodies.getFirst());
+		assertEquals("글라스 리프트 핀 외 1건", root.path("PurReqnDescription").stringValue());
+		var items = root.path("to_PurchaseReqnItem");
 		assertEquals("MAT-100110", items.path(0).path("Material").stringValue());
 		assertFalse(items.path(1).has("Material"));
 		assertEquals("현장 제작 자재", items.path(1).path("PurchaseRequisitionItemText").stringValue());
@@ -289,10 +291,12 @@ class PurchaseRequestsTests {
 			.andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"));
 		scenario = Scenario.APPROVED;
 		detail(NUMBER).andExpect(status().isOk()).andExpect(jsonPath("$.data.erpCondition.ready").value(true))
+			.andExpect(jsonPath("$.data.lines[0].deleted").doesNotExist())
 			.andExpect(jsonPath("$.data.erpCondition.reason").doesNotExist());
 		scenario = Scenario.DELETED;
 		detail(NUMBER).andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.lines[0].status").value("Approved"))
+			.andExpect(jsonPath("$.data.lines[0].deleted").value(true))
 			.andExpect(jsonPath("$.data.erpCondition.ready").value(false))
 			.andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"));
 	}

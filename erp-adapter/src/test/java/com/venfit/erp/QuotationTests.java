@@ -262,6 +262,7 @@ class QuotationTests {
 			.andExpect(jsonPath("$.data.results[0].status").value("RECEIVED"))
 			.andExpect(jsonPath("$.data.results[0].supplierCode").value("V14"))
 			.andExpect(jsonPath("$.data.results[0].revision").value(1))
+			.andExpect(jsonPath("$.data.results[0].content.currency").value("KRW"))
 			.andExpect(jsonPath("$.data.results[0].content.finalAmount").value("196000.00"))
 			.andExpect(jsonPath("$.data.results[0].content.qty").value("2.000"))
 			.andExpect(jsonPath("$.data.results[1].status").value("REJECTED"))
@@ -278,6 +279,59 @@ class QuotationTests {
 		mode = Mode.HISTORY_FAIL;
 		mvc.perform(get("/erp/v1/submissions").param("transferKeys", "older", "absent").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
+	}
+
+	@Test
+	void omitsLongVendorQuoteNoAndFractionalUnitPriceWithoutRejecting() throws Exception {
+		String longVendorNo = LINE.formatted("V14", "V14", AMOUNT, """
+			,"vendorQuoteNo":"VQ-2026-LONG-0001","unitPrice":"98000.50"
+			""");
+		String shortVendorNo = LINE.formatted("V01", "V01", AMOUNT, """
+			,"vendorQuoteNo":"VQ-10CHARS","unitPrice":"98000.00"
+			""");
+		send(longVendorNo, shortVendorNo).andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.results[0].status").value("RECEIVED"))
+			.andExpect(jsonPath("$.data.results[1].status").value("RECEIVED"));
+		var first = json.readTree(payloads.getFirst());
+		var second = json.readTree(payloads.getLast());
+		assertFalse(first.has("SupplierQuotationExternalID"));
+		assertFalse(first.path("Items").path(0).has("NetPriceAmount"));
+		assertFalse(first.path("Items").path(0).has("PriceBasisQuantity"));
+		assertEquals("VQ-10CHARS", second.path("SupplierQuotationExternalID").stringValue());
+		assertEquals("98000", second.path("Items").path(0).path("NetPriceAmount").stringValue());
+	}
+
+	@Test
+	void preflightsQuotationBatchInMemoryWithoutCallingErp() throws Exception {
+		String body = """
+			{"prNo":"0010001047","quotes":[
+				{"supplierCode":"V14","lineNo":"00001","rfqNo":"7000000107"},
+				{"supplierCode":"V01","lineNo":"00001","rfqNo":null},
+				{"supplierCode":"V16","lineNo":"00001","rfqNo":"  "}
+			]}
+			""";
+		mvc.perform(post("/erp/v1/quotations/preflight").header("X-ERP-Access-Token", TOKEN)
+				.contentType("application/json").content(body))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.results.length()").value(3))
+			.andExpect(jsonPath("$.data.results[0].supplierCode").value("V14"))
+			.andExpect(jsonPath("$.data.results[0].eligible").value(true))
+			.andExpect(jsonPath("$.data.results[0].reason").doesNotExist())
+			.andExpect(jsonPath("$.data.results[1].supplierCode").value("V01"))
+			.andExpect(jsonPath("$.data.results[1].eligible").value(false))
+			.andExpect(jsonPath("$.data.results[1].reason").value("RFQ_NOT_PUBLISHED"))
+			.andExpect(jsonPath("$.data.results[2].supplierCode").value("V16"))
+			.andExpect(jsonPath("$.data.results[2].eligible").value(false))
+			.andExpect(jsonPath("$.data.results[2].reason").value("RFQ_NOT_PUBLISHED"));
+		assertEquals(0, fetches.get());
+		assertEquals(List.of(), payloads);
+		assertEquals(List.of(), historyFilters);
+
+		mvc.perform(post("/erp/v1/quotations/preflight").contentType("application/json").content(body))
+			.andExpect(status().isUnauthorized());
+		mvc.perform(post("/erp/v1/quotations/preflight").header("X-ERP-Access-Token", TOKEN)
+				.contentType("application/json").content("{\"prNo\":\"0010001047\",\"quotes\":[]}"))
+			.andExpect(status().isUnprocessableContent());
 	}
 
 	private static String line(String supplier) {

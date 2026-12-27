@@ -1,4 +1,4 @@
-package com.venfit.erp.dodam;
+package com.venfit.erp.connector.dodam;
 
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;

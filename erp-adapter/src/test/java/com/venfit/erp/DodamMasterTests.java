@@ -135,6 +135,8 @@ class DodamMasterTests {
 			.andExpect(jsonPath("$.data.registered").value(true))
 			.andExpect(jsonPath("$.data.tradable").value(true))
 			.andExpect(jsonPath("$.data.restriction").doesNotExist())
+			.andExpect(jsonPath("$.data.contactDirectorySupported").value(false))
+			.andExpect(jsonPath("$.data.contacts").isArray())
 			.andExpect(jsonPath("$.data.contacts").isEmpty());
 		mvc.perform(get("/erp/v1/suppliers").param("supplierCode", "V470").header("X-ERP-Access-Token", TOKEN))
 			.andExpect(status().isOk())
@@ -145,6 +147,8 @@ class DodamMasterTests {
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.registered").value(false))
 			.andExpect(jsonPath("$.data.tradable").value(false))
+			.andExpect(jsonPath("$.data.contactDirectorySupported").value(false))
+			.andExpect(jsonPath("$.data.contacts").isArray())
 			.andExpect(jsonPath("$.data.supplierCode").doesNotExist());
 	}
 

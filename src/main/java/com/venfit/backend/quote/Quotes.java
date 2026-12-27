@@ -261,6 +261,7 @@ public class Quotes {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF가 여러 개라 어느 PDF를 읽었는지 필요합니다.", List.of("rawDocId"));
 		}
 		if (isExtracted(ctx.status())) {
+			rejectReplaced(quoteId);
 			return toExtractResponse(loadQuoteRow(quoteId, tenantId));
 		}
 
@@ -664,6 +665,13 @@ public class Quotes {
 	/** 같은 회신에서 PDF를 바꿔 만든 것까지 통틀어 지금 쓰는 견적판. */
 	private UUID currentOf(UUID quoteId) {
 		return jdbc.sql(SAME_REPLY + " ORDER BY s.version_no DESC LIMIT 1").param(quoteId).query(UUID.class).single();
+	}
+
+	/** 대체된 견적의 추출 작업이 다시 오면 앞 PDF의 값을 지금 값처럼 주지 않는다. */
+	private void rejectReplaced(UUID quoteId) {
+		if (!quoteId.equals(currentOf(quoteId))) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF를 바꿔 새 견적으로 대체된 견적입니다.", List.of("rawDocId"));
+		}
 	}
 
 	/** PDF가 여러 개인 회신에서 견적서를 고른다. 이미 읽은 견적의 PDF를 바꾸면 읽은 값은 앞 견적판에 남기고, 새 견적판을 만들어 추출하게 한다. */
@@ -1419,6 +1427,7 @@ public class Quotes {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED, "읽는 동안 담당자가 견적서 PDF를 바꿨습니다. 바뀐 PDF로 다시 추출해 주세요.", List.of("rawDocId"));
 		}
 		if (isExtracted(current.status())) {
+			rejectReplaced(quoteId);
 			return toExtractResponse(current);
 		}
 
@@ -1545,12 +1554,9 @@ public class Quotes {
 
 		if (decision.updateVendorAsLatest()) {
 			updateVendorForLatestValid(ctx.rfqVendorId(), quoteId, ctx.receivedAt());
-			// PDF를 바꿔 다시 읽었으면 새 사건이다. 같은 ID를 쓰면 비교표를 다시 만들지 않는다.
-			boolean again = jdbc.sql("SELECT EXISTS (SELECT 1 FROM venfit.work_record WHERE tenant_id = ? AND kind = 'QUOTE_EXTRACTED' AND target_id = ?)")
-				.params(tenantId, quoteId).query(Boolean.class).single();
 			tasks.enqueue(new Tasks.TaskCommand(
 					"MAIL_RECEIVED",
-					(again ? UUID.randomUUID() : quoteId).toString(),
+					quoteId.toString(),
 					"QUOTE_COMPARE",
 					ctx.lineId(),
 					"SYSTEM",

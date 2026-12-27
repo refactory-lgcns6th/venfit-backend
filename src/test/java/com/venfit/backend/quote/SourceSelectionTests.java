@@ -186,6 +186,22 @@ class SourceSelectionTests {
 		assertThat(jdbc.sql("SELECT count(*) FROM venfit.quote").query(Integer.class).single()).isEqualTo(2);
 		assertThat(select(old, license).code()).isEqualTo("422 VALIDATION_FAILED");
 		assertThatThrownBy(() -> confirmAmount(old)).isInstanceOf(ApiException.class);
+		assertThatThrownBy(() -> extract(old, "210,000", license)).isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED"));
+	}
+
+	/** 같은 PDF를 겹쳐 읽는 사이 먼저 끝난 견적이 대체되면, 늦게 끝난 쪽에 대체된 값을 주지 않는다. */
+	@Test
+	void anOverlappingExtractionOfAReplacedQuoteIsRefused() {
+		UUID old = quotes.open(reply(NOW, pdf("사업자등록증.pdf", license), pdf("견적서.pdf", quotation)));
+		select(old, license);
+		TestQuoteSupport.overrideExtractor = (mail, md) -> {
+			TestQuoteSupport.overrideExtractor = null;
+			extract(old, "210,000");
+			replaced(old, quotation);
+			return new QuoteExtractor.Extracted(null, TestQuoteSupport.parse(md, "pdf"));
+		};
+		assertThatThrownBy(() -> extract(old, "210,000")).isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED"));
+		assertThat(state(old)).isEqualTo("SUPERSEDED/false");
 	}
 
 	/** 늦은 회신의 반영 결정은 새 견적판이 이어받고, 결정을 취소하면 밀려난 견적만 돌아온다. */

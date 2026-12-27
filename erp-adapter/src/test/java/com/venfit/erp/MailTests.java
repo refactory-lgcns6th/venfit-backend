@@ -252,11 +252,12 @@ class MailTests {
 		assertEquals(List.of(), posts);
 	}
 
+	/** 문서는 만들어졌으므로 번호를 줘야 나중에 상태를 조회하고 이어서 보낼 수 있다. */
 	@Test
-	void mapsRepeatedCsrfRejectionToMailUnavailable() throws Exception {
+	void repeatedCsrfRejectionKeepsTheMessageId() throws Exception {
 		csrfRejection = DISPATCH;
-		send(POST).andExpect(status().isServiceUnavailable())
-			.andExpect(jsonPath("$.error.code").value("MAIL_UNAVAILABLE"));
+		send(POST).andExpect(status().isOk()).andExpect(jsonPath("$.data.messageId").value("7"))
+			.andExpect(jsonPath("$.data.status").value("UNKNOWN"));
 		assertEquals(List.of(DRAFT, APPROVE, DISPATCH, DISPATCH), posts);
 	}
 

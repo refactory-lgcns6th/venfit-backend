@@ -136,7 +136,7 @@ public final class ContractValues {
 
 	/** 어댑터 하나는 사업장 하나를 맡는다. 다른 사업장을 물으면 접수 없음으로 답하지 않고 거절한다. */
 	public static void requireSite(String configured, String requested) {
-		if (requested != null && !configured.isBlank() && !configured.equals(requested)) {
+		if (requested != null && !configured.equals(requested)) {
 			throw ApiException.validation();
 		}
 	}

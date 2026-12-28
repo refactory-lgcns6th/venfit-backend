@@ -128,9 +128,7 @@ class ToolAccessTests {
     void agentCallsForTheEmployeeWhoStartedTheRun() throws Exception {
         UUID run = run("RUNNING", "P20101", LINE);
         // 비교표가 아직 없다는 도구의 답까지 왔는지는 실행 정보가 붙었는지로 본다
-        call(run)
-                .andExpect(
-                        request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT_TURN", "P20101")));
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT", "P20101")));
         assertThat(asked).contains("\"token\":\"agent-token\"", "venfit-backend-tools");
         assertThat(askedBy).isEqualTo("Bearer backend-own-token");
     }
@@ -138,9 +136,7 @@ class ToolAccessTests {
     @Test
     void runWithoutLineIsLimitedToTheEmployeesLines() throws Exception {
         UUID run = run("RUNNING", "P20101", null);
-        call(run)
-                .andExpect(
-                        request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT_TURN", "P20101")));
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT", "P20101")));
         jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P99999'").update();
         refused(call(run), 404, "NOT_FOUND");
     }
@@ -232,10 +228,46 @@ class ToolAccessTests {
     }
 
     @ParameterizedTest
-    @CsvSource({"SYSTEM", "NULL"})
-    void automaticRunsAreStoppedForNow(String actor) throws Exception {
-        String who = actor.equals("NULL") ? null : actor;
-        refused(call(run("RUNNING", who, LINE)), 403, "ACTION_NOT_ALLOWED");
+    @CsvSource({"MAIL_RECEIVED, QUOTE_COMPARE", "SCHEDULE, QUOTE_COMPARE"})
+    void automaticRunUsesTheToolsOfItsTaskWithoutALogin(String kind, String task) throws Exception {
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, task, "SYSTEM")));
+        refused(mvc.perform(tool(run, "metadata")), 403, "ACTION_NOT_ALLOWED");
+        jdbc.sql("UPDATE venfit.task_run SET status = 'DONE', ended_at = now()").update();
+        refused(call(run), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    /** 다른 작업, 정해지지 않은 작업, 직원이 시작한 실행. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND",
+        "MAIL_RECEIVED, QUOTE_EXTRACT",
+        "SCHEDULE, REMINDER_DRAFT",
+        "SCHEDULE, NEW_TASK",
+        "USER_ACTION, QUOTE_COMPARE",
+        "CHAT_TURN, QUOTE_COMPARE"
+    })
+    void automaticRunCannotUseOtherTools(String kind, String task) throws Exception {
+        refused(call(run("RUNNING", "SYSTEM", LINE, kind, task)), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void automaticRunNeedsItsOwnLine() throws Exception {
+        refused(
+                call(run("RUNNING", "SYSTEM", null, "SCHEDULE", "QUOTE_COMPARE")),
+                404,
+                "NOT_FOUND");
+        refused(call(run("RUNNING", null, LINE)), 404, "NOT_FOUND");
+    }
+
+    @Test
+    void employeesRunDoesNotBecomeAutomaticWhenTheLoginEnds() throws Exception {
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        refused(
+                call(run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE")),
+                401,
+                "AUTH_REQUIRED");
     }
 
     @Test
@@ -261,9 +293,7 @@ class ToolAccessTests {
                         "UPDATE venfit_auth.login_session SET created_at = now() - interval '1 hour', last_activity_at = now() - interval '20 minutes'")
                 .update();
         IDP.life = 300;
-        call(run)
-                .andExpect(
-                        request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT_TURN", "P20101")));
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT", "P20101")));
         assertThat(
                         jdbc.sql(
                                         "SELECT last_activity_at < now() - interval '19 minutes' FROM venfit_auth.login_session")
@@ -300,15 +330,21 @@ class ToolAccessTests {
     }
 
     private UUID run(String state, String actor, String line) {
+        return run(state, actor, line, "CHAT_TURN", "CHAT");
+    }
+
+    private UUID run(String state, String actor, String line, String kind, String task) {
         asked = null;
         return jdbc.sql(
                         """
                         INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor, started_at, ended_at)
-                        VALUES ('00000000-0000-4000-8000-0000000000c1', 'SCHEDULE', gen_random_uuid()::text, 'CHAT_TURN', :state, :line::uuid, :actor,
+                        VALUES ('00000000-0000-4000-8000-0000000000c1', :kind, gen_random_uuid()::text, :task, :state, :line::uuid, :actor,
                                 now(), CASE WHEN :state IN ('PENDING', 'RUNNING') THEN NULL ELSE now() END)
                         RETURNING task_run_id
                         """)
                 .param("state", state)
+                .param("kind", kind)
+                .param("task", task)
                 .param("line", line)
                 .param("actor", actor)
                 .query(UUID.class)

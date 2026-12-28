@@ -38,7 +38,9 @@ class RfqToolController {
     }
 
     /** T-14 */
-    @ToolCallers({Agent.QUOTATION, Agent.NEGOTIATION})
+    @ToolCallers(
+            value = {Agent.QUOTATION, Agent.NEGOTIATION},
+            systemTasks = "REMINDER_DRAFT")
     @PostMapping("/mail-drafts")
     Data<DraftCreated> createDraft(
             @RequestHeader(LINE) UUID lineId, @Valid @RequestBody DraftCreate request) {
@@ -46,7 +48,7 @@ class RfqToolController {
     }
 
     /** T-15 */
-    @ToolCallers(Agent.QUOTATION)
+    @ToolCallers(value = Agent.QUOTATION, systemTasks = "REMINDER_DRAFT")
     @GetMapping("/rfqs/{rfqId}/replies")
     Data<List<ToolReply>> replies(
             @RequestHeader(LINE) UUID lineId,

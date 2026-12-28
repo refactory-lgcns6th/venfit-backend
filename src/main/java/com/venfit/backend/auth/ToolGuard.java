@@ -10,6 +10,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -18,13 +19,16 @@ import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 /**
- * 도구를 부른 실행이 진행 중인지, 품목행과 에이전트가 맞는지, 시작한 직원에게 지금 권한이 있는지 확인한다. shortcut: 지금 도구는 모두 구매 담당자의 품목행을
- * 다룬다. 요청자용이나 품목행이 없는 도구를 더할 때 ToolCallers에 역할과 범위를 더한다.
+ * 도구를 부른 실행이 진행 중인지, 품목행과 에이전트가 맞는지, 시작한 직원에게 지금 권한이 있는지(자동 작업이면 그 작업에 허용된 도구인지) 확인한다. shortcut: 지금
+ * 도구는 모두 구매 담당자의 품목행을 다룬다. 요청자용이나 품목행이 없는 도구를 더할 때 ToolCallers에 역할과 범위를 더한다.
  */
 @Component
 class ToolGuard implements HandlerInterceptor {
 
     private static final String SYSTEM = "SYSTEM";
+
+    /** 백엔드가 이벤트나 예약으로 시작한 실행의 start_kind. */
+    private static final Set<String> AUTOMATIC = Set.of("ERP_EVENT", "MAIL_RECEIVED", "SCHEDULE");
 
     private final JdbcClient jdbc;
 
@@ -48,7 +52,7 @@ class ToolGuard implements HandlerInterceptor {
         UUID lineId = id(request, "X-Pr-Line-Id");
         Run run =
                 jdbc.sql(
-                                "SELECT task, actor, status, purchase_request_line_id AS line_id, purchase_request_id AS request_id FROM venfit.task_run WHERE task_run_id = ? AND tenant_id = ?")
+                                "SELECT start_kind, task, actor, status, purchase_request_line_id AS line_id, purchase_request_id AS request_id FROM venfit.task_run WHERE task_run_id = ? AND tenant_id = ?")
                         .params(runId, tenantId)
                         .query(Run.class)
                         .optional()
@@ -66,11 +70,18 @@ class ToolGuard implements HandlerInterceptor {
                         .noneMatch(a -> a.name().toLowerCase(Locale.ROOT).equals(agent))) {
             throw notAllowed("이 에이전트가 쓸 수 없는 도구입니다.");
         }
-        // 자동 작업은 작업별로 허용할 도구를 정할 때까지 막는다(#109)
-        if (run.actor() == null || SYSTEM.equals(run.actor())) {
-            throw notAllowed("자동 작업은 아직 도구를 쓸 수 없습니다.");
-        }
-        if (!logins.roles(run.actor()).contains(Role.BUYER) || !owns(run, lineId)) {
+        if (SYSTEM.equals(run.actor())) {
+            // 직원이 시작한 실행은 사번이 SYSTEM이어도 자동 작업이 되지 않는다
+            if (!AUTOMATIC.contains(run.startKind())
+                    || !List.of(callers.systemTasks()).contains(run.task())) {
+                throw notAllowed("이 자동 작업이 쓸 수 없는 도구입니다.");
+            }
+            if (run.lineId() == null) {
+                throw notFound();
+            }
+        } else if (run.actor() == null
+                || !logins.roles(run.actor()).contains(Role.BUYER)
+                || !owns(run, lineId)) {
             throw notFound();
         }
         request.setAttribute(ToolRun.NAME, new ToolRun(runId, run.task(), run.actor()));
@@ -112,5 +123,11 @@ class ToolGuard implements HandlerInterceptor {
         return new ApiException(ErrorCode.NOT_FOUND, "대상을 찾을 수 없습니다.");
     }
 
-    private record Run(String task, String actor, String status, UUID lineId, UUID requestId) {}
+    private record Run(
+            String startKind,
+            String task,
+            String actor,
+            String status,
+            UUID lineId,
+            UUID requestId) {}
 }

@@ -12,6 +12,9 @@ public @interface ToolCallers {
 
     Agent[] value();
 
+    /** SYSTEM이 시작한 자동 작업(task_run.task) 중 이 도구를 쓸 수 있는 것. 적지 않으면 자동 작업은 이 도구를 쓸 수 없다. */
+    String[] systemTasks() default {};
+
     /** X-Agent-Id의 값은 소문자다. 앞의 일곱은 venfit-agent의 roles.py와 같다. */
     enum Agent {
         REQUESTER,

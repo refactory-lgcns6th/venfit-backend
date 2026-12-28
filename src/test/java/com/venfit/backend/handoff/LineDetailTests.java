@@ -149,6 +149,57 @@ class LineDetailTests extends RfqApiTest {
     }
 
     @Test
+    void replacedQuoteDoesNotReturnWhenItsReplacementIsDeclined() {
+        ReadySetup s = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        // 유일한 기한 뒤 견적을 반영하고 PDF를 바꾼 다음 새 판을 거절한 상태
+        jdbc.sql(
+                        "UPDATE venfit.quote SET status = 'SUPERSEDED', is_latest = false, late_decision = 'ACCEPTED' WHERE quote_id = ?")
+                .param(s.q14())
+                .update();
+        UUID declined =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.quote (tenant_id, rfq_vendor_id, version_no, prev_quote_id, relation, mail_message_id, convert_status, source_locations, field_status, status, late_decision)
+                                SELECT tenant_id, rfq_vendor_id, 2, quote_id, relation, mail_message_id, 'CONVERTED', '{}', '{}', 'INCOMPLETE', 'DECLINED' FROM venfit.quote WHERE quote_id = ?
+                                RETURNING quote_id\
+                                """)
+                        .param(s.q14())
+                        .query(UUID.class)
+                        .single();
+        assertThat(quoteIds(detail())).containsExactly(id(declined), id(s.q01()), id(s.q16()));
+    }
+
+    @Test
+    void actionsOfOtherLinesAreLeftOut() {
+        UUID other =
+                jdbc.sql(
+                                """
+                                WITH l AS (INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, line_status)
+                                           SELECT tenant_id, purchase_request_id, 2, '둘째 행', 'REGISTERED' FROM venfit.purchase_request_line RETURNING tenant_id, purchase_request_line_id),
+                                     e AS (INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, request_key, status, criteria, result)
+                                           SELECT tenant_id, purchase_request_line_id, 'PR_REGISTERED', 'other', 'DONE', '{}', 'RECOMMENDED' FROM l RETURNING tenant_id, eval_run_id),
+                                     c AS (INSERT INTO venfit.eval_candidate (tenant_id, eval_run_id, vendor_id, business_reg_no, is_existing_supplier, erp_vendor_code, erp_trading_status, spec_match, status, rank, shown_round)
+                                           SELECT e.tenant_id, e.eval_run_id, s.vendor_id, s.business_reg_no, s.is_existing_supplier, s.erp_vendor_code, s.erp_trading_status, s.spec_match, s.status, s.rank, s.shown_round
+                                           FROM e, venfit.eval_candidate s WHERE s.rank = 1)
+                                SELECT purchase_request_line_id FROM l\
+                                """)
+                        .query(UUID.class)
+                        .single();
+        var all =
+                read("/api/v1/purchase-requests/10000000-0000-4000-8000-000000000001")
+                        .data()
+                        .path("nextActions");
+        assertThat(all.valueStream().map(a -> a.path("purchaseRequestLineId").asString()).toList())
+                .containsExactly(LINE, id(other));
+        var own = detail().path("nextActions");
+        assertThat(own.size()).isEqualTo(1);
+        assertThat(own.path(0)).isEqualTo(all.path(0));
+        var others = read(LINES + other).data().path("nextActions");
+        assertThat(others.size()).isEqualTo(1);
+        assertThat(others.path(0)).isEqualTo(all.path(1));
+    }
+
+    @Test
     void oneVendorsReplyLeavesTheOthersWaiting() {
         ReadySetup s = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
         jdbc.sql("DELETE FROM venfit.quote_comparison_row").update();
@@ -207,13 +258,7 @@ class LineDetailTests extends RfqApiTest {
         receipt(resent, s.rv14(), s.q14(), "RECEIVED");
         // 열려 있는 묶음은 품목행마다 하나뿐이다.
         UUID added = transfer("PARTIAL", 2);
-        jdbc.sql(
-                        """
-                        INSERT INTO venfit.approval (tenant_id, draft_version_id, decision, effect_status, approved_payload_hash, approver_emp_no, decided_at)
-                        SELECT tenant_id, draft_version_id, 'APPROVED', 'VALID', 'h', 'P20101', now() FROM venfit.draft_version WHERE draft_id = ?\
-                        """)
-                .param(added)
-                .update();
+        approve(added);
         receipt(added, s.rv01(), s.q01(), "RECEIVED");
         receipt(added, s.rv16(), s.q16(), "UNKNOWN");
 
@@ -243,6 +288,34 @@ class LineDetailTests extends RfqApiTest {
         for (String field : transfers.path(2).propertyNames()) {
             assertThat(transfers.path(2).path(field)).as(field).isEqualTo(own.path(field));
         }
+    }
+
+    @Test
+    void newVersionReplacesTheReceiptButKeepsOnlyItsOwnApproval() {
+        ReadySetup s = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        UUID draft = transfer("CORRECTION_WAIT", 0);
+        approve(draft);
+        receipt(draft, s.rv14(), s.q14(), "REJECTED");
+        receipt(draft, s.rv01(), s.q01(), "RECEIVED");
+        assertThat(detail().path("erpTransfers").path(0).path("approvedBy").asString())
+                .isEqualTo("P20101");
+
+        jdbc.sql(
+                        "INSERT INTO venfit.draft_version (tenant_id, draft_id, version_no, content, payload_hash) VALUES (?, ?, 2, '{}', 'h2')")
+                .params(HandoffFixtures.TENANT, draft)
+                .update();
+        jdbc.sql("UPDATE venfit.draft SET current_version_no = 2 WHERE draft_id = ?")
+                .param(draft)
+                .update();
+        receipt(draft, s.rv14(), s.q14(), "RECEIVED");
+        var transfers = detail().path("erpTransfers");
+        assertThat(transfers.size()).isEqualTo(1);
+        var transfer = transfers.path(0);
+        assertThat(transfer.path("approvedBy").isNull()).isTrue();
+        assertThat(transfer.path("approvedAt").isNull()).isTrue();
+        assertThat(transfer.path("receipts").findValuesAsString("status"))
+                .containsExactly("RECEIVED", "RECEIVED");
+        assertThat(count("handoff_receipt")).isEqualTo(3);
     }
 
     @Test
@@ -299,10 +372,21 @@ class LineDetailTests extends RfqApiTest {
                 .single();
     }
 
+    /** 묶음의 지금 버전을 승인한다. */
+    private void approve(UUID draftId) {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.approval (tenant_id, draft_version_id, decision, effect_status, approved_payload_hash, approver_emp_no, decided_at)
+                        SELECT tenant_id, draft_version_id, 'APPROVED', 'VALID', 'h', 'P20101', now() FROM venfit.draft_version WHERE draft_id = ?\
+                        """)
+                .param(draftId)
+                .update();
+    }
+
     private void receipt(UUID draftId, UUID rfqVendorId, UUID quoteId, String status) {
         jdbc.sql(
                         """
-                        WITH dv AS (SELECT tenant_id, draft_version_id FROM venfit.draft_version WHERE draft_id = ?),
+                        WITH dv AS (SELECT tenant_id, draft_version_id FROM venfit.draft_version WHERE draft_id = ? ORDER BY version_no DESC LIMIT 1),
                              e AS (INSERT INTO venfit.execution (tenant_id, action, target_type, target_id, request_key, payload_hash, status, started_at)
                                    SELECT tenant_id, 'ERP_QUOTE_TRANSFER', 'DRAFT_VERSION', draft_version_id, gen_random_uuid()::text, 'h', 'STARTED', now() FROM dv
                                    RETURNING execution_id)

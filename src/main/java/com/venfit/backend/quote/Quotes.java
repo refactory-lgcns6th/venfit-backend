@@ -9,6 +9,7 @@ import com.venfit.backend.quote.QuoteExtractor.Field;
 import com.venfit.backend.quote.QuoteExtractor.Fields;
 import com.venfit.backend.quote.QuoteSupport.LineInfo;
 import com.venfit.backend.quote.QuoteSupport.Mismatch;
+import com.venfit.backend.rfq.ReplyCollector;
 import com.venfit.backend.rfq.RfqLines;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -724,9 +725,11 @@ public class Quotes {
         boolean afterHandoff =
                 jdbc.sql(
                                 """
-                                SELECT m.after_handoff AND NOT EXISTS (SELECT 1 FROM venfit.handoff_receipt r WHERE r.quote_id = q.quote_id AND r.status NOT IN ('REJECTED', 'FAILED'))
-                                FROM venfit.quote q JOIN venfit.mail_message m ON m.mail_message_id = q.mail_message_id WHERE q.quote_id = ?\
-                                """)
+                                SELECT NOT EXISTS (SELECT 1 FROM venfit.handoff_receipt r WHERE r.quote_id = q.quote_id AND r.status NOT IN ('REJECTED', 'FAILED')) AND\
+                                """
+                                        + ReplyCollector.afterHandoff(
+                                                "q.mail_message_id", "q.rfq_vendor_id")
+                                        + "FROM venfit.quote q WHERE q.quote_id = ?")
                         .param(quoteId)
                         .query(Boolean.class)
                         .single();

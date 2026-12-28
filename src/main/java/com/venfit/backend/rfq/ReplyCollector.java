@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -412,39 +413,52 @@ public class ReplyCollector {
     }
 
     /**
-     * 연결하는 순간 그 업체가 들어가는 전송 묶음이 하나라도 끝났는지. 재반영 묶음이 열려 있어도 앞 전송이 끝났으면 전송 뒤의 회신이다. 추가 묶음은 고른 업체만 담는다.
-     * 품목행을 잠근 채 읽어 전송 완료와 엇갈리지 않는다. shortcut: 메일 한 통에 값이 하나라 여러 업체의 회신은 한 업체만 끝났어도 true다, 업체별로 나눠야
-     * 하면 mail_message_link에 둔다.
+     * 연결하는 순간 그 업체가 들어가는 전송 묶음이 하나라도 끝난 업체. 재반영 묶음이 열려 있어도 앞 전송이 끝났으면 전송 뒤의 회신이다. 추가 묶음은 고른 업체만
+     * 담는다. 품목행을 잠근 채 읽어 전송 완료와 엇갈리지 않는다.
      */
-    private static final String AFTER_HANDOFF =
-            """
-            EXISTS (SELECT 1 FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
-                    JOIN venfit.draft d ON d.purchase_request_line_id = r.purchase_request_line_id AND d.kind = 'ERP_TRANSFER' AND d.status = 'DONE'
-                    WHERE v.rfq_vendor_id IN (:vendors)
-                      AND (d.context -> 'scopeVendorIds' IS NULL OR jsonb_exists(d.context -> 'scopeVendorIds', v.rfq_vendor_id::text)))\
-            """;
+    private Set<UUID> transferred(List<UUID> vendors) {
+        return jdbc.sql(
+                        """
+                        SELECT DISTINCT v.rfq_vendor_id FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+                        JOIN venfit.draft d ON d.purchase_request_line_id = r.purchase_request_line_id AND d.kind = 'ERP_TRANSFER' AND d.status = 'DONE'
+                        WHERE v.rfq_vendor_id IN (:vendors)
+                          AND (d.context -> 'scopeVendorIds' IS NULL OR jsonb_exists(d.context -> 'scopeVendorIds', v.rfq_vendor_id::text))\
+                        """)
+                .param("vendors", vendors)
+                .query(UUID.class)
+                .set();
+    }
+
+    /** 메일을 이 업체에 연결할 때 그 업체의 전송이 끝나 있었는지. mail_message.after_handoff는 메일에 하나라 업체별로는 연결 기록을 본다. */
+    public static String afterHandoff(String mailMessageId, String rfqVendorId) {
+        return " EXISTS (SELECT 1 FROM venfit.work_record hw WHERE hw.target_type = 'MAIL_MESSAGE' AND hw.target_id = "
+                + mailMessageId
+                + " AND hw.kind = 'REPLY_RECEIVED' AND hw.detail ->> 'rfq_vendor_id' = "
+                + rfqVendorId
+                + "::text AND hw.detail ->> 'after_handoff' = 'true') ";
+    }
 
     /**
      * 연결을 저장하고 업체를 회신 도착으로 바꾼다. 업체가 여럿이면 메일의 rfq_vendor_id는 비우고 mail_message_link로만 남긴다. 부른 쪽이 메일함과
      * 품목행을 잠그고 끝난 견적요청이 아닌지 확인한다.
      */
     void link(UUID mailMessageId, List<Sent> vendors, String linkedBy) {
+        List<UUID> vendorIds = vendors.stream().map(Sent::rfqVendorId).toList();
+        Set<UUID> transferred = transferred(vendorIds);
         Mail mail =
                 jdbc.sql(
                                 """
                                 UPDATE venfit.mail_message m SET process_status = 'LINKED', linked_by = :by, rfq_vendor_id = CAST(:only AS uuid), candidate_bindings = NULL, updated_at = now(),
-                                       after_handoff = \
-                                """
-                                        + AFTER_HANDOFF
-                                        + """
-                                        , is_late = EXISTS (SELECT 1 FROM venfit.rfq_vendor v WHERE v.rfq_vendor_id IN (:vendors) AND m.received_at > v.reply_deadline)
-                                        WHERE m.mail_message_id = :id RETURNING raw_doc_id, received_at\
-                                        """)
+                                       after_handoff = :afterHandoff,
+                                       is_late = EXISTS (SELECT 1 FROM venfit.rfq_vendor v WHERE v.rfq_vendor_id IN (:vendors) AND m.received_at > v.reply_deadline)
+                                WHERE m.mail_message_id = :id RETURNING raw_doc_id, received_at\
+                                """)
+                        .param("afterHandoff", !transferred.isEmpty())
                         .param("by", linkedBy)
                         .param(
                                 "only",
                                 vendors.size() == 1 ? vendors.getFirst().rfqVendorId() : null)
-                        .param("vendors", vendors.stream().map(Sent::rfqVendorId).toList())
+                        .param("vendors", vendorIds)
                         .param("id", mailMessageId)
                         .query(Mail.class)
                         .single();
@@ -476,7 +490,9 @@ public class ReplyCollector {
                             "rfq_vendor_id",
                             sent.rfqVendorId(),
                             "raw_doc_id",
-                            mail.rawDocId()));
+                            mail.rawDocId(),
+                            "after_handoff",
+                            transferred.contains(sent.rfqVendorId())));
         }
     }
 

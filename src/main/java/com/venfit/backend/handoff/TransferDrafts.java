@@ -118,6 +118,13 @@ public class TransferDrafts {
                 tx.execute(s ->
                         loadPatchInput(
                                 draftId, tenantId, buyer.empNo(), expectedHash, buyerExcluded));
+        // 유지하기로 한 견적(U-066)은 담당자가 그 사유로 뺀 것과 같다.
+        for (VendorCandidate v : input.vendors()) {
+            String kept = keptReason(input.line().lineId(), v);
+            if (kept != null) {
+                buyerExcluded.putIfAbsent(v.rfqVendorId(), kept);
+            }
+        }
 
         String readToken = access.erpToken(false);
         BuiltPayload built =
@@ -1027,6 +1034,12 @@ public class TransferDrafts {
                 lastReceived);
     }
 
+    private String keptReason(UUID lineId, VendorCandidate v) {
+        return v.quoteId() == null
+                ? null
+                : PostHandoffQuotes.keptReason(jdbc, support.tenantId(), lineId, v.quoteId());
+    }
+
     /** 업체별 마지막 접수. receivedOnly면 ERP에 접수된 것만 본다. */
     private Map<UUID, ReceiptSummary> latestReceipts(
             UUID lineId, UUID tenantId, boolean receivedOnly) {
@@ -1313,6 +1326,10 @@ public class TransferDrafts {
             }
             if (v.quoteId() == null || !"VALID".equals(v.quoteStatus()) || !v.quoteIsLatest()) {
                 throw new ApiException(ErrorCode.NO_VALID_QUOTE, "유효한 최신 견적이 없는 업체입니다.");
+            }
+            if (keptReason(lineId, v) != null) {
+                throw new ApiException(
+                        ErrorCode.NO_VALID_QUOTE, "유지하기로 정한 견적입니다. 보내려면 재반영으로 바꿔 주세요.");
             }
             if (v.supplierCode() == null || v.supplierCode().isBlank()) {
                 throw new ApiException(ErrorCode.VENDOR_NOT_REGISTERED, "확정된 ERP 거래처 코드가 없습니다.");

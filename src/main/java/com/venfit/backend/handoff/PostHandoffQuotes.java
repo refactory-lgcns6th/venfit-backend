@@ -5,6 +5,7 @@ import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.handoff.HandoffSupport.LineInfo;
 import com.venfit.backend.quote.QuoteComparisons;
+import com.venfit.backend.rfq.ReplyCollector;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
@@ -30,9 +31,10 @@ class PostHandoffQuotes {
     private static final String REAPPLY = "REAPPLY";
     private static final String KEEP = "KEEP";
 
-    /** 전송이 끝난 뒤 연결된 견적 q와 그 메일 m. 재반영이 아닌 보통 묶음으로 이미 보낸 견적은 결정할 것이 없다. */
+    /** 전송이 끝난 뒤 연결된 견적 q. 재반영이 아닌 보통 묶음으로 이미 보낸 견적은 결정할 것이 없다. */
     private static final String POST_HANDOFF =
-            " m.after_handoff AND NOT"
+            ReplyCollector.afterHandoff("q.mail_message_id", "q.rfq_vendor_id")
+                    + "AND NOT"
                     + QuoteComparisons.replaced("q")
                     + """
                     AND NOT EXISTS (SELECT 1 FROM venfit.handoff_receipt hr
@@ -44,7 +46,7 @@ class PostHandoffQuotes {
 
     private static final String DECISIONS =
             """
-            SELECT d.draft_id, d.status, CAST(e ->> 'quoteId' AS uuid) AS quote_id, e ->> 'decision' AS decision, e ->> 'hash' AS hash
+            SELECT d.draft_id, d.status, CAST(e ->> 'quoteId' AS uuid) AS quote_id, e ->> 'decision' AS decision, e ->> 'reason' AS reason, e ->> 'hash' AS hash
             FROM venfit.draft d CROSS JOIN LATERAL jsonb_array_elements(d.context -> 'rehandoff') e
             WHERE d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'\
             """;
@@ -93,7 +95,12 @@ class PostHandoffQuotes {
     record DecisionResponse(UUID quoteId, String rehandoffDecision, UUID draftId) {}
 
     private record Decision(
-            UUID draftId, String status, UUID quoteId, String decision, String hash) {
+            UUID draftId,
+            String status,
+            UUID quoteId,
+            String decision,
+            String reason,
+            String hash) {
 
         DecisionResponse response() {
             return new DecisionResponse(
@@ -270,7 +277,7 @@ class PostHandoffQuotes {
             return same.response();
         }
         if (!jdbc.sql(
-                        "SELECT EXISTS (SELECT 1 FROM venfit.quote q JOIN venfit.mail_message m ON m.mail_message_id = q.mail_message_id WHERE q.quote_id = ? AND"
+                        "SELECT EXISTS (SELECT 1 FROM venfit.quote q WHERE q.quote_id = ? AND"
                                 + POST_HANDOFF
                                 + ")")
                 .param(quoteId)
@@ -281,7 +288,7 @@ class PostHandoffQuotes {
         if (Handoffs.blockedBy(line) == ErrorCode.LINE_CLOSED) {
             throw new ApiException(ErrorCode.LINE_CLOSED, "삭제되거나 종료된 품목행입니다.");
         }
-        Decision current = current(line.lineId(), quoteId);
+        Decision current = current(jdbc, support.tenantId(), line.lineId(), quoteId);
         if (current == null || KEEP.equals(current.decision())) {
             return null;
         }
@@ -293,12 +300,18 @@ class PostHandoffQuotes {
                 : new ApiException(ErrorCode.TRANSFER_IN_PROGRESS, "재반영 묶음을 만든 뒤에는 결정을 바꿀 수 없습니다.");
     }
 
-    private Decision current(UUID lineId, UUID quoteId) {
+    private static Decision current(JdbcClient jdbc, UUID tenantId, UUID lineId, UUID quoteId) {
         return jdbc.sql(currentDecision("?"))
-                .params(support.tenantId(), lineId, quoteId.toString())
+                .params(tenantId, lineId, quoteId.toString())
                 .query(Decision.class)
                 .optional()
                 .orElse(null);
+    }
+
+    /** 담당자가 유지하기로 한 견적이면 그 사유, 아니면 null이다. 유지하는 동안에는 어느 묶음으로도 보내지 않는다. */
+    static String keptReason(JdbcClient jdbc, UUID tenantId, UUID lineId, UUID quoteId) {
+        Decision current = current(jdbc, tenantId, lineId, quoteId);
+        return current != null && KEEP.equals(current.decision()) ? current.reason() : null;
     }
 
     private static List<Map<String, Object>> entries(
@@ -315,14 +328,18 @@ class PostHandoffQuotes {
     }
 
     private void keep(UUID lineId, List<Map<String, Object>> entries) {
-        jdbc.sql(
-                        """
-                        UPDATE venfit.draft SET updated_at = now(),
-                               context = COALESCE(context, '{}') || jsonb_build_object('rehandoff', COALESCE(context -> 'rehandoff', '[]') || ?::jsonb)
-                        WHERE draft_id = (SELECT draft_id FROM venfit.draft WHERE purchase_request_line_id = ? AND tenant_id = ? AND kind = 'ERP_TRANSFER' AND status <> 'CLOSED'
-                                          ORDER BY (status = 'DONE') DESC, created_at DESC LIMIT 1)\
-                        """)
-                .params(support.toJson(entries), lineId, support.tenantId())
-                .update();
+        int saved =
+                jdbc.sql(
+                                """
+                                UPDATE venfit.draft SET updated_at = now(),
+                                       context = COALESCE(context, '{}') || jsonb_build_object('rehandoff', COALESCE(context -> 'rehandoff', '[]') || ?::jsonb)
+                                WHERE draft_id = (SELECT draft_id FROM venfit.draft WHERE purchase_request_line_id = ? AND tenant_id = ? AND kind = 'ERP_TRANSFER' AND status <> 'CLOSED'
+                                                  ORDER BY (status = 'DONE') DESC, created_at DESC LIMIT 1)\
+                                """)
+                        .params(support.toJson(entries), lineId, support.tenantId())
+                        .update();
+        if (saved == 0) {
+            throw new ApiException(ErrorCode.NOT_POST_HANDOFF, "ERP 전송이 끝난 뒤 온 견적이 아닙니다.");
+        }
     }
 }

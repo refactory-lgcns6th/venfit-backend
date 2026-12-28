@@ -1970,6 +1970,105 @@ class TransferReconcileTests {
                 .andExpect(status().isNotFound());
     }
 
+    /** 유지하기로 한 견적은 이미 열린 묶음을 고치거나 승인해도 나가지 않는다. 재반영으로 바꿔야 보낸다. */
+    @Test
+    void keptQuoteIsNotSentThroughAnOpenBundle() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        send(setup, "DONE");
+        int sends = sendCalls.get();
+        UUID first = reply(setup.rv01(), 0);
+        confirm(first, setup.rv01(), 199000);
+        UUID draftId = draftOf(rehandoff(first, "a1".repeat(16), "REAPPLY", "사유"));
+        UUID second = reply(setup.rv01(), 1);
+        confirm(second, setup.rv01(), 190000);
+
+        // 묶음에 담은 뒤 승인하기 전에 유지로 정한 경우
+        assertThat(exclude(draftId)).hasSize(1);
+        assertThat(rehandoff(second, "a2".repeat(16), "KEEP", "납기 확인 필요").status()).isEqualTo(200);
+        var version = version(draftId);
+        assertThat(
+                        mvc.perform(
+                                        post("/api/v1/erp-transfers/{draftId}/approve", draftId)
+                                                .header("Idempotency-Key", "a3".repeat(16))
+                                                .contentType(MediaType.APPLICATION_JSON)
+                                                .content(
+                                                        json.writeValueAsString(
+                                                                new Handoffs.ReapproveRequest(
+                                                                        (Integer)
+                                                                                version.get(
+                                                                                        "version_no"),
+                                                                        (String)
+                                                                                version.get(
+                                                                                        "payload_hash")))))
+                                .andExpect(status().isConflict())
+                                .andReturn()
+                                .getResponse()
+                                .getContentAsString())
+                .contains("VERSION_MISMATCH");
+
+        // 유지로 정한 뒤 묶음을 고친 경우
+        assertThat(exclude(draftId)).isEmpty();
+        assertThat(bundleStatus(draftId)).isEqualTo("CLOSED");
+        assertThat(sendCalls.get()).isEqualTo(sends);
+        assertThat(postHandoff().get(0).path("quoteId").asString()).isEqualTo(second.toString());
+        assertThat(postHandoff().get(0).path("rehandoffDecision").asString()).isEqualTo("KEEP");
+
+        assertThat(
+                        approve(
+                                draftOf(rehandoff(second, "a4".repeat(16), "REAPPLY", "확인함")),
+                                "a5".repeat(16)))
+                .isEqualTo("DONE");
+        assertThat(sentQuoteBodies.getLast()).contains("190000.00");
+    }
+
+    /** 메일 한 통을 두 품목행에 연결하면 전송이 끝난 품목행의 견적만 전송 뒤의 견적이다. */
+    @Test
+    void sharedReplyIsPostHandoffOnlyWhereTheTransferIsDone() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        send(setup, "DONE");
+        UUID otherVendor =
+                jdbc.sql(
+                                """
+                                WITH line AS (INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, item_name, line_status, requested_qty, requested_uom, erp_qty, erp_uom, erp_line_ref)
+                                              SELECT tenant_id, purchase_request_id, 99, raw_text, item_name, line_status, requested_qty, requested_uom, erp_qty, erp_uom, '00099' FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?
+                                              RETURNING purchase_request_line_id),
+                                     rfq AS (INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, created_by, status)
+                                             SELECT r.tenant_id, line.purchase_request_line_id, r.rfq_type, r.snapshot, r.reply_deadline, r.created_by, 'OPEN'
+                                             FROM line, venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id WHERE v.rfq_vendor_id = ? RETURNING rfq_id)
+                                INSERT INTO venfit.rfq_vendor (tenant_id, rfq_id, vendor_id, selected_by, selected_at, sent_at, recipient, reply_deadline, status)
+                                SELECT v.tenant_id, rfq.rfq_id, v.vendor_id, v.selected_by, v.selected_at, v.selected_at, v.recipient, v.reply_deadline, 'REPLY_WAIT'
+                                FROM rfq, venfit.rfq_vendor v WHERE v.rfq_vendor_id = ? RETURNING rfq_vendor_id\
+                                """)
+                        .params(HandoffFixtures.LINE, setup.rv01(), setup.rv01())
+                        .query(UUID.class)
+                        .single();
+        UUID mail = linkedReply(10, setup.rv01(), otherVendor);
+        UUID other = quoteOf(mail, otherVendor);
+        UUID otherLine =
+                jdbc.sql(
+                                "SELECT r.purchase_request_line_id FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id WHERE v.rfq_vendor_id = ?")
+                        .param(otherVendor)
+                        .query(UUID.class)
+                        .single();
+
+        assertThat(postHandoff()).hasSize(1);
+        assertThat(postHandoff(otherLine)).isEmpty();
+        assertThat(rehandoff(other, "b1".repeat(16), "KEEP", "사유").code())
+                .isEqualTo("NOT_POST_HANDOFF");
+        assertThat(rehandoff(quoteOf(mail, setup.rv01()), "b2".repeat(16), "KEEP", "사유").status())
+                .isEqualTo(200);
+        // 선정하기 전의 품목행은 기한 후 반영을 정하면 보통처럼 견적 비교로 이어진다.
+        assertThat(decision(other, "late-decision", "b3".repeat(16), "ACCEPTED", "반영").status())
+                .isEqualTo(200);
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT count(*) FROM venfit.task_run WHERE task = 'QUOTE_COMPARE' AND purchase_request_line_id = ?")
+                                .param(otherLine)
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(1);
+    }
+
     /** 끝난 묶음이 그 업체를 담지 않은 추가 묶음뿐이면 전송 뒤의 회신이 아니다. */
     @Test
     void anotherVendorsBundleDoesNotCount() throws Exception {
@@ -2037,6 +2136,19 @@ class TransferReconcileTests {
 
     /** 담당자가 U-062로 연결한 회신의 견적. */
     private UUID reply(UUID rfqVendorId, int days) throws Exception {
+        return quoteOf(linkedReply(days, rfqVendorId), rfqVendorId);
+    }
+
+    private UUID quoteOf(UUID mail, UUID rfqVendorId) {
+        return jdbc.sql(
+                        "SELECT quote_id FROM venfit.quote WHERE mail_message_id = ? AND rfq_vendor_id = ?")
+                .params(mail, rfqVendorId)
+                .query(UUID.class)
+                .single();
+    }
+
+    private UUID linkedReply(int days, UUID... vendors) throws Exception {
+        UUID rfqVendorId = vendors[0];
         jdbc.sql("UPDATE venfit.rfq_vendor SET sent_at = selected_at WHERE rfq_vendor_id = ?")
                 .param(rfqVendorId)
                 .update();
@@ -2047,10 +2159,10 @@ class TransferReconcileTests {
                                              SELECT tenant_id, gen_random_uuid()::text, 'test', now() FROM venfit.rfq_vendor WHERE rfq_vendor_id = ? RETURNING raw_doc_id)
                                 INSERT INTO venfit.mail_message (raw_doc_id, tenant_id, direction, mailbox_id, message_id, sender, subject, received_at, process_status, candidate_bindings)
                                 SELECT (SELECT raw_doc_id FROM doc), tenant_id, 'IN', 'purchase', gen_random_uuid()::text, 's@test', 'RE', selected_at + interval '1 hour' + ? * interval '1 day', 'LINK_WAIT',
-                                       jsonb_build_array(jsonb_build_object('rfqVendorId', rfq_vendor_id))
+                                       (SELECT jsonb_agg(jsonb_build_object('rfqVendorId', id)) FROM unnest(?::uuid[]) id)
                                 FROM venfit.rfq_vendor WHERE rfq_vendor_id = ? RETURNING mail_message_id\
                                 """)
-                        .params(rfqVendorId, days, rfqVendorId)
+                        .params(rfqVendorId, days, vendors, rfqVendorId)
                         .query(UUID.class)
                         .single();
         mvc.perform(
@@ -2060,22 +2172,23 @@ class TransferReconcileTests {
                                         json.writeValueAsString(
                                                 Map.of(
                                                         "rfqVendorIds",
-                                                        List.of(rfqVendorId),
+                                                        List.of(vendors),
                                                         "replyType",
                                                         "QUOTE"))))
                 .andExpect(status().isOk());
-        return jdbc.sql("SELECT quote_id FROM venfit.quote WHERE mail_message_id = ?")
-                .param(mail)
-                .query(UUID.class)
-                .single();
+        return mail;
     }
 
     private JsonNode postHandoff() throws Exception {
+        return postHandoff(HandoffFixtures.LINE);
+    }
+
+    private JsonNode postHandoff(UUID lineId) throws Exception {
         return json.readTree(
                         mvc.perform(
                                         get(
                                                 "/api/v1/purchase-request-lines/{id}/post-handoff-quotes",
-                                                HandoffFixtures.LINE))
+                                                lineId))
                                 .andExpect(status().isOk())
                                 .andReturn()
                                 .getResponse()

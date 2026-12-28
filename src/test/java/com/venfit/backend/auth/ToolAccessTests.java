@@ -2,6 +2,7 @@ package com.venfit.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -388,6 +389,72 @@ class ToolAccessTests {
     }
 
     @Test
+    void finishingARunTwiceKeepsTheFirstResult() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE);
+        String stopped = "{\"status\":\"STOPPED\",\"reason\":\"TIME_LIMIT\"}";
+        for (int i = 0; i < 2; i++) {
+            finish(run, run, stopped)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.taskRunId").value(run.toString()))
+                    .andExpect(jsonPath("$.data.status").value("STOPPED"));
+        }
+        for (String other :
+                List.of(
+                        "{\"status\":\"DONE\"}",
+                        "{\"status\":\"STOPPED\",\"reason\":\"COST_LIMIT\"}",
+                        "{\"status\":\"FAILED\",\"reason\":\"TIME_LIMIT\"}")) {
+            rejected(finish(run, run, other), 403, "ACTION_NOT_ALLOWED");
+        }
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT status || stop_reason FROM venfit.task_run WHERE ended_at IS NOT NULL")
+                                .query(String.class)
+                                .single())
+                .isEqualTo("STOPPEDTIME_LIMIT");
+        // 끝난 실행으로 다른 도구는 쓸 수 없다
+        refused(call(run), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"DONE, DONE", "FAILED, FAILED", "STOPPED, STOPPED"})
+    void automaticRecommendationClosesItsEvaluation(String state, String evaluation)
+            throws Exception {
+        jdbc.sql("UPDATE venfit.eval_run SET status = 'RANKING', completed_at = NULL").update();
+        UUID run = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET payload = jsonb_build_object('evalRunId', (SELECT eval_run_id FROM venfit.eval_run))")
+                .update();
+        finish(run, run, "{\"status\":\"" + state + "\",\"reason\":\"TIME_LIMIT\"}")
+                .andExpect(status().isOk());
+        assertThat(jdbc.sql("SELECT status FROM venfit.eval_run").query(String.class).single())
+                // 끝난 추천의 결과는 평가를 저장하는 쪽이 정한다
+                .isEqualTo(state.equals("DONE") ? "RANKING" : evaluation);
+    }
+
+    @Test
+    void finishNeedsAReasonAndItsOwnRun() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE);
+        for (String body :
+                List.of(
+                        "{}",
+                        "{\"status\":\"RUNNING\"}",
+                        "{\"status\":\"FAILED\"}",
+                        "{\"status\":\"STOPPED\",\"reason\":\" \"}",
+                        "{\"status\":\"STOPPED\",\"reason\":\"OTHER\"}")) {
+            rejected(finish(run, run, body), 422, "VALIDATION_FAILED");
+        }
+        UUID other = run("RUNNING", "P20101", LINE);
+        rejected(finish(run, other, "{\"status\":\"DONE\"}"), 404, "NOT_FOUND");
+        UUID waiting = run("PENDING", "P20101", LINE);
+        rejected(finish(waiting, waiting, "{\"status\":\"DONE\"}"), 403, "ACTION_NOT_ALLOWED");
+        assertThat(
+                        jdbc.sql("SELECT count(*) FROM venfit.task_run WHERE ended_at IS NOT NULL")
+                                .query(Integer.class)
+                                .single())
+                .isZero();
+    }
+
+    @Test
     void everyToolSaysWhoMayCallIt() {
         var tools =
                 mappings.getHandlerMethods().entrySet().stream()
@@ -469,6 +536,22 @@ class ToolAccessTests {
         result.andExpect(status().is(status))
                 .andExpect(jsonPath("$.error.code").value(code))
                 .andExpect(request().attribute(ToolRun.NAME, (Object) null));
+    }
+
+    private ResultActions finish(UUID header, UUID path, String body) throws Exception {
+        return mvc.perform(
+                onToolPort(
+                        post("/tools/v1/runs/" + path + "/finish")
+                                .header("Authorization", "Bearer agent-token")
+                                .header("X-Run-Id", header)
+                                .header("X-Agent-Id", "quotation")
+                                .header("X-Pr-Line-Id", LINE)
+                                .contentType("application/json")
+                                .content(body)));
+    }
+
+    private static void rejected(ResultActions result, int status, String code) throws Exception {
+        result.andExpect(status().is(status)).andExpect(jsonPath("$.error.code").value(code));
     }
 
     private int toolPort() {

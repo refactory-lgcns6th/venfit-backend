@@ -1,0 +1,108 @@
+package com.venfit.backend.agentclient;
+
+import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.ErrorCode;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** 에이전트가 끝낸 실행의 결과를 남긴다. 이미 끝난 실행의 상태는 바꾸지 않는다. */
+@Service
+class RunFinishes {
+
+    /** task_run.stop_reason의 값. */
+    private static final Set<String> STOP_REASONS =
+            Set.of(
+                    "MODEL_CALL_LIMIT",
+                    "TOKEN_LIMIT",
+                    "COST_LIMIT",
+                    "PR_BUDGET",
+                    "TIME_LIMIT",
+                    "REPEATED_CALL",
+                    "VALIDATION_FAILED",
+                    "TOOL_NOT_ALLOWED",
+                    "BUYER_HOLD");
+
+    private final JdbcClient jdbc;
+
+    private final Access access;
+
+    RunFinishes(JdbcClient jdbc, Access access) {
+        this.jdbc = jdbc;
+        this.access = access;
+    }
+
+    enum Status {
+        DONE,
+        FAILED,
+        STOPPED
+    }
+
+    record Finished(UUID taskRunId, Status status) {}
+
+    private record Ended(String status, String reason) {}
+
+    @Transactional
+    Finished finish(UUID taskRunId, Status status, String reason) {
+        if (status == null) {
+            throw invalid("status");
+        }
+        if (status == Status.DONE) {
+            reason = null;
+        } else if (reason == null
+                || reason.isBlank()
+                || status == Status.STOPPED && !STOP_REASONS.contains(reason)) {
+            throw invalid("reason");
+        }
+        int changed =
+                jdbc.sql(
+                                """
+                                UPDATE venfit.task_run SET status = :status,
+                                    stop_reason = CASE WHEN :status = 'STOPPED' THEN :reason::text END,
+                                    result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END,
+                                    started_at = COALESCE(started_at, now()), ended_at = now(), updated_at = now()
+                                WHERE tenant_id = :tenant AND task_run_id = :id AND status = 'RUNNING'
+                                """)
+                        .param("status", status.name())
+                        .param("reason", reason)
+                        .param("tenant", access.tenantId())
+                        .param("id", taskRunId)
+                        .update();
+        if (changed == 1) {
+            closeEvaluation(jdbc, taskRunId);
+        } else if (!new Ended(status.name(), reason).equals(ended(taskRunId))) {
+            throw new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "진행 중인 실행이 아닙니다.");
+        }
+        return new Finished(taskRunId, status);
+    }
+
+    private Ended ended(UUID taskRunId) {
+        return jdbc.sql(
+                        "SELECT status, CASE status WHEN 'STOPPED' THEN stop_reason WHEN 'FAILED' THEN result ->> 'reason' END AS reason FROM venfit.task_run WHERE tenant_id = ? AND task_run_id = ?")
+                .params(access.tenantId(), taskRunId)
+                .query(Ended.class)
+                .single();
+    }
+
+    /** 끝내지 못한 추천은 평가 실행도 닫는다. 끝난 추천의 결과는 평가를 저장하는 쪽(T-13)이 정한다. */
+    static void closeEvaluation(JdbcClient jdbc, UUID taskRunId) {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.eval_run e SET status = t.status, stop_reason = t.stop_reason, completed_at = now(), updated_at = now()
+                        FROM venfit.task_run t
+                        WHERE t.task_run_id = ? AND t.task = 'VENDOR_RECOMMEND' AND t.status IN ('FAILED', 'STOPPED')
+                          AND e.tenant_id = t.tenant_id AND e.eval_run_id = (t.payload ->> 'evalRunId')::uuid
+                          AND e.status NOT IN ('DONE', 'FAILED', 'STOPPED')
+                        """)
+                .param(taskRunId)
+                .update();
+    }
+
+    private static ApiException invalid(String field) {
+        return new ApiException(ErrorCode.VALIDATION_FAILED, "입력값을 확인해 주세요.", List.of(field));
+    }
+}

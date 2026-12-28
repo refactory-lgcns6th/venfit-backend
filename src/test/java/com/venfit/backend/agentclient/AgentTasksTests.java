@@ -1,0 +1,364 @@
+package com.venfit.backend.agentclient;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+
+import com.sun.net.httpserver.HttpServer;
+import com.venfit.backend.common.Access;
+import com.venfit.backend.rfq.RfqApiTest;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.ResourceAccessException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+class AgentTasksTests extends RfqApiTest {
+
+    @Autowired Access access;
+    @Autowired PlatformTransactionManager transactions;
+    @TempDir Path directory;
+
+    private final AgentRuns agent = mock(AgentRuns.class);
+
+    private AgentTasks agentTasks;
+
+    record Call(String bearer, JsonNode body) {}
+
+    @BeforeEach
+    void tasks() {
+        jdbc.sql("DELETE FROM venfit.task_run").update();
+        agentTasks = tasksFor(agent);
+    }
+
+    /** 명세 R-02의 input. payload에 더 있는 값은 보내지 않는다. */
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            quoteCharacter = '`',
+            value = {
+                "VENDOR_RECOMMEND|{\"evalRunId\":\"a\"}",
+                "RFQ_DRAFT|{\"rfqId\":\"a\",\"rfqVendorIds\":[\"b\",\"c\"]}",
+                "REMINDER_DRAFT|{\"rfqVendorIds\":[\"b\"]}",
+                "REINQUIRY_DRAFT|{\"draftId\":\"a\",\"rfqVendorId\":\"b\",\"missingFields\":[\"납기\"]}",
+                "NOTICE_DRAFT|{\"draftIds\":[\"a\"],\"rfqVendorIds\":[\"b\"],\"reason\":\"삭제\"}",
+                "QUOTE_COMPARE|{\"quoteId\":\"a\"}",
+                "NEGO_TARGET|{\"rfqVendorIds\":[\"b\"],\"quoteComparisonId\":\"a\"}",
+                "NEGOTIATION_DRAFT|{\"draftId\":\"a\",\"draftVersionId\":\"b\"}",
+                "LEGAL_REVIEW|{\"draftId\":\"a\",\"versionNo\":2,\"payloadHash\":\"b\"}"
+            })
+    void sendsTheInputOfTheSpecification(String task, String input) {
+        UUID run = enqueue(task, input.replaceFirst("\\{", "{\"extra\":\"x\","));
+        agentTasks.startNext();
+        verify(agent).start(run, task, UUID.fromString(LINE), json.readTree(input));
+        assertThat(count("task_run WHERE status = 'RUNNING' AND started_at IS NOT NULL"))
+                .isEqualTo(1);
+        agentTasks.startNext();
+        verifyNoMoreInteractions(agent);
+    }
+
+    /** 실제로 등록되는 작업의 payload에도 필요한 값이 모두 있는지. */
+    @Test
+    void startsWhatTheScreenRegistered() {
+        select(1001);
+        request(1001L);
+        agentTasks.startNext();
+        verify(agent).start(any(), eq("RFQ_DRAFT"), any(), any());
+        assertThat(count("task_run WHERE status = 'FAILED'")).isZero();
+    }
+
+    @Test
+    void leavesOtherTasksAlone() {
+        enqueue("QUOTE_EXTRACT", "{}");
+        enqueue("PUBLISH", "{}");
+        agentTasks.startNext();
+        verifyNoMoreInteractions(agent);
+        assertThat(count("task_run WHERE status = 'PENDING'")).isEqualTo(2);
+    }
+
+    @Test
+    void failsWhenTheInputIsIncomplete() {
+        enqueue("RFQ_DRAFT", "{\"rfqId\":\"a\"}");
+        agentTasks.startNext();
+        verifyNoMoreInteractions(agent);
+        assertThat(value("SELECT result ->> 'reason' FROM venfit.task_run"))
+                .isEqualTo("INPUT_MISSING");
+    }
+
+    @Test
+    void retriesALostAnswerWithTheSameRunIdAndTheNewToken() throws IOException {
+        UUID run = recommendation();
+        var calls = new CopyOnWriteArrayList<Call>();
+        Path token = Files.writeString(directory.resolve("token"), "service-first\n");
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/agent/v1/runs",
+                ex -> {
+                    try (ex) {
+                        var body = json.readTree(ex.getRequestBody());
+                        calls.add(new Call(ex.getRequestHeaders().getFirst("Authorization"), body));
+                        if (calls.size() == 1) {
+                            ex.sendResponseHeaders(503, -1);
+                            return;
+                        }
+                        byte[] response =
+                                json.writeValueAsBytes(
+                                        Map.of("taskRunId", body.path("taskRunId").asString()));
+                        ex.getResponseHeaders().set("Content-Type", "application/json");
+                        ex.sendResponseHeaders(202, response.length);
+                        ex.getResponseBody().write(response);
+                    }
+                });
+        server.start();
+        try {
+            var real =
+                    tasksFor(
+                            new AgentRuns(
+                                    "http://127.0.0.1:" + server.getAddress().getPort(), token));
+            real.startNext();
+            real.startNext();
+            assertThat(calls).hasSize(1);
+            Files.writeString(token, "service-rotated\n");
+            expireStart();
+            real.startNext();
+            real.startNext();
+        } finally {
+            server.stop(0);
+        }
+        assertThat(calls)
+                .extracting(Call::bearer)
+                .containsExactly("Bearer service-first", "Bearer service-rotated");
+        assertThat(calls.get(0).body()).isEqualTo(calls.get(1).body());
+        assertThat(calls.get(0).body())
+                .isEqualTo(
+                        json.valueToTree(
+                                Map.of(
+                                        "taskRunId",
+                                        run,
+                                        "task",
+                                        "VENDOR_RECOMMEND",
+                                        "purchaseRequestLineId",
+                                        LINE,
+                                        "input",
+                                        Map.of(
+                                                "evalRunId",
+                                                value(
+                                                        "SELECT payload ->> 'evalRunId' FROM venfit.task_run")),
+                                        "resume",
+                                        false)));
+    }
+
+    @Test
+    void twoPodsStartARunOnce() throws Exception {
+        enqueue("QUOTE_COMPARE", "{\"quoteId\":\"a\"}");
+        var calling = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(
+                        x -> {
+                            calling.countDown();
+                            release.await(10, TimeUnit.SECONDS);
+                            return null;
+                        })
+                .when(agent)
+                .start(any(), any(), any(), any());
+        var first = CompletableFuture.runAsync(agentTasks::startNext);
+        assertThat(calling.await(10, TimeUnit.SECONDS)).isTrue();
+        var other = mock(AgentRuns.class);
+        tasksFor(other).startNext();
+        release.countDown();
+        first.get(10, TimeUnit.SECONDS);
+        verifyNoMoreInteractions(other);
+        verify(agent, times(1)).start(any(), any(), any(), any());
+    }
+
+    @Test
+    void waitsWhileTheRequestOrTheLineIsOnHold() {
+        recommendation();
+        record("HOLD", null);
+        record("HOLD", LINE);
+        assertNotStarted();
+        record("RESUME", LINE);
+        assertNotStarted();
+        record("HOLD", LINE);
+        record("RESUME", null);
+        assertNotStarted();
+
+        record("RESUME", LINE);
+        agentTasks.startNext();
+        verify(agent, times(1)).start(any(), any(), any(), any());
+    }
+
+    @Test
+    void onlyTheNoticeStartsAfterTheRequestIsDeleted() {
+        jdbc.sql("UPDATE venfit.purchase_request SET deleted_at = now()").update();
+        enqueue("RFQ_DRAFT", "{\"rfqId\":\"a\",\"rfqVendorIds\":[]}");
+        assertNotStarted();
+        enqueue("NOTICE_DRAFT", "{\"draftIds\":[],\"rfqVendorIds\":[],\"reason\":\"삭제\"}");
+        agentTasks.startNext();
+        agentTasks.startNext();
+        verify(agent, times(1)).start(any(), eq("NOTICE_DRAFT"), any(), any());
+        verifyNoMoreInteractions(agent);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {400, 403, 404, 409, 422})
+    void stopsAtOnceWhenAgentRejectsTheRequest(int status) {
+        recommendation();
+        doThrow(new HttpClientErrorException(HttpStatus.valueOf(status)))
+                .when(agent)
+                .start(any(), any(), any(), any());
+        agentTasks.startNext();
+        assertStartFailed();
+        expireStart();
+        agentTasks.startNext();
+        verify(agent, times(1)).start(any(), any(), any(), any());
+    }
+
+    @Test
+    void stopsAfterFiveTemporaryFailures() {
+        recommendation();
+        doThrow(
+                        new ResourceAccessException("연결 실패"),
+                        new HttpClientErrorException(HttpStatus.UNAUTHORIZED),
+                        new HttpClientErrorException(HttpStatus.TOO_MANY_REQUESTS),
+                        new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE),
+                        new ResourceAccessException("시간 초과"))
+                .when(agent)
+                .start(any(), any(), any(), any());
+        for (int i = 1; i <= 5; i++) {
+            assertThat(count("task_run WHERE status = 'FAILED'")).isZero();
+            agentTasks.startNext();
+            verify(agent, times(i)).start(any(), any(), any(), any());
+            expireStart();
+        }
+        assertStartFailed();
+        agentTasks.startNext();
+        verify(agent, times(5)).start(any(), any(), any(), any());
+    }
+
+    @Test
+    void closesRunLeftBehindDuringTheLastAttempt() {
+        recommendation();
+        jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING', attempt_count = 5").update();
+        expireStart();
+        agentTasks.startNext();
+        assertStartFailed();
+        verifyNoMoreInteractions(agent);
+    }
+
+    /** 에이전트가 202보다 먼저 T-34를 부를 수 있다. */
+    @Test
+    void keepsARunThatFinishedBeforeTheAnswer() {
+        enqueue("QUOTE_COMPARE", "{\"quoteId\":\"a\"}");
+        doAnswer(
+                        x -> {
+                            new RunFinishes(jdbc, access)
+                                    .finish(x.getArgument(0), RunFinishes.Status.DONE, null);
+                            return null;
+                        })
+                .when(agent)
+                .start(any(), any(), any(), any());
+        agentTasks.startNext();
+        assertThat(count("task_run WHERE status = 'DONE' AND ended_at IS NOT NULL")).isEqualTo(1);
+    }
+
+    @Test
+    void runsOnlyWhenTurnedOnAndWithoutTheQueue() {
+        var context =
+                new ApplicationContextRunner()
+                        .withUserConfiguration(AgentTasksConfiguration.class)
+                        .withBean(Access.class, () -> access)
+                        .withBean(JdbcClient.class, () -> jdbc)
+                        .withBean(PlatformTransactionManager.class, () -> transactions)
+                        .withBean(JsonMapper.class, () -> json)
+                        .withPropertyValues(
+                                "AGENT_API_URL=http://127.0.0.1:1",
+                                "AGENT_API_TOKEN_FILE=" + directory.resolve("token"));
+        context.run(c -> assertThat(c).doesNotHaveBean(AgentTasks.class));
+        context.withPropertyValues("venfit.agent.runs-enabled=true")
+                .run(c -> assertThat(c).hasSingleBean(AgentTasks.class));
+    }
+
+    private AgentTasks tasksFor(AgentRuns runs) {
+        return new AgentTasks(access, jdbc, transactions, json, runs);
+    }
+
+    private UUID recommendation() {
+        return enqueue(
+                "VENDOR_RECOMMEND",
+                "{\"evalRunId\":\""
+                        + value(
+                                "UPDATE venfit.eval_run SET status = 'CANDIDATE_LOOKUP', completed_at = NULL RETURNING eval_run_id")
+                        + "\"}");
+    }
+
+    private UUID enqueue(String task, String payload) {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_id, purchase_request_line_id, actor, payload)
+                        SELECT tenant_id, 'USER_ACTION', gen_random_uuid()::text, ?, 'PENDING', purchase_request_id, purchase_request_line_id, 'P20101', ?::jsonb
+                        FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid
+                        RETURNING task_run_id
+                        """)
+                .params(List.of(task, payload, LINE))
+                .query(UUID.class)
+                .single();
+    }
+
+    private void assertNotStarted() {
+        agentTasks.startNext();
+        verifyNoMoreInteractions(agent);
+        assertThat(count("task_run WHERE status = 'PENDING' AND attempt_count = 0")).isEqualTo(1);
+    }
+
+    private void record(String kind, String lineId) {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind)
+                        SELECT tenant_id, purchase_request_id, ?::uuid, ?, 'USER' FROM venfit.purchase_request
+                        """)
+                .params(lineId, kind)
+                .update();
+    }
+
+    private void expireStart() {
+        jdbc.sql("UPDATE venfit.task_run SET updated_at = now() - interval '301 seconds'").update();
+    }
+
+    private void assertStartFailed() {
+        assertThat(
+                        count(
+                                "task_run WHERE status = 'FAILED' AND ended_at IS NOT NULL AND result ->> 'reason' IS NOT NULL"))
+                .isEqualTo(1);
+        assertThat(count("eval_run WHERE status = 'FAILED' AND completed_at IS NOT NULL"))
+                .isEqualTo(1);
+    }
+}

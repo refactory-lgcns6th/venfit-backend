@@ -88,13 +88,13 @@ class ToolGuard implements HandlerInterceptor {
                         .query(Run.class)
                         .optional()
                         .orElseThrow(ToolGuard::notFound);
-        if (!"RUNNING".equals(run.status())) {
+        ToolCallers callers = method.getMethodAnnotation(ToolCallers.class);
+        if (!"RUNNING".equals(run.status()) && (callers == null || !callers.endedRuns())) {
             throw notAllowed("진행 중인 실행이 아닙니다.");
         }
         if (run.lineId() != null && !run.lineId().equals(lineId)) {
             throw notFound();
         }
-        ToolCallers callers = method.getMethodAnnotation(ToolCallers.class);
         String agent = request.getHeader("X-Agent-Id");
         if (callers == null
                 || Arrays.stream(callers.value())

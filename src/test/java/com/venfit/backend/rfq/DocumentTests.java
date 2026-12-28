@@ -1,14 +1,19 @@
 package com.venfit.backend.rfq;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.rfq.FakeAdapter.Mail;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,6 +49,9 @@ class DocumentTests extends RfqApiTest {
                     .getBytes(StandardCharsets.UTF_8);
 
     @Autowired ReplyCollector collector;
+    @Autowired RfqLines lines;
+    @Autowired Replies replies;
+    @Autowired Access access;
 
     String mail;
 
@@ -165,6 +173,31 @@ class DocumentTests extends RfqApiTest {
                 .containsExactly("이름 없음", "이름 없음", "이름 없음", "ok.pdf");
         assertThat(text.files()).hasSize(4);
         assertThat(new MailText(raw, false).files()).isEmpty();
+    }
+
+    /** S3를 쓰면 권한과 검사 상태를 본 뒤에만 서명 URL을 준다(U-061). */
+    @Test
+    void redirectsToTheBucketOnlyForAllowedFiles() {
+        var documents =
+                new Documents(
+                        lines, replies, S3AttachmentStoreTests.store(null), access, jdbc, json);
+        var opened = documents.attachment(UUID.fromString(mail), 1);
+        assertThat(opened.getStatusCode().value()).isEqualTo(302);
+        assertThat(opened.getHeaders().getLocation().getHost())
+                .isEqualTo("docs.s3.ap-northeast-2.amazonaws.com");
+        assertThat(opened.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(opened.getBody()).isNull();
+        login("P99999", Role.BUYER);
+        assertThatThrownBy(() -> documents.attachment(UUID.fromString(mail), 1))
+                .isInstanceOf(ApiException.class);
+        login("P20101", Role.BUYER);
+        jdbc.sql(
+                        "UPDATE venfit.mail_message SET attachments = jsonb_set(attachments, '{1,scanStatus}', '\"CHECKING\"') WHERE direction = 'IN'")
+                .update();
+        assertThatThrownBy(() -> documents.attachment(UUID.fromString(mail), 1))
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        e -> assertThat(e.code()).isEqualTo(ErrorCode.SCAN_PENDING));
     }
 
     private void pickSecondPdf() throws Exception {

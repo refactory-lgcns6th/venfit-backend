@@ -9,6 +9,7 @@ import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -108,14 +109,21 @@ public class Documents {
                         .query(String.class)
                         .optional()
                         .orElseThrow(RfqLines::notFound);
+        String disposition =
+                ContentDisposition.attachment()
+                        .filename(name, StandardCharsets.UTF_8)
+                        .build()
+                        .toString();
+        var link = files.link(key, type, disposition);
+        if (link.isPresent()) {
+            return ResponseEntity.status(HttpStatus.FOUND)
+                    .location(link.get())
+                    .cacheControl(CacheControl.noStore())
+                    .build();
+        }
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_TYPE, type)
-                .header(
-                        HttpHeaders.CONTENT_DISPOSITION,
-                        ContentDisposition.attachment()
-                                .filename(name, StandardCharsets.UTF_8)
-                                .build()
-                                .toString())
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
                 .header("X-Content-Type-Options", "nosniff")
                 .cacheControl(CacheControl.noStore())
                 .body(files.read(key));

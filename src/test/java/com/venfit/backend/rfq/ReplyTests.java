@@ -28,6 +28,7 @@ class ReplyTests extends RfqApiTest {
 
     @Autowired ReplyCollector collector;
     @Autowired Replies replies;
+    @Autowired AttachmentStore files;
 
     @Test
     void requestToReplies(CapturedOutput output, ApplicationEvents events) {
@@ -210,6 +211,23 @@ class ReplyTests extends RfqApiTest {
         assertThat(value("SELECT storage_ref FROM venfit.raw_doc")).isEqualTo(file);
     }
 
+    /** VDF의 원문은 받을 때마다 바이트가 다르다. 늦은 수집이 먼저 저장한 원문을 바꾸면 안 된다. */
+    @Test
+    void aSlowerCollectionDoesNotReplaceTheStoredMail() {
+        reply("7", "sales@v14.example", null, mime(QUOTE));
+        ADAPTER.duringRaw =
+                () -> {
+                    ADAPTER.duringRaw = null;
+                    collector.collect();
+                    ADAPTER.inbox.clear();
+                    reply("7", "sales@v14.example", null, mime(QUOTE + " "));
+                };
+        collector.collect();
+        assertThat(count("raw_doc")).isEqualTo(1);
+        assertThat(Hashes.sha256(files.read(value("SELECT storage_ref FROM venfit.raw_doc"))))
+                .isEqualTo(value("SELECT sha256 FROM venfit.raw_doc"));
+    }
+
     @Test
     void slowCollectionDoesNotMoveTheCursorBack() {
         reply("7", "sales@v14.example", null, mime(QUOTE));
@@ -301,7 +319,7 @@ class ReplyTests extends RfqApiTest {
         assertThat(
                         value(
                                 "SELECT storage_ref FROM venfit.raw_doc d JOIN venfit.mail_message m ON m.raw_doc_id = d.raw_doc_id"))
-                .matches("mail-[0-9a-f]{64}");
+                .matches("mail-[0-9a-f]{64}-[0-9a-f]{64}");
         assertThat(classify(id).data().path("replyType").asString()).isEqualTo("QUOTE");
         jdbc.sql("UPDATE venfit.mail_message SET reply_type = 'DECLINE' WHERE direction = 'IN'")
                 .update();

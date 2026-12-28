@@ -7,7 +7,7 @@ import java.util.Optional;
 /** 메일 원문과 첨부 파일. 이름은 우리가 만든 키만 쓴다. */
 interface AttachmentStore {
 
-    /** 받은 메일의 키. raw_doc의 document_key와 storage_ref로 쓴다. */
+    /** 받은 메일의 키. raw_doc의 document_key로 쓰고 storage_ref의 앞부분이 된다. */
     static String key(String mailboxId, String messageId) {
         return "mail-"
                 + Hashes.sha256((mailboxId + "/" + messageId).getBytes(StandardCharsets.UTF_8));

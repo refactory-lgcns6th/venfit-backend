@@ -71,18 +71,37 @@ class JdbcExecutions implements Executions {
             ExecutionStatus status,
             String externalRef,
             Map<String, Object> result) {
+        return save(executionId, status, externalRef, result, false);
+    }
+
+    @Override
+    public ExecutionResult correct(
+            UUID executionId,
+            ExecutionStatus status,
+            String externalRef,
+            Map<String, Object> result) {
+        return save(executionId, status, externalRef, result, true);
+    }
+
+    private ExecutionResult save(
+            UUID executionId,
+            ExecutionStatus status,
+            String externalRef,
+            Map<String, Object> result,
+            boolean evenIfDone) {
         jdbc.sql(
                         """
                         UPDATE venfit.execution SET status = ?, external_ref = COALESCE(?, external_ref), result = COALESCE(?::jsonb, result),
                                last_checked_at = now(), updated_at = now()
-                        WHERE execution_id = ? AND tenant_id = ? AND status NOT IN ('SUCCEEDED', 'REJECTED')\
+                        WHERE execution_id = ? AND tenant_id = ? AND (? OR status NOT IN ('SUCCEEDED', 'REJECTED'))\
                         """)
                 .params(
                         status.name(),
                         externalRef,
                         result == null ? null : json.writeValueAsString(result),
                         executionId,
-                        access.tenantId())
+                        access.tenantId(),
+                        evenIfDone)
                 .update();
         return jdbc.sql(
                         "SELECT status, external_ref FROM venfit.execution WHERE execution_id = ? AND tenant_id = ?")

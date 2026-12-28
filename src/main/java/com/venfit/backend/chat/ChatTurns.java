@@ -106,7 +106,8 @@ class ChatTurns {
         Conversation conversation =
                 jdbc.sql(
                                 """
-                                SELECT channel, status, COALESCE(last_turn_at, created_at) <= now() - make_interval(days => ?) AS expired
+                                SELECT channel, status,
+                                       purchase_request_line_id IS NULL AND COALESCE(last_turn_at, created_at) <= now() - make_interval(days => ?) AS expired
                                 FROM venfit.conversation WHERE conversation_id = ? AND tenant_id = ? AND emp_no = ? FOR UPDATE\
                                 """)
                         .params(RETENTION_DAYS, conversationId, access.tenantId(), user.empNo())
@@ -114,6 +115,7 @@ class ChatTurns {
                         .optional()
                         .filter(c -> user.roles().contains(Channel.valueOf(c.channel()).role))
                         .orElseThrow(RfqLines::notFound);
+        // 품목별 대화는 만료하지 않는다. 등록할 때 한 번만 만들어져 사용자가 새로 열 수 없다.
         if (conversation.expired()) {
             throw new ApiException(ErrorCode.RETENTION_EXPIRED, "보존 기간이 지난 대화입니다. 새 대화를 시작해 주세요.");
         }

@@ -191,6 +191,8 @@ public class FakeAdapter {
             }
             switch (pr) {
                 case "APPROVED" -> pr(ex, last, LINES, "{\"ready\":true}");
+                case "CLOSED" -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"CLOSED\"}");
+                case "NO_CONDITION" -> pr(ex, last, LINES, "null");
                 case "DELETED" ->
                         pr(
                                 ex,

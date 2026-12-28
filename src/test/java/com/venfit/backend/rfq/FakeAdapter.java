@@ -246,6 +246,8 @@ public class FakeAdapter {
                                         ? LINES
                                         : "{\"lineNo\":\"00001\",\"itemCode\":\"MAT-100110\",\"status\":\"Approved\"}",
                                 "{\"ready\":true}");
+                case "CLOSED" -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"CLOSED\"}");
+                case "NO_CONDITION" -> pr(ex, last, LINES, "null");
                 case "DELETED" ->
                         pr(
                                 ex,

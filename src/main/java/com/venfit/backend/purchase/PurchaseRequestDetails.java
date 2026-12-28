@@ -122,6 +122,9 @@ class PurchaseRequestDetails {
                 }
                 erpDocStatus = documentStatus(pr);
             } catch (RuntimeException e) {
+                if (e instanceof ApiException ended && ended.code() == ErrorCode.AUTH_REQUIRED) {
+                    throw e; // 다시 로그인해야 한다
+                }
                 log.warn(
                         "ERP 구매요청 조회 실패 api=A-03 purchaseRequestId={} error={}",
                         purchaseRequestId,

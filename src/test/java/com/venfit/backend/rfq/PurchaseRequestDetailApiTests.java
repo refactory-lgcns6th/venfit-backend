@@ -3,6 +3,7 @@ package com.venfit.backend.rfq;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.temp.TempCommon;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -47,6 +48,18 @@ class PurchaseRequestDetailApiTests extends RfqApiTest {
             assertThat(reply.data().path("erpDocStatus").isNull()).isTrue();
             assertThat(reply.data().path("erpPrNo").asString()).isEqualTo("0010001046");
             assertThat(reply.data().path("lines").size()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void endedLoginAsksToLogInAgain() {
+        TempCommon.loginEnded = true;
+        try {
+            var reply = read(PATH);
+            assertThat(reply.status()).isEqualTo(401);
+            assertThat(reply.code()).isEqualTo("AUTH_REQUIRED");
+        } finally {
+            TempCommon.loginEnded = false;
         }
     }
 

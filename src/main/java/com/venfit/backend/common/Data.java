@@ -10,5 +10,5 @@ public record Data<T>(T data, @JsonInclude(JsonInclude.Include.NON_NULL) Meta me
         this(data, null);
     }
 
-    public record Meta(boolean partial, List<String> failedSources) {}
+    public record Meta(Boolean partial, List<String> failedSources) {}
 }

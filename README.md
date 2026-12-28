@@ -119,6 +119,16 @@
 - 같은 `clientMessageId`를 다시 받으면 저장한 답변을 보낸다. 실패한 실행만 같은 `taskRunId`로 다시 시작한다.
 - 화면이 연결을 끊어도 답변은 끝까지 받아 저장한다. 답변 도중 에이전트가 실패하면 `turn.completed` 없이 끝난다.
 
+## 도구 API
+
+에이전트는 도구 API(`/tools/v1`)를 8081로만 부른다. 8080은 `/tools`를, 8081은 나머지 주소를 모두 막는다.
+
+- 부른 쪽: `Authorization: Bearer`의 토큰을 쿠버네티스 TokenReview로 확인한다. 대상은 `venfit-backend-tools`, 주체는 `venfit-agent`의 서비스 계정 `agent`여야 한다. 확인할 수 없으면 503 `POLICY_UNAVAILABLE`로 막는다.
+- 실행: `X-Run-Id`의 실행이 진행 중이고, `X-Pr-Line-Id`가 그 실행의 품목행이고, 실행을 시작한 직원이 지금 로그인한 구매 담당자이며 그 품목행의 담당자여야 한다. 에이전트의 호출은 직원의 로그인을 연장하지 않는다. `SYSTEM` 실행은 아직 모두 막는다(이슈 109).
+- 도구: 새 도구에는 `@ToolCallers`로 부를 수 있는 에이전트(`X-Agent-Id`)를 적는다. 적지 않으면 아무도 부를 수 없다. 시작한 직원의 사번은 `@RequestAttribute(ToolRun.NAME) ToolRun`으로 받는다.
+- 노트북(`bootRun`)에는 쿠버네티스가 없어 `.env`의 `TOOLS_LOCAL_TOKEN`과 같은 토큰만 받는다. 비어 있으면 모두 거절한다. 다른 프로필에서는 이 값을 읽지 않는다. 포트는 `TOOLS_PORT`로 바꾼다.
+- `bootTestRun`과 시험은 확인 없이 8080에서도 도구를 부를 수 있다. 실제 확인은 `ToolAccessTests`가 본다.
+
 ## DB 스키마
 
 스키마는 Flyway만 바꾼다. `src/main/resources/db/migration/`에 `V2__내용.sql`처럼 번호를 이어 새 파일을 더하면 앱이 뜰 때 한 번 적용된다. 이미 병합된 파일은 고치지 않는다(내용이 달라지면 앱이 뜨지 않는다). Hibernate는 엔티티와 테이블이 맞는지 확인만 한다(`ddl-auto=validate`).

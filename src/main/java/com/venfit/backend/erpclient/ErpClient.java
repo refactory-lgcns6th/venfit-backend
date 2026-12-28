@@ -249,8 +249,16 @@ public interface ErpClient {
             String currency,
             OffsetDateTime replyDeadline) {}
 
-    /** status: SENT | QUEUED | FAILED | UNKNOWN. rfqNo는 A-10·A-11, sentAt은 A-11 */
-    record MailResult(String messageId, String status, String rfqNo, OffsetDateTime sentAt) {}
+    /**
+     * status: SENT | QUEUED | FAILED | UNKNOWN. rfqNo는 A-10·A-11, sentAt은 A-11. requestKey는 A-10의
+     * 요청 키이고 ERP가 알려 줄 때만 있다.
+     */
+    record MailResult(
+            String messageId,
+            String status,
+            String rfqNo,
+            OffsetDateTime sentAt,
+            String requestKey) {}
 
     record Inbox(List<InboxMail> messages, String nextCursor) {}
 

@@ -1,14 +1,12 @@
 package com.venfit.backend.purchase;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.venfit.backend.agentclient.AgentRuns;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.Tasks;
 import com.venfit.backend.common.Tasks.TaskCommand;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,20 +14,16 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.web.client.HttpClientErrorException;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
 import software.amazon.awssdk.services.sqs.model.SendMessageRequest;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 구매요청 등록 이벤트의 발행, 수신, 품목행별 추천 시작. */
+/** 구매요청 등록 이벤트의 발행, 수신, 품목행별 추천 등록. 추천은 agentclient의 AgentTasks가 시작한다. */
 class PrRegisteredWorkflow {
 
     private static final Logger log = LoggerFactory.getLogger(PrRegisteredWorkflow.class);
-    private static final int MAX_START_ATTEMPTS = 5;
-    // 401은 토큰 교체 중일 수 있어 다시 시도한다.
-    private static final Set<Integer> PERMANENT_ERRORS = Set.of(400, 403, 404, 409, 422);
 
     private final Access access;
     private final JdbcClient jdbc;
@@ -38,7 +32,6 @@ class PrRegisteredWorkflow {
     private final JsonMapper json;
     private final SqsClient sqs;
     private final String queueUrl;
-    private final AgentRuns agent;
     private final String erpSystem;
 
     PrRegisteredWorkflow(
@@ -49,7 +42,6 @@ class PrRegisteredWorkflow {
             JsonMapper json,
             SqsClient sqs,
             String queueUrl,
-            AgentRuns agent,
             String erpSystem) {
         this.access = access;
         this.jdbc = jdbc;
@@ -58,7 +50,6 @@ class PrRegisteredWorkflow {
         this.json = json;
         this.sqs = sqs;
         this.queueUrl = queueUrl;
-        this.agent = agent;
         this.erpSystem = erpSystem;
     }
 
@@ -79,9 +70,6 @@ class PrRegisteredWorkflow {
     private record Line(UUID id, String erpLineRef, boolean closed) {}
 
     private record Evaluation(UUID id, String key, String status) {}
-
-    private record Start(
-            UUID taskRunId, UUID purchaseRequestLineId, UUID evalRunId, int attemptCount) {}
 
     @Scheduled(fixedDelay = 1000)
     void publish() {
@@ -259,89 +247,5 @@ class PrRegisteredWorkflow {
                             "SYSTEM",
                             Map.of("evalRunId", evaluation.id())));
         }
-    }
-
-    @Scheduled(fixedDelay = 1000)
-    void startRecommendations() {
-        var next =
-                tx.execute(status ->
-                        jdbc.sql(
-                                        """
-                                        WITH next AS (
-                                            SELECT t.task_run_id FROM venfit.task_run t
-                                            JOIN venfit.purchase_request_line l USING (tenant_id, purchase_request_line_id)
-                                            JOIN venfit.purchase_request p ON p.tenant_id = t.tenant_id AND p.purchase_request_id = t.purchase_request_id
-                                            WHERE t.tenant_id = ? AND t.start_kind = 'ERP_EVENT' AND t.task = 'VENDOR_RECOMMEND'
-                                              AND l.closed_at IS NULL AND p.deleted_at IS NULL
-                                              AND NOT EXISTS ( -- 보류 기준은 RfqLines.get과 같다
-                                                  SELECT 1 FROM venfit.work_record h
-                                                  WHERE h.kind = 'HOLD' AND h.purchase_request_id = p.purchase_request_id
-                                                    AND (h.purchase_request_line_id = l.purchase_request_line_id OR h.purchase_request_line_id IS NULL)
-                                                    AND NOT EXISTS (SELECT 1 FROM venfit.work_record r WHERE r.kind = 'RESUME' AND r.purchase_request_id = h.purchase_request_id
-                                                        AND r.purchase_request_line_id IS NOT DISTINCT FROM h.purchase_request_line_id AND r.work_record_id > h.work_record_id))
-                                              AND (t.status = 'PENDING' OR (t.status = 'RUNNING' AND t.started_at IS NULL
-                                                   AND t.updated_at < now() - interval '5 minutes'))
-                                            ORDER BY t.updated_at, t.task_run_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
-                                        )
-                                        UPDATE venfit.task_run t SET status = 'RUNNING', updated_at = now(), attempt_count = attempt_count + 1
-                                        FROM next WHERE t.task_run_id = next.task_run_id
-                                        RETURNING t.task_run_id, t.purchase_request_line_id, (t.payload ->> 'evalRunId')::uuid AS eval_run_id, t.attempt_count
-                                        """)
-                                .param(access.tenantId())
-                                .query(Start.class)
-                                .optional());
-        next.ifPresent(start -> {
-            if (start.attemptCount() > MAX_START_ATTEMPTS) {
-                // 마지막 시도 중 프로세스가 끝나 결과를 남기지 못한 실행이다.
-                failStart(start, "ATTEMPTS_EXHAUSTED");
-                return;
-            }
-            try {
-                agent.recommend(
-                        start.taskRunId(), start.purchaseRequestLineId(), start.evalRunId());
-                jdbc.sql(
-                                """
-                                UPDATE venfit.task_run SET started_at = COALESCE(started_at, now()), updated_at = now()
-                                WHERE tenant_id = ? AND task_run_id = ?
-                                """)
-                        .params(access.tenantId(), start.taskRunId())
-                        .update();
-            } catch (RuntimeException e) {
-                String reason = e.getClass().getSimpleName();
-                if (start.attemptCount() >= MAX_START_ATTEMPTS
-                        || e instanceof HttpClientErrorException http
-                                && PERMANENT_ERRORS.contains(http.getStatusCode().value())) {
-                    failStart(start, reason);
-                    return;
-                }
-                // R-02 응답이 유실돼도 다음 호출은 같은 taskRunId를 쓴다.
-                log.warn(
-                        "업체 추천 시작 확인 실패 task_run_id={} attempt={} reason={}",
-                        start.taskRunId(),
-                        start.attemptCount(),
-                        reason);
-            }
-        });
-    }
-
-    private void failStart(Start start, String reason) {
-        jdbc.sql(
-                        """
-                        WITH failed AS (
-                            UPDATE venfit.task_run SET status = 'FAILED', ended_at = now(), updated_at = now()
-                            WHERE tenant_id = ? AND task_run_id = ? AND status = 'RUNNING' AND started_at IS NULL
-                            RETURNING tenant_id
-                        )
-                        UPDATE venfit.eval_run e SET status = 'FAILED', completed_at = now(), updated_at = now()
-                        FROM failed WHERE e.tenant_id = failed.tenant_id AND e.eval_run_id = ?
-                          AND e.status NOT IN ('DONE', 'FAILED', 'STOPPED')
-                        """)
-                .params(access.tenantId(), start.taskRunId(), start.evalRunId())
-                .update();
-        log.error(
-                "업체 추천 시작 실패로 종료 task_run_id={} attempt={} reason={}",
-                start.taskRunId(),
-                start.attemptCount(),
-                reason);
     }
 }

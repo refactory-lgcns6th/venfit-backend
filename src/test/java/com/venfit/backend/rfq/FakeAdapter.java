@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -59,6 +60,12 @@ public class FakeAdapter {
     /** A-11의 상태 */
     volatile String result;
 
+    /** VDF의 A-11은 보낸 시각을 주지 않는다. */
+    volatile boolean noSentAt;
+
+    /** VDF가 A-11에 주는 요청 키. 비어 있으면 마지막 A-10의 키, 빈 글자면 주지 않는다. */
+    volatile String mailKey;
+
     volatile boolean supplierDown;
     volatile boolean registered;
     volatile boolean tradable;
@@ -85,13 +92,16 @@ public class FakeAdapter {
     final Set<String> hidden = ConcurrentHashMap.newKeySet();
 
     /** 맡은 사업장의 ERP 권한이 없는 사번. 메일은 볼 수 있다. */
-    final Set<String> forbidden = ConcurrentHashMap.newKeySet();
+    public final Set<String> forbidden = ConcurrentHashMap.newKeySet();
 
     volatile Runnable duringRaw;
     volatile Runnable duringPr;
 
-    /** A-06의 records. DOWN이면 조회 실패 */
+    /** A-06의 records. DOWN이면 조회 실패, RESTRICTED면 거래 제한, 404면 어댑터가 업체를 찾지 못함 */
     public volatile String trades;
+
+    /** 마지막 A-06의 검색 조건 */
+    public volatile String tradeQuery;
 
     public volatile String orderUnit;
     private final HttpServer server;
@@ -123,6 +133,8 @@ public class FakeAdapter {
         inbox.clear();
         send = "SENT";
         result = "SENT";
+        noSentAt = false;
+        mailKey = null;
         supplierDown = false;
         registered = true;
         tradable = true;
@@ -146,6 +158,7 @@ public class FakeAdapter {
         duringRaw = null;
         duringPr = null;
         trades = "";
+        tradeQuery = null;
         orderUnit = "EA";
     }
 
@@ -179,8 +192,16 @@ public class FakeAdapter {
                             + orderUnit
                             + "\"}]}");
         } else if (last.equals("transactions")) {
-            if (trades.equals("DOWN")) {
+            tradeQuery = ex.getRequestURI().getQuery();
+            if (forbidden.contains(
+                    ex.getRequestHeaders().getFirst("X-ERP-Access-Token").replace("token-", ""))) {
+                error(ex, 403, "ERP_FORBIDDEN");
+            } else if (trades.equals("DOWN")) {
                 error(ex, 503, "ERP_UNAVAILABLE");
+            } else if (trades.equals("404")) {
+                error(ex, 404, "NOT_FOUND");
+            } else if (trades.equals("RESTRICTED")) {
+                data(ex, "{\"status\":\"RESTRICTED\",\"records\":[]}");
             } else {
                 data(
                         ex,
@@ -246,6 +267,8 @@ public class FakeAdapter {
                                         ? LINES
                                         : "{\"lineNo\":\"00001\",\"itemCode\":\"MAT-100110\",\"status\":\"Approved\"}",
                                 "{\"ready\":true}");
+                case "CLOSED" -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"CLOSED\"}");
+                case "NO_CONDITION" -> pr(ex, last, LINES, "null");
                 case "DELETED" ->
                         pr(
                                 ex,
@@ -289,6 +312,8 @@ public class FakeAdapter {
             inbox(ex);
         } else if (result.equals("DOWN")) {
             error(ex, 503, "MAIL_UNAVAILABLE");
+        } else if (result.startsWith("4")) {
+            error(ex, Integer.parseInt(result.split(" ")[0]), result.split(" ")[1]);
         } else if (last.length() == 32 && !dodam) {
             error(ex, 422, "VALIDATION_FAILED"); // VDF는 요청 키로 메일을 찾지 못한다
         } else if (last.length() == 32 && !sent.containsKey(last)) {
@@ -296,6 +321,10 @@ public class FakeAdapter {
         } else {
             String rfqNoField =
                     "SENT".equals(result) && !dodam ? ",\"rfqNo\":\"700000000" + last + "\"" : "";
+            String owner =
+                    mailKey != null || sends().isEmpty()
+                            ? Objects.toString(mailKey, "")
+                            : sends().getLast().key();
             data(
                     ex,
                     "{\"messageId\":\""
@@ -304,7 +333,8 @@ public class FakeAdapter {
                             + result
                             + "\""
                             + rfqNoField
-                            + ",\"sentAt\":\"2026-12-26T01:02:03Z\"}");
+                            + (dodam || owner.isEmpty() ? "" : ",\"requestKey\":\"" + owner + "\"")
+                            + (noSentAt ? "}" : ",\"sentAt\":\"2026-12-26T01:02:03Z\"}"));
         }
     }
 

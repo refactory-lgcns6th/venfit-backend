@@ -12,6 +12,8 @@ import com.venfit.backend.rfq.MailDrafts.DraftView;
 import com.venfit.backend.rfq.MailSends.Approve;
 import com.venfit.backend.rfq.MailSends.Approved;
 import com.venfit.backend.rfq.MailSends.Reconciled;
+import com.venfit.backend.rfq.MailSends.Resolve;
+import com.venfit.backend.rfq.MailSends.Resolved;
 import com.venfit.backend.rfq.MailSends.SendView;
 import com.venfit.backend.rfq.NoticeDrafts.NoticeCreate;
 import com.venfit.backend.rfq.NoticeDrafts.NoticeCreated;
@@ -176,6 +178,15 @@ class RfqController {
     Data<Reconciled> reconcile(@PathVariable UUID executionId, @RequestHeader(KEY) String key) {
         RfqLines.key(key);
         return new Data<>(sends.reconcile(executionId));
+    }
+
+    /** 결과를 모르는 발송을 담당자가 확인한 근거로 푼다. */
+    @PostMapping("/mail-sends/{executionId}/resolve")
+    Data<Resolved> resolve(
+            @PathVariable UUID executionId,
+            @RequestHeader(KEY) String key,
+            @Valid @RequestBody Resolve body) {
+        return new Data<>(sends.resolve(executionId, RfqLines.key(key), body));
     }
 
     /** U-059 */

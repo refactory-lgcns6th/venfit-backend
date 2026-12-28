@@ -96,7 +96,7 @@ class SessionFilter extends OncePerRequestFilter {
     }
 
     /** 벤핏의 네 역할만 인정한다. */
-    private static Set<Role> roles(Jwt token) {
+    static Set<Role> roles(Jwt token) {
         Map<String, Object> access = token.getClaimAsMap("realm_access");
         return access != null && access.get("roles") instanceof List<?> names
                 ? Arrays.stream(Role.values())

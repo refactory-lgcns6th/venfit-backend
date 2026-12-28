@@ -132,8 +132,10 @@ public interface ErpClient {
     /** lineNo는 ERP 행 번호 문자열이다. 앞의 0을 지우지 않는다. */
     record PrLine(String lineNo, String itemCode) {}
 
+    /** buyerEmpNo: 담당 구매자의 ERP 사번. ERP에 없으면 null */
     record PrDetail(
             String prNo,
+            String buyerEmpNo,
             String status,
             List<PrDetailLine> lines,
             Closed closed,

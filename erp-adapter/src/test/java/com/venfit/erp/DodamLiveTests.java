@@ -233,6 +233,7 @@ class DodamLiveTests {
 
         JsonNode beforeApprove = get("/erp/v1/purchase-requests/" + prNo, requester);
         assertEquals("submitted", beforeApprove.path("status").stringValue());
+        assertEquals("E2001", beforeApprove.path("buyerEmpNo").stringValue());
         assertFalse(beforeApprove.path("erpCondition").path("ready").booleanValue());
         assertEquals(
                 "NOT_APPROVED", beforeApprove.path("erpCondition").path("reason").stringValue());

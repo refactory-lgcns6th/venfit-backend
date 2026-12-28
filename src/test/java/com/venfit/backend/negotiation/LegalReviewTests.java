@@ -166,6 +166,20 @@ class LegalReviewTests extends NegotiationApiTest {
         assertThat(approve(next, key()).status()).isEqualTo(202);
     }
 
+    /** U-034. 단가 인하를 요청하는 메일은 법률 검토와 위험 확인이 끝나야 승인할 수 있다. */
+    @Test
+    void theMailWaitsForApprovalOnlyAfterTheReview() {
+        String approvals = "/api/v1/approvals?type=NEGOTIATION_MAIL";
+        assertThat(approve(mail, key()).code()).isEqualTo("LEGAL_REVIEW_REQUIRED");
+        assertThat(read(approvals).data().size()).isZero();
+        request(mail, key());
+        save(mail, "RISK", article);
+        assertThat(read(approvals).data().size()).isZero();
+        acknowledge(mail, null);
+        assertThat(read(approvals).data().path(0).path("draftId").asString())
+                .isEqualTo(mail.draftId());
+    }
+
     @Test
     void onlyTheOwnersPriceCutMailIsReviewed() {
         login("P99999", Role.BUYER);

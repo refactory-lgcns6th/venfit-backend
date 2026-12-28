@@ -9,7 +9,6 @@ import com.venfit.backend.common.Data;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.erpclient.ErpClient.PrDetail;
-import com.venfit.backend.rfq.ReplyCollector;
 import com.venfit.backend.rfq.RfqLines;
 import com.venfit.backend.rfq.RfqTargets;
 import java.sql.ResultSet;
@@ -219,7 +218,7 @@ class PurchaseRequestDetails {
     }
 
     /** 보류 중인 품목행 l인지. 같은 범위(품목행 또는 구매요청 전체)의 HOLD 뒤에 RESUME이 없는 것이다. */
-    private static final String ON_HOLD =
+    static final String ON_HOLD =
             """
             EXISTS (SELECT 1 FROM venfit.work_record h
                     WHERE h.kind = 'HOLD' AND h.purchase_request_id = l.purchase_request_id
@@ -292,15 +291,14 @@ class PurchaseRequestDetails {
     private List<NextAction> nextActions(UUID purchaseRequestId) {
         return jdbc.sql(
                         """
-                        WITH line AS (
-                            SELECT l.purchase_request_line_id AS id, l.line_no,
-                                   l.closed_at IS NULL AND p.deleted_at IS NULL AND p.status NOT IN ('DELETED', 'CANCELLED') AS open,
-                                   EXISTS (SELECT 1 FROM venfit.quote_comparison c
-                                           WHERE c.purchase_request_line_id = l.purchase_request_line_id AND c.status = 'CONFIRMED') AS selected
-                            FROM venfit.purchase_request_line l JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
-                            WHERE l.purchase_request_id = ? AND l.tenant_id = ? AND NOT\s\
+                        WITH line AS (\
                         """
-                                + ON_HOLD
+                                + Approvals.LINE
+                                + """
+                                l.purchase_request_id = ?),
+                                waiting AS (\
+                                """
+                                + Approvals.WAITING
                                 + """
                                 ),
                                 action AS (
@@ -317,25 +315,10 @@ class PurchaseRequestDetails {
                                 + """
                                 )
                                     UNION ALL
-                                    SELECT 2, 'APPROVE_MAIL', d.draft_id, l.id, l.line_no, d.created_at
-                                    FROM line l JOIN venfit.rfq r ON r.purchase_request_line_id = l.id JOIN venfit.rfq_vendor v ON v.rfq_id = r.rfq_id
-                                    JOIN venfit.draft d ON d.rfq_vendor_id = v.rfq_vendor_id
-                                    WHERE d.kind <> 'NEGO_TARGET' AND d.status = 'APPROVAL_WAIT'
-                                      AND (d.kind = 'NOTICE_MAIL' OR (l.open AND r.status = 'OPEN' AND (d.kind = 'RFQ_MAIL' OR NOT l.selected)))
-                                      AND (d.kind <> 'REMINDER_MAIL' OR (v.status IN ('REPLY_WAIT', 'REPLY_CHECK_WAIT') AND v.reply_deadline > now() AND NOT\s\
-                                """
-                                + ReplyCollector.UNLINKED
-                                + """
-                                ))
-                                      AND NOT EXISTS (SELECT 1 FROM venfit.execution e JOIN venfit.draft_version n ON n.draft_version_id = e.target_id
-                                                      WHERE n.draft_id = d.draft_id AND e.action = 'MAIL_SEND' AND e.status IN ('STARTED', 'UNKNOWN', 'SUCCEEDED'))
-                                    UNION ALL
-                                    SELECT 3, 'APPROVE_NEGOTIATION_TARGET', n.draft_version_id, l.id, l.line_no, d.created_at
-                                    FROM line l JOIN venfit.rfq r ON r.purchase_request_line_id = l.id JOIN venfit.rfq_vendor v ON v.rfq_id = r.rfq_id
-                                    JOIN venfit.draft d ON d.rfq_vendor_id = v.rfq_vendor_id
-                                    JOIN venfit.draft_version n ON n.draft_id = d.draft_id AND n.version_no = d.current_version_no
-                                    WHERE l.open AND NOT l.selected AND r.status = 'OPEN' AND v.status = 'NEGOTIATING'
-                                      AND d.kind = 'NEGO_TARGET' AND d.status = 'APPROVAL_WAIT'
+                                    SELECT CASE kind WHEN 'NEGO_TARGET' THEN 3 WHEN 'ERP_TRANSFER' THEN 5 ELSE 2 END,
+                                           CASE kind WHEN 'NEGO_TARGET' THEN 'APPROVE_NEGOTIATION_TARGET' WHEN 'ERP_TRANSFER' THEN 'APPROVE_ERP_TRANSFER' ELSE 'APPROVE_MAIL' END,
+                                           CASE kind WHEN 'NEGO_TARGET' THEN draft_version_id ELSE draft_id END, id, line_no, created_at
+                                    FROM waiting
                                     UNION ALL
                                     SELECT 4, 'SELECT_VENDOR', l.id, l.id, l.line_no, NULL
                                     FROM line l JOIN LATERAL (
@@ -346,16 +329,10 @@ class PurchaseRequestDetails {
                                                   WHERE w.quote_comparison_id = c.quote_comparison_id AND w.inclusion = 'INCLUDED' AND w.meets_required)
                                       AND EXISTS (SELECT 1 FROM venfit.draft d
                                                   WHERE d.purchase_request_line_id = l.id AND d.kind = 'ERP_TRANSFER' AND d.status IN ('WRITING', 'APPROVAL_WAIT')
-                                                    AND d.quote_comparison_id = c.quote_comparison_id)
-                                    UNION ALL
-                                    SELECT 5, 'APPROVE_ERP_TRANSFER', d.draft_id, l.id, l.line_no, d.created_at
-                                    FROM line l JOIN venfit.draft d ON d.purchase_request_line_id = l.id
-                                    JOIN venfit.draft_version n ON n.draft_id = d.draft_id AND n.version_no = d.current_version_no
-                                    WHERE l.open AND l.selected AND d.kind = 'ERP_TRANSFER' AND d.status = 'APPROVAL_WAIT'
-                                      AND jsonb_array_length(n.content -> 'quotes') > 0)
+                                                    AND d.quote_comparison_id = c.quote_comparison_id))
                                 SELECT type, target, id AS purchase_request_line_id FROM action ORDER BY line_no, step, created_at, target\
                                 """)
-                .params(purchaseRequestId, access.tenantId())
+                .params(access.tenantId(), purchaseRequestId)
                 .query(NextAction.class)
                 .list();
     }

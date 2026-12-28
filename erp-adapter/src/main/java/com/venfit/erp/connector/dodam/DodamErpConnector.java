@@ -224,7 +224,13 @@ class DodamErpConnector implements ErpConnector {
             condition = Map.of("ready", false, "reason", "NOT_APPROVED");
         }
         return new PrDetail(
-                prNo, status, lines, closed, latestEvent(doc, config.timeZone()), condition);
+                prNo,
+                present(nullableText(doc, "buyer_emp_no")),
+                status,
+                lines,
+                closed,
+                latestEvent(doc, config.timeZone()),
+                condition);
     }
 
     @Override

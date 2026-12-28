@@ -412,17 +412,16 @@ public class ReplyCollector {
     }
 
     /**
-     * 연결하는 순간 그 업체가 들어가는 마지막 전송 묶음이 끝났는지. 추가 묶음은 고른 업체만 담으므로 다른 업체의 묶음은 보지 않는다. 품목행을 잠근 채 읽어 전송 완료와
-     * 엇갈리지 않는다. shortcut: 메일 한 통에 값이 하나라 여러 업체의 회신은 한 업체만 끝났어도 true다, 업체별로 나눠야 하면
-     * mail_message_link에 둔다.
+     * 연결하는 순간 그 업체가 들어가는 전송 묶음이 하나라도 끝났는지. 재반영 묶음이 열려 있어도 앞 전송이 끝났으면 전송 뒤의 회신이다. 추가 묶음은 고른 업체만 담는다.
+     * 품목행을 잠근 채 읽어 전송 완료와 엇갈리지 않는다. shortcut: 메일 한 통에 값이 하나라 여러 업체의 회신은 한 업체만 끝났어도 true다, 업체별로 나눠야
+     * 하면 mail_message_link에 둔다.
      */
     private static final String AFTER_HANDOFF =
             """
-            EXISTS (SELECT 1 FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id WHERE v.rfq_vendor_id IN (:vendors) AND 'DONE' = (
-                SELECT d.status FROM venfit.draft d
-                WHERE d.purchase_request_line_id = r.purchase_request_line_id AND d.kind = 'ERP_TRANSFER' AND d.status <> 'CLOSED'
-                  AND (d.context -> 'scopeVendorIds' IS NULL OR jsonb_exists(d.context -> 'scopeVendorIds', v.rfq_vendor_id::text))
-                ORDER BY d.created_at DESC, d.draft_id DESC LIMIT 1))\
+            EXISTS (SELECT 1 FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+                    JOIN venfit.draft d ON d.purchase_request_line_id = r.purchase_request_line_id AND d.kind = 'ERP_TRANSFER' AND d.status = 'DONE'
+                    WHERE v.rfq_vendor_id IN (:vendors)
+                      AND (d.context -> 'scopeVendorIds' IS NULL OR jsonb_exists(d.context -> 'scopeVendorIds', v.rfq_vendor_id::text)))\
             """;
 
     /**

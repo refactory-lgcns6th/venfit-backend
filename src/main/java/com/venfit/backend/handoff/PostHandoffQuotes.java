@@ -38,7 +38,7 @@ class PostHandoffQuotes {
                     AND NOT EXISTS (SELECT 1 FROM venfit.handoff_receipt hr
                                       JOIN venfit.draft_version hv ON hv.draft_version_id = hr.draft_version_id
                                       JOIN venfit.draft hd ON hd.draft_id = hv.draft_id
-                                    WHERE hr.quote_id = q.quote_id
+                                    WHERE hr.quote_id = q.quote_id AND hr.status NOT IN ('REJECTED', 'FAILED')
                                       AND NOT COALESCE(hd.context -> 'rehandoff' @> jsonb_build_array(jsonb_build_object('quoteId', q.quote_id::text, 'decision', 'REAPPLY')), false))\
                     """;
 
@@ -50,12 +50,14 @@ class PostHandoffQuotes {
             """;
 
     /** 담당자가 업체를 빼서 닫은 묶음의 재반영은 없던 것으로 본다. */
-    private static final String CURRENT_DECISION =
-            DECISIONS
-                    + """
-                     AND d.purchase_request_line_id = ? AND d.status <> 'CLOSED' AND e ->> 'quoteId' = ?
-                    ORDER BY CAST(e ->> 'decidedAt' AS timestamptz) DESC LIMIT 1\
-                    """;
+    private static String currentDecision(String quoteId) {
+        return DECISIONS
+                + """
+                 AND d.purchase_request_line_id = ? AND d.status <> 'CLOSED' AND e ->> 'quoteId' = \
+                """
+                + quoteId
+                + " ORDER BY CAST(e ->> 'decidedAt' AS timestamptz) DESC LIMIT 1";
+    }
 
     private final JdbcClient jdbc;
     private final HandoffSupport support;
@@ -112,8 +114,10 @@ class PostHandoffQuotes {
                                p.quote_id IS NOT NULL AND q.status NOT IN ('REVIEWING', 'EXTRACT_FAILED') AS comparable,
                                q.quoted_qty AS q_quoted_qty, q.uom AS q_uom, q.final_amount AS q_final_amount, q.unit_price AS q_unit_price, q.delivery_date AS q_delivery_date,
                                q.lead_time_days AS q_lead_time_days, q.lead_time_basis AS q_lead_time_basis, q.vendor_quote_no AS q_vendor_quote_no, q.valid_until AS q_valid_until,
+                               q.moq AS q_moq, q.price_terms AS q_price_terms, q.payment_terms AS q_payment_terms,
                                p.quoted_qty AS p_quoted_qty, p.uom AS p_uom, p.final_amount AS p_final_amount, p.unit_price AS p_unit_price, p.delivery_date AS p_delivery_date,
-                               p.lead_time_days AS p_lead_time_days, p.lead_time_basis AS p_lead_time_basis, p.vendor_quote_no AS p_vendor_quote_no, p.valid_until AS p_valid_until
+                               p.lead_time_days AS p_lead_time_days, p.lead_time_basis AS p_lead_time_basis, p.vendor_quote_no AS p_vendor_quote_no, p.valid_until AS p_valid_until,
+                               p.moq AS p_moq, p.price_terms AS p_price_terms, p.payment_terms AS p_payment_terms, n.decision
                         FROM venfit.quote q
                         JOIN venfit.mail_message m ON m.mail_message_id = q.mail_message_id
                         JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = q.rfq_vendor_id
@@ -123,26 +127,28 @@ class PostHandoffQuotes {
                                            WHERE h.rfq_vendor_id = q.rfq_vendor_id AND h.status = 'RECEIVED' AND hq.version_no < q.version_no
                                            ORDER BY h.created_at DESC, h.handoff_receipt_id DESC LIMIT 1) prior ON true
                         LEFT JOIN venfit.quote p ON p.quote_id = COALESCE(prior.quote_id, q.prev_quote_id)
-                        WHERE r.purchase_request_line_id = ? AND q.tenant_id = ? AND\
+                        LEFT JOIN LATERAL (\
                         """
+                                + currentDecision("q.quote_id::text")
+                                + """
+                                ) n ON true
+                                WHERE r.purchase_request_line_id = ? AND q.tenant_id = ? AND\
+                                """
                                 + POST_HANDOFF
                                 + " ORDER BY m.received_at DESC, q.quote_id")
-                .params(lineId, support.tenantId())
-                .query((rs, i) -> {
-                    UUID quoteId = rs.getObject("quote_id", UUID.class);
-                    Decision decision = current(lineId, quoteId);
-                    return new PostHandoffQuote(
-                            quoteId,
-                            rs.getInt("version_no"),
-                            rs.getObject("rfq_vendor_id", UUID.class),
-                            rs.getString("vendor_name"),
-                            rs.getObject("received_at", OffsetDateTime.class),
-                            rs.getObject("prev_quote_id", UUID.class),
-                            rs.getObject("handoff_receipt_id", UUID.class),
-                            // 아직 읽지 않은 견적의 빈 값을 지워진 값으로 보이지 않게 한다.
-                            rs.getBoolean("comparable") ? changes(rs) : List.of(),
-                            decision == null ? null : decision.decision());
-                })
+                .params(support.tenantId(), lineId, lineId, support.tenantId())
+                .query((rs, i) ->
+                        new PostHandoffQuote(
+                                rs.getObject("quote_id", UUID.class),
+                                rs.getInt("version_no"),
+                                rs.getObject("rfq_vendor_id", UUID.class),
+                                rs.getString("vendor_name"),
+                                rs.getObject("received_at", OffsetDateTime.class),
+                                rs.getObject("prev_quote_id", UUID.class),
+                                rs.getObject("handoff_receipt_id", UUID.class),
+                                // 아직 읽지 않은 견적의 빈 값을 지워진 값으로 보이지 않게 한다.
+                                rs.getBoolean("comparable") ? changes(rs) : List.of(),
+                                rs.getString("decision")))
                 .list();
     }
 
@@ -165,6 +171,9 @@ class PostHandoffQuotes {
         values.put("leadTimeBasis", rs.getString(prefix + "lead_time_basis"));
         values.put("vendorQuoteNo", rs.getString(prefix + "vendor_quote_no"));
         values.put("validUntil", rs.getObject(prefix + "valid_until", LocalDate.class));
+        values.put("moq", HandoffSupport.qty(rs.getBigDecimal(prefix + "moq")));
+        values.put("priceTerms", rs.getString(prefix + "price_terms"));
+        values.put("paymentTerms", rs.getString(prefix + "payment_terms"));
         return values;
     }
 
@@ -285,7 +294,7 @@ class PostHandoffQuotes {
     }
 
     private Decision current(UUID lineId, UUID quoteId) {
-        return jdbc.sql(CURRENT_DECISION)
+        return jdbc.sql(currentDecision("?"))
                 .params(support.tenantId(), lineId, quoteId.toString())
                 .query(Decision.class)
                 .optional()

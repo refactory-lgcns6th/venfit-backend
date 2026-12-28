@@ -1906,6 +1906,89 @@ class TransferReconcileTests {
         assertThat(rehandoff(other, "c6".repeat(16), "KEEP", "사유").code()).isEqualTo("LINE_CLOSED");
     }
 
+    /** 재반영 묶음이 열려 있는 동안 또 온 기한 지난 견적도 반영을 정해 그 묶음에 담을 수 있다. 거절되면 다시 결정한다. */
+    @Test
+    void anotherLateQuoteDuringReapplyCanStillBeSent() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        send(setup, "DONE");
+        UUID first = reply(setup.rv01(), 0);
+        confirm(first, setup.rv01(), 199000);
+        UUID draftId = draftOf(rehandoff(first, "e1".repeat(16), "REAPPLY", "사유"));
+        UUID second = reply(setup.rv01(), 10);
+        jdbc.sql(FILL + " WHERE n.quote_id = ? AND o.quote_id = ?")
+                .params(190000, second, first)
+                .update();
+        jdbc.sql("UPDATE venfit.quote SET payment_terms = '선금 30%' WHERE quote_id = ?")
+                .param(second)
+                .update();
+        assertThat(postHandoff()).hasSize(2);
+        assertThat(postHandoff().get(0).path("changes").toString())
+                .contains("paymentTerms", "선금 30%");
+        assertThat(decision(second, "late-decision", "e2".repeat(16), "ACCEPTED", "반영").status())
+                .isEqualTo(200);
+        assertThat(rehandoff(second, "e3".repeat(16), "REAPPLY", "사유").code())
+                .isEqualTo("TRANSFER_IN_PROGRESS");
+        submissionOverrides.put(
+                "V01", Map.of("status", "REJECTED", "rejectReason", "단위 오류", "revision", 1));
+        assertThat(exclude(draftId)).hasSize(1);
+        assertThat(approve(draftId, "e4".repeat(16))).isEqualTo("CORRECTION_WAIT");
+        // 거절된 견적은 ERP에 없으므로 여전히 결정할 수 있다.
+        assertThat(postHandoff()).hasSize(2);
+        submissionOverrides.clear();
+        assertThat(exclude(draftId)).hasSize(1);
+        assertThat(approve(draftId, "e5".repeat(16))).isEqualTo("DONE");
+        assertThat(sentQuoteBodies.getLast()).contains("190000.00", "previous");
+        assertThat(postHandoff()).hasSize(1);
+    }
+
+    /** 담당자가 업체를 빼 닫은 재반영은 없던 것으로 보고 다시 정한다. 그사이 연결된 견적도 정할 수 있다. */
+    @Test
+    void closedReapplyCanBeDecidedAgain() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        send(setup, "DONE");
+        UUID first = reply(setup.rv01(), 0);
+        confirm(first, setup.rv01(), 199000);
+        UUID draftId = draftOf(rehandoff(first, "f1".repeat(16), "REAPPLY", "사유"));
+        UUID second = reply(setup.rv01(), 1);
+        confirm(second, setup.rv01(), 190000);
+        exclude(draftId, setup.rv01());
+        assertThat(bundleStatus(draftId)).isEqualTo("CLOSED");
+        assertThat(postHandoff()).hasSize(2).allMatch(q -> q.path("rehandoffDecision").isNull());
+        assertThat(rehandoff(first, "f2".repeat(16), "KEEP", "새 견적으로 대신함").status()).isEqualTo(200);
+        assertThat(
+                        approve(
+                                draftOf(rehandoff(second, "f3".repeat(16), "REAPPLY", "사유")),
+                                "f4".repeat(16)))
+                .isEqualTo("DONE");
+
+        TempCommon.user = new CurrentUser("P99999", Set.of(Role.BUYER));
+        assertThat(rehandoff(second, "f5".repeat(16), "KEEP", "사유").status()).isEqualTo(404);
+        mvc.perform(
+                        get(
+                                "/api/v1/purchase-request-lines/{id}/post-handoff-quotes",
+                                HandoffFixtures.LINE))
+                .andExpect(status().isNotFound());
+    }
+
+    /** 끝난 묶음이 그 업체를 담지 않은 추가 묶음뿐이면 전송 뒤의 회신이 아니다. */
+    @Test
+    void anotherVendorsBundleDoesNotCount() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        UUID done = send(setup, "DONE");
+        jdbc.sql(
+                        "UPDATE venfit.draft SET context = COALESCE(context, '{}') || jsonb_build_object('scopeVendorIds', jsonb_build_array(?::text)) WHERE draft_id = ?")
+                .params(setup.rv14().toString(), done)
+                .update();
+        reply(setup.rv01(), 0);
+        assertThat(postHandoff()).isEmpty();
+        reply(setup.rv14(), 0);
+        assertThat(postHandoff()).hasSize(1);
+    }
+
+    private static UUID draftOf(Answer answer) {
+        return UUID.fromString(answer.data().path("draftId").asString());
+    }
+
     @Test
     void simultaneousReappliesMakeOneBundle() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);

@@ -95,10 +95,24 @@ class PrDeletionTests extends RfqApiTest {
         assertThat(count("notification")).isEqualTo(1);
 
         // 끝난 품목행은 막히고, 다른 품목행은 그대로 보낸다.
-        assertThat(approve(unsent, key()).code()).isIn("LINE_CLOSED", "VENDOR_NOT_ELIGIBLE");
+        assertThat(approve(unsent, key()).code()).isEqualTo("LINE_CLOSED");
         assertThat(ADAPTER.sends()).isEmpty();
         ADAPTER.pr = "APPROVED";
         assertThat(approve(other, key()).data().path("status").asString()).isEqualTo("SUCCEEDED");
+    }
+
+    /** 닫힌 초안을 승인하면 메일 종류와 관계없이 품목행이 끝났다고 알린다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"REMINDER_MAIL", "REINQUIRY_MAIL", "NEGOTIATION_MAIL"})
+    void approvingAClosedDraftSaysTheLineIsClosed(String kind) {
+        jdbc.sql("UPDATE venfit.draft SET kind = ? WHERE draft_id = ?::uuid")
+                .params(kind, unsent.draftId())
+                .update();
+        ADAPTER.pr = "DELETED";
+        deletions.run();
+        assertThat(draftStatus(unsent)).isEqualTo("CLOSED");
+        assertThat(approve(unsent, key()).code()).isEqualTo("LINE_CLOSED");
+        assertThat(ADAPTER.sends()).isEmpty();
     }
 
     @Test

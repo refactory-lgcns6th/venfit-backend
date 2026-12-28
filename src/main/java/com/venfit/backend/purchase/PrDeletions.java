@@ -69,7 +69,7 @@ public class PrDeletions {
                                 SELECT p.purchase_request_id, p.erp_pr_no FROM venfit.purchase_request p
                                 WHERE p.tenant_id = ? AND p.status = 'REGISTERED' AND p.erp_pr_no IS NOT NULL
                                   AND EXISTS (SELECT 1 FROM venfit.purchase_request_line l WHERE l.purchase_request_id = p.purchase_request_id AND l.closed_at IS NULL)
-                                ORDER BY p.purchase_request_id
+                                ORDER BY random()
                                 """)
                         .param(access.tenantId())
                         .query(Request.class)
@@ -87,7 +87,8 @@ public class PrDeletions {
                         "ERP 구매요청 삭제 확인을 못 했다. purchaseRequestId={} 원인={}",
                         request.purchaseRequestId(),
                         cause);
-                // ERP가 멈췄으면 이번 차례를 끝낸다. 예약 작업이 스레드 하나를 함께 쓴다. 한 건만 계속 실패해도 나머지를 볼 수 있게 연속 횟수로 정한다.
+                // ERP가 멈췄으면 이번 차례를 끝낸다. 예약 작업이 스레드 하나를 함께 쓴다. 몇 건만 계속 실패해도 나머지를 볼 수 있게 연속 횟수로 정하고
+                // 순서를 섞는다.
                 down = cause == ErrorCode.ERP_UNAVAILABLE ? down + 1 : 0;
                 if (down == 3) {
                     return;

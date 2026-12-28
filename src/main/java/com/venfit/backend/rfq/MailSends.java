@@ -303,6 +303,12 @@ class MailSends {
         if ("WRITING".equals(version.status())) {
             throw new ApiException(ErrorCode.VERSION_MISMATCH, "거절했거나 아직 쓰고 있는 초안입니다. 다시 확인해 주세요.");
         }
+        // 삭제로 닫힌 초안은 메일 종류별 이유보다 품목행이 끝난 것을 먼저 알린다.
+        if ("CLOSED".equals(version.status())
+                && !"NOTICE_MAIL".equals(version.kind())
+                && lines.get(version.purchaseRequestLineId()).closed()) {
+            throw new ApiException(ErrorCode.LINE_CLOSED, "종료된 품목행입니다.");
+        }
         if ("RFQ_MAIL".equals(version.kind()) && "CLOSED".equals(version.status())) {
             throw new ApiException(ErrorCode.VENDOR_NOT_ELIGIBLE, "업체를 해제해 닫힌 초안입니다.");
         }

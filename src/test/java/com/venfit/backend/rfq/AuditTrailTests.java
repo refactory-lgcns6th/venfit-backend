@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.venfit.backend.common.CurrentUser.Role;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import tools.jackson.databind.JsonNode;
@@ -69,6 +70,10 @@ class AuditTrailTests extends RfqApiTest {
         record(OTHER_LINE, "HOLD", "{\"reason\": \"20행\"}");
         record(null, "HOLD", "{\"reason\": \"전체\"}");
         assertThat(reasons("")).containsExactly("전체", "20행", "10행");
+        var entries = trail("").data();
+        assertThat(entries.get(0).has("purchaseRequestLineId")).isFalse();
+        assertThat(entries.get(1).path("purchaseRequestLineId").asString()).isEqualTo(OTHER_LINE);
+        assertThat(entries.get(2).path("purchaseRequestLineId").asString()).isEqualTo(LINE);
         assertThat(reasons("?purchaseRequestLineId=" + LINE)).containsExactly("전체", "10행");
         assertThat(reasons("?purchaseRequestLineId=" + OTHER_LINE)).containsExactly("전체", "20행");
     }
@@ -112,6 +117,31 @@ class AuditTrailTests extends RfqApiTest {
         assertThat(trail("?purchaseRequestLineId=" + OTHER_LINE).status()).isEqualTo(404);
         for (String query : List.of("?kind=CONFIG_CHANGED", "?limit=0", "?cursor=x")) {
             assertThat(trail(query).status()).as(query).isEqualTo(400);
+        }
+    }
+
+    /** 관리자와 운영자도 다른 고객사의 구매요청은 볼 수 없다. */
+    @Test
+    void anotherTenantsRequestIsNotFound() {
+        var other =
+                jdbc.sql(
+                                """
+                                WITH ids AS (SELECT gen_random_uuid() AS tenant_id, gen_random_uuid() AS conversation_id),
+                                c AS (INSERT INTO venfit.conversation (conversation_id, tenant_id, emp_no, channel, status)
+                                    SELECT conversation_id, tenant_id, 'M20101', 'REQUESTER', 'OPEN' FROM ids)
+                                INSERT INTO venfit.purchase_request (tenant_id, conversation_id, requester_emp_no, buyer_emp_no, status, request_key)
+                                SELECT tenant_id, conversation_id, 'M20101', 'P20101', 'DRAFTING', 'other-tenant' FROM ids RETURNING purchase_request_id
+                                """)
+                        .query(UUID.class)
+                        .single();
+        for (Role role : List.of(Role.BUYER, Role.ADMIN, Role.OPERATOR)) {
+            login("P20101", role);
+            assertThat(
+                            call(MockMvcRequestBuilders.get(
+                                            PATH.replace(REQUEST, other.toString())))
+                                    .status())
+                    .as(role.name())
+                    .isEqualTo(404);
         }
     }
 

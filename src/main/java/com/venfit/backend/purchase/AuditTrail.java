@@ -116,6 +116,7 @@ class AuditTrail {
     private record Row(
             long id,
             OffsetDateTime createdAt,
+            UUID purchaseRequestLineId,
             String kind,
             String actorKind,
             String actor,
@@ -129,6 +130,7 @@ class AuditTrail {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Entry(
             OffsetDateTime createdAt,
+            UUID purchaseRequestLineId,
             String kind,
             String actorKind,
             String actor,
@@ -156,7 +158,7 @@ class AuditTrail {
         var rows =
                 jdbc.sql(
                                 """
-                                SELECT work_record_id AS id, created_at, kind, actor_kind, actor, task_run_id,
+                                SELECT work_record_id AS id, created_at, purchase_request_line_id, kind, actor_kind, actor, task_run_id,
                                        -- 보류와 재개는 대상을 따로 남기지 않아 품목행이 있는지로 범위를 알린다
                                        COALESCE(target_type, CASE WHEN purchase_request_line_id IS NULL THEN 'PURCHASE_REQUEST' ELSE 'PURCHASE_REQUEST_LINE' END) AS target_type,
                                        COALESCE(target_id, purchase_request_line_id, purchase_request_id) AS target_id, from_status, to_status,
@@ -184,6 +186,7 @@ class AuditTrail {
     private static Entry entry(Row row) {
         return new Entry(
                 row.createdAt(),
+                row.purchaseRequestLineId(),
                 row.kind(),
                 row.actorKind(),
                 row.actor(),

@@ -2021,6 +2021,44 @@ class TransferReconcileTests {
         assertThat(sentQuoteBodies.getLast()).contains("190000.00");
     }
 
+    /** 유지하기로 한 견적은 그 업체만 빠지고 다른 업체는 그대로 나간다. 추가 묶음으로도 보낼 수 없다. */
+    @Test
+    void keptQuoteOnlyDropsItsOwnVendor() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        for (String supplier : List.of("V01", "V16")) {
+            submissionOverrides.put(
+                    supplier, Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_UNAVAILABLE"));
+        }
+        exclude(send(setup, "CORRECTION_WAIT"), setup.rv01(), setup.rv16());
+        submissionOverrides.clear();
+        UUID extra = additional("c1".repeat(16), setup.rv01(), setup.rv16());
+        UUID quote = reply(setup.rv01(), 0);
+        confirm(quote, setup.rv01(), 199000);
+        assertThat(rehandoff(quote, "c2".repeat(16), "KEEP", "사유").status()).isEqualTo(200);
+
+        assertThat(exclude(extra).valueStream().map(t -> t.path("rfqVendorId").asString()))
+                .containsExactly(setup.rv16().toString());
+        assertThat(approve(extra, "c3".repeat(16))).isEqualTo("DONE");
+        assertThat(sentQuoteBodies.getLast()).doesNotContain("199000.00");
+        mvc.perform(
+                        post(
+                                        "/api/v1/purchase-request-lines/{lineId}/erp-transfer-drafts",
+                                        HandoffFixtures.LINE)
+                                .header("Idempotency-Key", "c4".repeat(16))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        json.writeValueAsString(
+                                                Map.of("rfqVendorIds", List.of(setup.rv01())))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("NO_VALID_QUOTE"));
+        assertThat(
+                        approve(
+                                draftOf(rehandoff(quote, "c5".repeat(16), "REAPPLY", "확인함")),
+                                "c6".repeat(16)))
+                .isEqualTo("DONE");
+        assertThat(sentQuoteBodies.getLast()).contains("199000.00");
+    }
+
     /** 메일 한 통을 두 품목행에 연결하면 전송이 끝난 품목행의 견적만 전송 뒤의 견적이다. */
     @Test
     void sharedReplyIsPostHandoffOnlyWhereTheTransferIsDone() throws Exception {
@@ -2053,6 +2091,18 @@ class TransferReconcileTests {
 
         assertThat(postHandoff()).hasSize(1);
         assertThat(postHandoff(otherLine)).isEmpty();
+        for (UUID vendor : List.of(setup.rv01(), otherVendor)) {
+            mvc.perform(
+                            get(
+                                    "/api/v1/rfqs/{id}/replies",
+                                    jdbc.sql(
+                                                    "SELECT rfq_id FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?")
+                                            .param(vendor)
+                                            .query(UUID.class)
+                                            .single()))
+                    .andExpect(
+                            jsonPath("$.data[0].afterHandoff").value(!vendor.equals(otherVendor)));
+        }
         assertThat(rehandoff(other, "b1".repeat(16), "KEEP", "사유").code())
                 .isEqualTo("NOT_POST_HANDOFF");
         assertThat(rehandoff(quoteOf(mail, setup.rv01()), "b2".repeat(16), "KEEP", "사유").status())

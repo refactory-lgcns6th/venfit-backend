@@ -371,7 +371,8 @@ class MailSends {
     private void requireSendable(
             Line line, String kind, UUID rfqVendorId, List<String> to, UUID draftVersionId) {
         lines.requireMailable(line, kind, rfqVendorId);
-        if (line.held()) {
+        // 통지는 끝난 품목행에서만 쓰는데, 끝난 품목행의 보류는 풀 수 없다.
+        if (line.held() && !"NOTICE_MAIL".equals(kind)) {
             throw new ApiException(ErrorCode.BUYER_HOLD, "보류 중인 품목행입니다.");
         }
         if (to.isEmpty() || to.stream().anyMatch(drafts::internal)) {

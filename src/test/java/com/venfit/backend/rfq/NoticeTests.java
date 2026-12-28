@@ -192,9 +192,6 @@ class NoticeTests extends RfqApiTest {
     void noticeKeepsTheOtherChecks() {
         notice(key(), "취소", vendors.get(0));
         Draft draft = write(vendors.get(0));
-        hold("HOLD");
-        assertThat(approve(draft, key()).code()).isEqualTo("BUYER_HOLD");
-        hold("RESUME");
         ADAPTER.otherEmail = "other@v14.example";
         assertThat(approve(draft, key()).code()).isEqualTo("RECIPIENT_NOT_ALLOWED");
         ADAPTER.otherEmail = null;

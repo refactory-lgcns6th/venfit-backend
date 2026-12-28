@@ -210,6 +210,10 @@ class PrSubmissions {
             } else {
                 resultUnknown(id, requester, executionId);
             }
+            // 명세의 U-017 오류다. 기록은 남기고 알린다.
+            if (e.code() == ErrorCode.AUTH_REQUIRED || e.code() == ErrorCode.ERP_FORBIDDEN) {
+                throw e;
+            }
             return;
         } catch (RuntimeException e) {
             // 응답을 읽지 못했을 뿐 ERP에는 등록됐을 수 있다.

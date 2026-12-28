@@ -227,6 +227,11 @@ class PrSubmissionTests extends RfqApiTest {
         assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
         assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
 
+        ADAPTER.prLookupDown = true;
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
+        ADAPTER.prLookupDown = false;
+
         // 다시 보낸 요청도 실패하면 결과를 모르는 등록으로 남는다.
         assertThat(submit(originalKey, 1).status()).isEqualTo(202);
         assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(2);
@@ -239,6 +244,18 @@ class PrSubmissionTests extends RfqApiTest {
                 .isEqualTo("REGISTERED");
         assertThat(ADAPTER.registeredPrKey).isEqualTo(originalKey);
         assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isEqualTo(1);
+    }
+
+    @Test
+    void tellsTheCallerWhenErpForbidsTheFirstSubmission() {
+        ADAPTER.forbidden.add("M20101-write");
+        var refused = submit(key(), 1);
+        assertThat(refused.status()).isEqualTo(403);
+        assertThat(refused.code()).isEqualTo("ERP_FORBIDDEN");
+        var saved = read(PR + "/submission").data();
+        assertThat(saved.path("status").asString()).isEqualTo("CORRECTION_WAIT");
+        assertThat(saved.path("rejectReason").asString()).isNotBlank();
+        assertThat(count("execution WHERE status = 'REJECTED'")).isEqualTo(1);
     }
 
     @Test

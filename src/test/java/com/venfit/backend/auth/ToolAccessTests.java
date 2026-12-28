@@ -206,18 +206,7 @@ class ToolAccessTests {
         refused(call(UUID.randomUUID()), 404, "NOT_FOUND");
         UUID run = run("RUNNING", "P20101", LINE);
         // 같은 담당자의 다른 품목행
-        UUID second =
-                jdbc.sql(
-                                """
-                                INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, item_name, erp_item_code,
-                                    specs, requested_qty, requested_uom, erp_qty, erp_uom, requested_delivery_date, line_status, erp_line_ref)
-                                SELECT tenant_id, purchase_request_id, 2, raw_text, item_name, erp_item_code,
-                                    specs, requested_qty, requested_uom, erp_qty, erp_uom, requested_delivery_date, line_status, '00002'
-                                FROM venfit.purchase_request_line
-                                RETURNING purchase_request_line_id
-                                """)
-                        .query(UUID.class)
-                        .single();
+        UUID second = secondLine();
         MockHttpServletRequestBuilder other =
                 get(TOOL.replace(LINE, second.toString()))
                         .header("Authorization", "Bearer agent-token")
@@ -506,6 +495,36 @@ class ToolAccessTests {
         rejected(recommendation(automatic, "recommendation", LINE, ""), 403, "ACTION_NOT_ALLOWED");
         jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P99999'").update();
         rejected(recommendation(chat, "buyer", LINE, ""), 404, "NOT_FOUND");
+    }
+
+    /** 추천이 없으면 오류가 아니라 빈 목록이고, 다른 품목행의 평가는 번호를 알아도 읽지 못한다. */
+    @Test
+    void recommendationOfAnotherLineIsNotReturned() throws Exception {
+        UUID chat = run("RUNNING", "P20101", LINE);
+        String saved =
+                jdbc.sql(
+                                "UPDATE venfit.eval_run SET purchase_request_line_id = ? RETURNING eval_run_id")
+                        .param(secondLine())
+                        .query(String.class)
+                        .single();
+        recommendation(chat, "buyer", LINE, "")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.runs").isEmpty());
+        rejected(recommendation(chat, "buyer", LINE, "?evalRunId=" + saved), 404, "NOT_FOUND");
+    }
+
+    private UUID secondLine() {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, item_name, erp_item_code,
+                            specs, requested_qty, requested_uom, erp_qty, erp_uom, requested_delivery_date, line_status, erp_line_ref)
+                        SELECT tenant_id, purchase_request_id, 2, raw_text, item_name, erp_item_code,
+                            specs, requested_qty, requested_uom, erp_qty, erp_uom, requested_delivery_date, line_status, '00002'
+                        FROM venfit.purchase_request_line
+                        RETURNING purchase_request_line_id
+                        """)
+                .query(UUID.class)
+                .single();
     }
 
     private ResultActions recommendation(UUID run, String agent, String line, String query)

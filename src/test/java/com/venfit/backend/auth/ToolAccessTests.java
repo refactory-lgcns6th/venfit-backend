@@ -376,6 +376,8 @@ class ToolAccessTests {
         assertThat(open)
                 .containsExactlyInAnyOrderEntriesOf(
                         Map.of(
+                                "[POST] [/tools/v1/runs/{taskRunId}/finish]",
+                                List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE"),
                                 "[POST] [/tools/v1/mail-drafts]",
                                 List.of("REMINDER_DRAFT"),
                                 "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
@@ -416,7 +418,7 @@ class ToolAccessTests {
     }
 
     @ParameterizedTest
-    @CsvSource({"DONE, DONE", "FAILED, FAILED", "STOPPED, STOPPED"})
+    @CsvSource({"DONE, RANKING", "FAILED, FAILED", "STOPPED, STOPPED"})
     void automaticRecommendationClosesItsEvaluation(String state, String evaluation)
             throws Exception {
         jdbc.sql("UPDATE venfit.eval_run SET status = 'RANKING', completed_at = NULL").update();
@@ -424,11 +426,15 @@ class ToolAccessTests {
         jdbc.sql(
                         "UPDATE venfit.task_run SET payload = jsonb_build_object('evalRunId', (SELECT eval_run_id FROM venfit.eval_run))")
                 .update();
-        finish(run, run, "{\"status\":\"" + state + "\",\"reason\":\"TIME_LIMIT\"}")
+        finish(
+                        run,
+                        run,
+                        "{\"status\":\"" + state + "\",\"reason\":\"TIME_LIMIT\"}",
+                        "recommendation")
                 .andExpect(status().isOk());
         assertThat(jdbc.sql("SELECT status FROM venfit.eval_run").query(String.class).single())
                 // 끝난 추천의 결과는 평가를 저장하는 쪽이 정한다
-                .isEqualTo(state.equals("DONE") ? "RANKING" : evaluation);
+                .isEqualTo(evaluation);
     }
 
     @Test
@@ -539,12 +545,17 @@ class ToolAccessTests {
     }
 
     private ResultActions finish(UUID header, UUID path, String body) throws Exception {
+        return finish(header, path, body, "quotation");
+    }
+
+    private ResultActions finish(UUID header, UUID path, String body, String agent)
+            throws Exception {
         return mvc.perform(
                 onToolPort(
                         post("/tools/v1/runs/" + path + "/finish")
                                 .header("Authorization", "Bearer agent-token")
                                 .header("X-Run-Id", header)
-                                .header("X-Agent-Id", "quotation")
+                                .header("X-Agent-Id", agent)
                                 .header("X-Pr-Line-Id", LINE)
                                 .contentType("application/json")
                                 .content(body)));

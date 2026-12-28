@@ -83,7 +83,8 @@ class SessionFilter extends OncePerRequestFilter {
         if (token == null) {
             // 관리자가 철회한 로그인이면 갱신도 거절된다
             session = sessions.renew(id, session, idp::refresh).orElseThrow(SessionFilter::ended);
-            token = idp.verify(session.tokens().access()).orElseThrow(SessionFilter::ended);
+            // 갱신이 거절돼도 다른 요청이 철회 직전에 받아 둔 토큰이 올 수 있어 다시 묻는다
+            token = idp.verifyLive(session.tokens()).orElseThrow(SessionFilter::ended);
         }
         if (!session.empNo().equals(token.getClaimAsString("empNo"))) {
             throw ended();

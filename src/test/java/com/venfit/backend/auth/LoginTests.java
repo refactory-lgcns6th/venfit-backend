@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -253,6 +254,34 @@ class LoginTests {
         assertThat(sessionCount()).isOne();
         IDP.failure = 0;
         mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isOk());
+    }
+
+    /** 앞단 프록시가 대신 답한 경우. 확인할 때와 갱신할 때 모두 요청만 막고 세션은 둔다. */
+    @ParameterizedTest
+    @CsvSource({"400, <html>", "400, ''", "200, <html>", "200, ''", "204, ''", "302, ''"})
+    void unreadableIdpAnswerStopsOnlyTheRequest(int status, String body) throws Exception {
+        for (int life : new int[] {300, -1}) {
+            IDP.reset();
+            IDP.life = life;
+            Cookie session = login();
+            IDP.failure = status;
+            IDP.rawBody = body;
+            mvc.perform(get("/api/v1/me").cookie(session))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
+        }
+        assertThat(sessionCount()).isEqualTo(2);
+    }
+
+    /** 다른 요청이 철회 직전에 갱신한 토큰을 받아 와도 통과하지 않는다. */
+    @Test
+    void renewedTokenOfARevokedLoginIsRefused() throws Exception {
+        IDP.life = -1;
+        Cookie session = login();
+        IDP.life = 300;
+        IDP.revoked = true;
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isUnauthorized());
+        assertThat(sessionCount()).isZero();
     }
 
     /** 갱신 토큰을 한 번만 쓰게 한 로그인 서버에서는 늦은 요청이 거절되지만, 먼저 온 요청이 저장한 토큰으로 이어 간다. */

@@ -49,6 +49,12 @@ class FakeIdp {
 
     volatile String failureText = "";
 
+    /** 있으면 토큰과 로그인 확인 요청에 failure 상태와 이 본문으로 답한다. */
+    volatile String rawBody;
+
+    /** 참이면 갱신은 되지만 로그인 확인에는 끝났다고 답한다. */
+    volatile boolean revoked;
+
     /** 만료됐거나 로그인이 끝나 교환을 거절할 로그인 토큰. */
     volatile String refusedLogin;
 
@@ -76,6 +82,10 @@ class FakeIdp {
                 x -> {
                     var form = form(x);
                     tokenCalls.add(form);
+                    if (rawBody != null) {
+                        reply(x, failure, rawBody);
+                        return;
+                    }
                     if (refusedLogin != null && refusedLogin.equals(form.get("subject_token"))) {
                         reply(
                                 x,
@@ -139,13 +149,17 @@ class FakeIdp {
         server.createContext(
                 base + "/token/introspect",
                 x -> {
+                    if (rawBody != null) {
+                        reply(x, failure, rawBody);
+                        return;
+                    }
                     boolean refresh = form(x).getOrDefault("token", "").startsWith("refresh");
                     boolean answers = failure == 0 || failureCode.equals("invalid_grant");
                     reply(
                             x,
                             answers ? 200 : failure,
                             answers
-                                    ? "{\"active\":" + (refresh && failure == 0) + "}"
+                                    ? "{\"active\":" + (refresh && failure == 0 && !revoked) + "}"
                                     : "{\"error\":\"" + failureCode + "\"}");
                 });
         server.createContext(
@@ -175,6 +189,8 @@ class FakeIdp {
         failureCode = "invalid_grant";
         failureText = "";
         refusedLogin = null;
+        rawBody = null;
+        revoked = false;
         erpWrite = true;
         erpAudience = List.of("erp-vdf");
     }

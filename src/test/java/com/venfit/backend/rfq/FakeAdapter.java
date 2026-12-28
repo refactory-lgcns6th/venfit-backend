@@ -69,6 +69,8 @@ public class FakeAdapter {
     public volatile boolean dodam;
 
     volatile String pr;
+    volatile boolean losePrRequest;
+    volatile boolean prLookupDown;
     volatile boolean losePrResponse;
     volatile boolean partialPrLookup;
     volatile boolean rejectPr;
@@ -128,6 +130,8 @@ public class FakeAdapter {
         contactDirectorySupported = true;
         dodam = false;
         pr = "APPROVED";
+        losePrRequest = false;
+        prLookupDown = false;
         losePrResponse = false;
         partialPrLookup = false;
         rejectPr = false;
@@ -201,6 +205,8 @@ public class FakeAdapter {
                     error(ex, 422, "VALIDATION_FAILED");
                 } else if (refusePrToken) {
                     error(ex, 401, "AUTH_REQUIRED");
+                } else if (losePrRequest) {
+                    error(ex, 503, "ERP_UNAVAILABLE");
                 } else {
                     registeredPrKey = ex.getRequestHeaders().getFirst("Idempotency-Key");
                     if (losePrResponse) {
@@ -215,6 +221,8 @@ public class FakeAdapter {
                         data(ex, PR_RECEIPT);
                     }
                 }
+            } else if (prLookupDown) {
+                error(ex, 503, "ERP_UNAVAILABLE");
             } else if (registeredPrKey != null
                     && ("requestKey=" + registeredPrKey).equals(ex.getRequestURI().getRawQuery())) {
                 data(

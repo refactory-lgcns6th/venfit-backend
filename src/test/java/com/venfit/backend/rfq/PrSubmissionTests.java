@@ -132,7 +132,7 @@ class PrSubmissionTests extends RfqApiTest {
                 .isEqualTo("RESULT_WAIT");
         assertThat(submit(originalKey, 1).status()).isEqualTo(202);
         assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isZero();
-        assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isEqualTo(1);
+        assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isEqualTo(2);
 
         ADAPTER.partialPrLookup = false;
         var recovered = read(PR + "/submission");
@@ -147,6 +147,58 @@ class PrSubmissionTests extends RfqApiTest {
                                 .orElseThrow()
                                 .token())
                 .isEqualTo("token-M20101");
+    }
+
+    @Test
+    void sendsTheOriginalKeyAgainWhenErpHasNoRecord() {
+        String posts = "/erp/v1/purchase-requests";
+        ADAPTER.losePrRequest = true;
+        String originalKey = key();
+        var first = submit(originalKey, 1);
+        assertThat(first.status()).isEqualTo(202);
+        ADAPTER.losePrRequest = false;
+        // U-018은 조회만 한다.
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("RESULT_WAIT");
+        assertThat(ADAPTER.count("POST", posts)).isEqualTo(1);
+        assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
+
+        ADAPTER.prLookupDown = true;
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", posts)).isEqualTo(1);
+        ADAPTER.prLookupDown = false;
+
+        // 다시 보낸 요청이 거절돼도 처음 요청의 결과는 모른다. 새 키를 받지 않는다.
+        ADAPTER.refusePrToken = true;
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("RESULT_WAIT");
+        ADAPTER.refusePrToken = false;
+        ADAPTER.rejectPr = true;
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("RESULT_WAIT");
+        ADAPTER.rejectPr = false;
+        assertThat(count("execution WHERE status = 'UNKNOWN'")).isEqualTo(1);
+        assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
+
+        assertThat(submit(originalKey, 1).data()).isEqualTo(first.data());
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("REGISTERED");
+        assertThat(ADAPTER.registeredPrKey).isEqualTo(originalKey);
+        long sent = ADAPTER.count("POST", posts);
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", posts)).isEqualTo(sent);
+        assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isEqualTo(1);
+        assertThat(count("task_run WHERE task = 'PUBLISH'")).isEqualTo(1);
+    }
+
+    @Test
+    void doesNotSendAgainWhileTheFirstCallIsOpen() {
+        ADAPTER.losePrRequest = true;
+        String originalKey = key();
+        submit(originalKey, 1);
+        jdbc.sql("UPDATE venfit.purchase_request SET status = 'SUBMITTING'").update();
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
     }
 
     @Test

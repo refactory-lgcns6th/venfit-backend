@@ -158,8 +158,31 @@ class PrSubmissions {
                 tx.execute(status -> prepare(id, requester, key, version, token != null));
         if (dispatch.execution().created()) {
             dispatch(id, requester, key, token, dispatch);
+        } else if ("RESULT_WAIT".equals(current.status())) {
+            resend(current, requester, dispatch.execution().executionId());
         }
         return new Submitted(dispatch.execution().executionId(), "STARTED");
+    }
+
+    /**
+     * 결과를 모르는 등록을 처음 키와 같은 내용으로 다시 보낸다. 처음 요청이 늦게 처리돼도 같은 키라 두 번 등록되지 않는다. 이번 요청이 거절돼도 처음 요청의 결과는
+     * 여전히 모르므로 RESULT_WAIT로 둔다.
+     */
+    private void resend(Request request, String requester, UUID executionId) {
+        if (!verifyLostResponse(request, requester, executionId)) {
+            return;
+        }
+        UUID id = request.purchaseRequestId();
+        String token = access.erpToken(true);
+        List<Line> lines = lines(id, false);
+        try {
+            Pr receipt = erp.createPr(token, request.requestKey(), body(requester, lines)).data();
+            if (receipt != null) {
+                confirm(id, requester, executionId, lines, receipt.prNo(), receipt.lines());
+            }
+        } catch (RuntimeException e) {
+            logFailure("A-02", id, e);
+        }
     }
 
     private void dispatch(UUID id, String requester, String key, String token, Dispatch dispatch) {
@@ -189,14 +212,16 @@ class PrSubmissions {
             resultUnknown(id, requester, executionId);
             return;
         }
-        if (receipt != null && present(receipt.prNo())) {
-            Map<Integer, String> refs = references(dispatch.lines(), receipt.lines());
-            if (refs.size() == dispatch.lines().size()) {
-                registered(id, requester, executionId, receipt.prNo(), dispatch.lines(), refs);
-                return;
-            }
+        if (receipt == null
+                || !confirm(
+                        id,
+                        requester,
+                        executionId,
+                        dispatch.lines(),
+                        receipt.prNo(),
+                        receipt.lines())) {
+            resultUnknown(id, requester, executionId);
         }
-        resultUnknown(id, requester, executionId);
     }
 
     private Dispatch prepare(
@@ -241,7 +266,7 @@ class PrSubmissions {
         if (keyUsed) {
             throw new ApiException(ErrorCode.IDEMPOTENCY_CONFLICT, "이미 사용한 구매요청 키입니다.");
         }
-        var body = new PrCreate(requester, lines.stream().map(Line::erpLine).toList());
+        var body = body(requester, lines);
         String hash = Hashes.sha256(json.writeValueAsBytes(body));
         var execution = executions.start(command(id, key, hash, requester));
         jdbc.sql(
@@ -311,14 +336,13 @@ class PrSubmissions {
         });
     }
 
-    private void verifyLostResponse(Request request, String requester, UUID executionId) {
+    /** A-04로 확인한다. ERP가 등록된 것이 없다고 답했을 때만 true다. */
+    private boolean verifyLostResponse(Request request, String requester, UUID executionId) {
         var expected = lines(request.purchaseRequestId(), false);
-        if (expected.isEmpty()) {
-            return;
-        }
-        var requestBody = new PrCreate(requester, expected.stream().map(Line::erpLine).toList());
-        if (!Hashes.sha256(json.writeValueAsBytes(requestBody)).equals(request.confirmedHash())) {
-            return;
+        if (expected.isEmpty()
+                || !Hashes.sha256(json.writeValueAsBytes(body(requester, expected)))
+                        .equals(request.confirmedHash())) {
+            return false;
         }
         PrFound found = null;
         try {
@@ -331,18 +355,16 @@ class PrSubmissions {
         } catch (RuntimeException e) {
             logFailure("A-04", request.purchaseRequestId(), e);
         }
-        if (found != null && found.found() && present(found.prNo())) {
-            var refs = references(expected, found.lines());
-            if (refs.size() == expected.size()) {
-                registered(
+        if (found != null
+                && found.found()
+                && confirm(
                         request.purchaseRequestId(),
                         requester,
                         executionId,
-                        found.prNo(),
                         expected,
-                        refs);
-                return;
-            }
+                        found.prNo(),
+                        found.lines())) {
+            return false;
         }
         jdbc.sql(
                         """
@@ -351,6 +373,27 @@ class PrSubmissions {
                         """)
                 .params(access.tenantId(), executionId)
                 .update();
+        return found != null && !found.found();
+    }
+
+    private static PrCreate body(String requester, List<Line> lines) {
+        return new PrCreate(requester, lines.stream().map(Line::erpLine).toList());
+    }
+
+    /** ERP가 돌려준 품목행이 모두 맞을 때만 등록을 확정한다. */
+    private boolean confirm(
+            UUID id,
+            String requester,
+            UUID executionId,
+            List<Line> lines,
+            String prNo,
+            List<PrLine> actual) {
+        Map<Integer, String> refs = references(lines, actual);
+        if (!present(prNo) || refs.size() != lines.size()) {
+            return false;
+        }
+        registered(id, requester, executionId, prNo, lines, refs);
+        return true;
     }
 
     private void registered(

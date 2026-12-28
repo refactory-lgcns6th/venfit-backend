@@ -31,10 +31,13 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
- * 협상 목표의 제안 요청(U-075), 제안(T-18), 조회(U-136), 수정(U-076), 승인(U-077). 목표는 업체마다 살아 있는 묶음 하나에 판으로 쌓는다.
+ * 협상 목표의 제안 요청(U-075), 제안(T-18), 조회(U-136, T-37), 수정(U-076), 승인(U-077). 목표는 업체마다 살아 있는 묶음 하나에 판으로
+ * 쌓는다.
  */
 @Service
 class NegotiationTargets {
@@ -352,6 +355,26 @@ class NegotiationTargets {
         lines.buyer();
         Vendor vendor = support.vendor(rfqVendorId);
         lines.owned(vendor.purchaseRequestLineId());
+        return view(vendor);
+    }
+
+    /** T-37. 승인자와 수정자는 에이전트에 주지 않는다. */
+    @Transactional(readOnly = true)
+    JsonNode forAgent(UUID headerLineId, UUID rfqVendorId) {
+        Vendor vendor = support.vendor(rfqVendorId);
+        RfqLines.requireSameLine(headerLineId, vendor.purchaseRequestLineId());
+        JsonNode view = json.valueToTree(view(vendor));
+        for (JsonNode version : view.path("versions")) {
+            ((ObjectNode) version).remove("approvedBy");
+            if (version.path("edited") instanceof ObjectNode edited) {
+                edited.remove("editedBy");
+            }
+        }
+        return view;
+    }
+
+    private TargetsView view(Vendor vendor) {
+        UUID rfqVendorId = vendor.rfqVendorId();
         var versions =
                 jdbc.sql(
                                 """

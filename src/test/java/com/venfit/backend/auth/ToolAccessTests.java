@@ -388,6 +388,8 @@ class ToolAccessTests {
                                 List.of("VENDOR_RECOMMEND"),
                                 "[POST] [/tools/v1/mail-drafts]",
                                 List.of("REMINDER_DRAFT"),
+                                "[GET] [/tools/v1/rfq-vendors/{rfqVendorId}/rfq]",
+                                List.of("REMINDER_DRAFT"),
                                 "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
                                 List.of("REMINDER_DRAFT"),
                                 "[POST] [/tools/v1/quotes/{quoteId}/extract]",

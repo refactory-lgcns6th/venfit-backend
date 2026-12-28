@@ -22,10 +22,11 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-/** 메일 초안 저장(T-14), 수정(U-053), 조회(U-052). */
+/** 메일 초안 저장(T-14), 수정(U-053), 조회(U-052, T-36). */
 @Service
 public class MailDrafts {
 
@@ -397,28 +398,31 @@ public class MailDrafts {
     /** versionNo가 없으면 최신 판. 담당이 아니면 없는 것으로 답한다. */
     Version version(UUID draftId, Integer versionNo) {
         lines.buyer();
-        Version version =
-                jdbc.sql(
-                                """
-                                SELECT d.draft_id, n.draft_version_id, d.kind, d.rfq_vendor_id, r.purchase_request_line_id, d.basis_draft_version_id, COALESCE(n.version_no, 0) AS version_no,
-                                       d.current_version_no, n.payload_hash, n.content, d.status,
-                                       COALESCE(n.price_cut_requested, false) AS price_cut_requested, n.legal_review, COALESCE(u.is_fallback_model, false) AS is_fallback_model, n.fallback_ack_at
-                                FROM venfit.draft d
-                                LEFT JOIN venfit.draft_version n ON n.draft_id = d.draft_id AND n.version_no = COALESCE(CAST(:versionNo AS int), d.current_version_no)
-                                LEFT JOIN venfit.llm_usage u ON u.llm_usage_id = n.llm_usage_id
-                                JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = d.rfq_vendor_id
-                                JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
-                                WHERE d.draft_id = :draftId AND d.tenant_id = :tenant AND d.kind LIKE '%\\_MAIL'
-                                  AND (n.draft_version_id IS NOT NULL OR (CAST(:versionNo AS int) IS NULL AND d.current_version_no = 0))\
-                                """)
-                        .param("versionNo", versionNo)
-                        .param("draftId", draftId)
-                        .param("tenant", access.tenantId())
-                        .query(Version.class)
-                        .optional()
-                        .orElseThrow(RfqLines::notFound);
+        Version version = find(draftId, versionNo);
         lines.owned(version.purchaseRequestLineId());
         return version;
+    }
+
+    private Version find(UUID draftId, Integer versionNo) {
+        return jdbc.sql(
+                        """
+                        SELECT d.draft_id, n.draft_version_id, d.kind, d.rfq_vendor_id, r.purchase_request_line_id, d.basis_draft_version_id, COALESCE(n.version_no, 0) AS version_no,
+                               d.current_version_no, n.payload_hash, n.content, d.status,
+                               COALESCE(n.price_cut_requested, false) AS price_cut_requested, n.legal_review, COALESCE(u.is_fallback_model, false) AS is_fallback_model, n.fallback_ack_at
+                        FROM venfit.draft d
+                        LEFT JOIN venfit.draft_version n ON n.draft_id = d.draft_id AND n.version_no = COALESCE(CAST(:versionNo AS int), d.current_version_no)
+                        LEFT JOIN venfit.llm_usage u ON u.llm_usage_id = n.llm_usage_id
+                        JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = d.rfq_vendor_id
+                        JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+                        WHERE d.draft_id = :draftId AND d.tenant_id = :tenant AND d.kind LIKE '%\\_MAIL'
+                          AND (n.draft_version_id IS NOT NULL OR (CAST(:versionNo AS int) IS NULL AND d.current_version_no = 0))\
+                        """)
+                .param("versionNo", versionNo)
+                .param("draftId", draftId)
+                .param("tenant", access.tenantId())
+                .query(Version.class)
+                .optional()
+                .orElseThrow(RfqLines::notFound);
     }
 
     record ApprovalView(
@@ -484,7 +488,20 @@ public class MailDrafts {
     /** U-052의 저장된 값. recipientCheck는 트랜잭션 밖에서 따로 확인한다. */
     @Transactional(readOnly = true)
     DraftView view(UUID draftId, Integer versionNo) {
-        Version version = version(draftId, versionNo);
+        return view(version(draftId, versionNo));
+    }
+
+    /** T-36. 받는 사람과 승인 기록은 에이전트에 주지 않는다. */
+    @Transactional(readOnly = true)
+    JsonNode forAgent(UUID headerLineId, UUID draftId, Integer versionNo) {
+        Version version = find(draftId, versionNo);
+        RfqLines.requireSameLine(headerLineId, version.purchaseRequestLineId());
+        ObjectNode draft = json.valueToTree(view(version));
+        return draft.without(List.of("to", "recipientCheck", "approvals"));
+    }
+
+    private DraftView view(Version version) {
+        UUID draftId = version.draftId();
         MailContent mail = version.mail(json);
         var approvals =
                 jdbc.sql(

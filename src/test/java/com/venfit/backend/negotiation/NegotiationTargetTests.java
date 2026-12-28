@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.venfit.backend.common.CurrentUser.Role;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 /** U-075, T-18, U-136, U-076, U-077, U-126 */
 class NegotiationTargetTests extends NegotiationApiTest {
@@ -218,5 +220,28 @@ class NegotiationTargetTests extends NegotiationApiTest {
         assertThat(edit(LINE, Map.of("targetAmount", 1)).status()).isEqualTo(404);
         selectVendor();
         assertThat(negotiate(key(), next, vendor).code()).isEqualTo("ALREADY_SELECTED");
+    }
+
+    /** T-37. 화면 응답에서 승인자와 수정자만 뺀다. */
+    @Test
+    void agentReadsTargetsWithoutEmployees() {
+        target(190000);
+        String path = "/rfq-vendors/" + vendor + "/negotiation-targets";
+        var screen = read("/api/v1" + path).data();
+        var latest = (ObjectNode) screen.path("versions").get(0);
+        assertThat(latest.path("approvedBy").asString()).isEqualTo("P20101");
+        assertThat(latest.path("edited").path("editedBy").asString()).isEqualTo("P20101");
+        for (var version : screen.path("versions")) {
+            ((ObjectNode) version).remove("approvedBy");
+            if (version.path("edited") instanceof ObjectNode edited) {
+                edited.remove("editedBy");
+            }
+        }
+        var tool = read("/tools/v1" + path);
+        assertThat(tool.data()).isEqualTo(screen);
+        assertThat(tool.body().toString()).doesNotContain("P20101");
+        assertThat(tool.data().path("versions").get(0).path("approvedAt").isNull()).isFalse();
+        toolLine = UUID.randomUUID().toString();
+        assertThat(read("/tools/v1" + path).status()).isEqualTo(404);
     }
 }

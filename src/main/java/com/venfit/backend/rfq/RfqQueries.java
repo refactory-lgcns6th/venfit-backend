@@ -12,7 +12,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-/** U-051 견적요청 상세와 업체별 상태. U-050 전의 회신 기한은 기본값이라 보여 주지 않는다. */
+/** U-051, T-35 견적요청 상세와 업체별 상태. U-050 전의 회신 기한은 기본값이라 보여 주지 않는다. */
 @Service
 class RfqQueries {
 
@@ -63,19 +63,40 @@ class RfqQueries {
     @Transactional(readOnly = true)
     RfqView rfq(UUID rfqId) {
         lines.buyer();
-        Row rfq =
+        Row rfq = row(rfqId);
+        return view(rfq, lines.owned(rfq.purchaseRequestLineId()), null);
+    }
+
+    /** T-35. 다른 업체는 이름도 주지 않는다. */
+    @Transactional(readOnly = true)
+    RfqView forAgent(UUID headerLineId, UUID rfqVendorId) {
+        UUID rfqId =
                 jdbc.sql(
-                                "SELECT rfq_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, status FROM venfit.rfq WHERE rfq_id = ? AND tenant_id = ?")
-                        .params(rfqId, access.tenantId())
-                        .query(Row.class)
+                                "SELECT rfq_id FROM venfit.rfq_vendor WHERE rfq_vendor_id = ? AND tenant_id = ?")
+                        .params(rfqVendorId, access.tenantId())
+                        .query(UUID.class)
                         .optional()
                         .orElseThrow(RfqLines::notFound);
-        var line = lines.owned(rfq.purchaseRequestLineId());
+        Row rfq = row(rfqId);
+        RfqLines.requireSameLine(headerLineId, rfq.purchaseRequestLineId());
+        return view(rfq, lines.get(rfq.purchaseRequestLineId()), rfqVendorId);
+    }
+
+    private Row row(UUID rfqId) {
+        return jdbc.sql(
+                        "SELECT rfq_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, status FROM venfit.rfq WHERE rfq_id = ? AND tenant_id = ?")
+                .params(rfqId, access.tenantId())
+                .query(Row.class)
+                .optional()
+                .orElseThrow(RfqLines::notFound);
+    }
+
+    private RfqView view(Row rfq, RfqLines.Line line, UUID onlyVendorId) {
         ObjectNode snapshot = (ObjectNode) json.readTree(rfq.snapshot());
         JsonNode conditions = snapshot.remove("conditions");
-        var vendors = vendors(rfqId);
+        var vendors = vendors(rfq.rfqId());
         return new RfqView(
-                rfqId,
+                rfq.rfqId(),
                 rfq.purchaseRequestLineId(),
                 line.erpPrNo(),
                 rfq.rfqType(),
@@ -85,7 +106,9 @@ class RfqQueries {
                         : null,
                 rfq.status(),
                 snapshot,
-                vendors);
+                vendors.stream()
+                        .filter(v -> onlyVendorId == null || onlyVendorId.equals(v.rfqVendorId()))
+                        .toList());
     }
 
     private List<VendorView> vendors(UUID rfqId) {

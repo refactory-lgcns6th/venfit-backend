@@ -254,7 +254,7 @@ class PurchaseRequestDetails {
                                (SELECT max(c.version_no) FROM venfit.quote_comparison c
                                 WHERE c.purchase_request_line_id = l.purchase_request_line_id AND c.kind = 'COMPARISON') AS comparison_version_no,
                                (SELECT d.status FROM venfit.draft d WHERE d.purchase_request_line_id = l.purchase_request_line_id AND d.kind = 'ERP_TRANSFER'
-                                ORDER BY (d.status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT')) DESC,
+                                ORDER BY (d.status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT', 'REPLY_REVIEW_WAIT')) DESC,
                                          d.created_at DESC, d.draft_id DESC LIMIT 1) AS erp_transfer_status,
                                \
                         """

@@ -1330,8 +1330,56 @@ class TransferReconcileTests {
         UUID draftId = send(setup, "CORRECTION_WAIT");
         newerQuote(setup.q01(), "REVIEWING");
         assertThat(exclude(draftId, setup.rv16())).isEmpty();
-        assertThat(bundleStatus(draftId)).isEqualTo("APPROVAL_WAIT");
+        assertThat(bundleStatus(draftId)).isEqualTo("REPLY_REVIEW_WAIT");
+        // 검토하는 동안에는 승인할 수 없고 다른 묶음도 만들 수 없다
+        var version = version(draftId);
+        mvc.perform(
+                        post("/api/v1/erp-transfers/{draftId}/approve", draftId)
+                                .header("Idempotency-Key", "55555555555555555555555555555555")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        json.writeValueAsString(
+                                                Map.of(
+                                                        "versionNo",
+                                                        version.get("version_no"),
+                                                        "approvedPayloadHash",
+                                                        version.get("payload_hash")))))
+                .andExpect(status().isConflict());
+        mvc.perform(
+                        post(
+                                        "/api/v1/purchase-request-lines/{lineId}/erp-transfer-drafts",
+                                        HandoffFixtures.LINE)
+                                .header("Idempotency-Key", "00000000000000000000000000000201")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        json.writeValueAsString(
+                                                Map.of("rfqVendorIds", List.of(setup.rv16())))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("TRANSFER_IN_PROGRESS"));
         assertThat(exclude(draftId, setup.rv16(), setup.rv01())).isEmpty();
+        assertThat(bundleStatus(draftId)).isEqualTo("DONE");
+    }
+
+    /** 새 회신을 반영하지 않기로 하면 앞서 접수된 결과로 끝난다. 끝난 뒤에 온 회신은 묶음을 다시 열지 않는다. */
+    @Test
+    void finishesWithTheReceiptsWhenTheReplyIsNotUsed() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        submissionOverrides.put(
+                "V16", Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_UNAVAILABLE"));
+        UUID draftId = send(setup, "CORRECTION_WAIT");
+        UUID newer = newerQuote(setup.q01(), "REVIEWING");
+        exclude(draftId, setup.rv16());
+        assertThat(bundleStatus(draftId)).isEqualTo("REPLY_REVIEW_WAIT");
+        jdbc.sql("UPDATE venfit.quote SET late_decision = 'DECLINED' WHERE quote_id = ?")
+                .param(newer)
+                .update();
+        assertThat(exclude(draftId, setup.rv16())).isEmpty();
+        assertThat(bundleStatus(draftId)).isEqualTo("DONE");
+
+        jdbc.sql("UPDATE venfit.quote SET late_decision = NULL WHERE quote_id = ?")
+                .param(newer)
+                .update();
+        handoffs.rollupStatuses(draftId, null, null, null, HandoffFixtures.TENANT);
         assertThat(bundleStatus(draftId)).isEqualTo("DONE");
     }
 
@@ -1400,7 +1448,7 @@ class TransferReconcileTests {
         submissionOverrides.clear();
         assertThat(exclude(draftId)).hasSize(1);
         assertThat(approve(draftId, "55555555555555555555555555555555"))
-                .isEqualTo("CORRECTION_WAIT");
+                .isEqualTo("REPLY_REVIEW_WAIT");
         jdbc.sql(
                         "UPDATE venfit.quote SET is_latest = false, status = 'SUPERSEDED' WHERE quote_id = ?")
                 .param(setup.q01())

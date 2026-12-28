@@ -99,6 +99,11 @@ public class TempCommon {
             }
 
             @Override
+            public String erpToken(ToolRun run) {
+                return run.automatic() ? erpReadToken() : token(run.actor(), false);
+            }
+
+            @Override
             public String renewErpToken(String refused) {
                 return refused + "-renewed";
             }

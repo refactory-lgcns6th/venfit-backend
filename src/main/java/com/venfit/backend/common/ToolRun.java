@@ -6,4 +6,9 @@ import java.util.UUID;
 public record ToolRun(UUID taskRunId, String task, String actor) {
 
     public static final String NAME = "toolRun";
+
+    /** 직원이 아니라 백엔드가 시작한 자동 작업인지. */
+    public boolean automatic() {
+        return "SYSTEM".equals(actor);
+    }
 }

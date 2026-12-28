@@ -14,7 +14,7 @@ import org.springframework.stereotype.Service;
 @Service
 class Approvals {
 
-    /** 보류하지 않은 품목행. 부르는 쪽이 어느 품목행인지 이어 쓴다. */
+    /** 보류하지 않았거나 끝난 품목행. 끝난 행의 통지 메일은 보류와 관계없이 승인한다. 부르는 쪽이 어느 품목행인지 이어 쓴다. */
     static final String LINE =
             """
             SELECT l.purchase_request_line_id AS id, l.line_no,
@@ -22,10 +22,10 @@ class Approvals {
                    EXISTS (SELECT 1 FROM venfit.quote_comparison c
                            WHERE c.purchase_request_line_id = l.purchase_request_line_id AND c.status = 'CONFIRMED') AS selected
             FROM venfit.purchase_request_line l JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
-            WHERE l.tenant_id = ? AND NOT\s\
+            WHERE l.tenant_id = ? AND (l.closed_at IS NOT NULL OR NOT\s\
             """
                     + PurchaseRequestDetails.ON_HOLD
-                    + " AND ";
+                    + ") AND ";
 
     /** 회신을 받아야 하는 메일만 업체의 회신 기한을 기한으로 본다. */
     private static final String DUE =

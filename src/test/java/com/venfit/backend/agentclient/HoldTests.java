@@ -3,16 +3,19 @@ package com.venfit.backend.agentclient;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.sun.net.httpserver.HttpServer;
 import com.venfit.backend.common.Access;
-import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.net.InetSocketAddress;
@@ -25,11 +28,15 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.HttpServerErrorException;
@@ -45,6 +52,7 @@ class HoldTests extends RfqApiTest {
 
     @Autowired Access access;
     @Autowired PlatformTransactionManager transactions;
+    @MockitoBean AgentTasks running;
     @TempDir Path directory;
 
     private final AgentRuns agent = mock(AgentRuns.class);
@@ -94,12 +102,38 @@ class HoldTests extends RfqApiTest {
                         Map.of("evalRunId", value("SELECT eval_run_id FROM venfit.eval_run")));
         verify(agent, times(2)).start(run, "VENDOR_RECOMMEND", UUID.fromString(LINE), input, true);
 
-        // 앞 보류의 알림이 늦게 와도 다시 시작한 실행을 멈추지 않는다
-        assertThatThrownBy(() -> finishes.finish(run, RunFinishes.Status.STOPPED, "BUYER_HOLD"))
-                .isInstanceOf(ApiException.class);
-        assertThat(state()).isEqualTo("RUNNING/null");
+        // 재개한 뒤에 멈췄다는 알림이 늦게 와도 다시 이어 간다
+        finishes.finish(run, RunFinishes.Status.STOPPED, "BUYER_HOLD");
+        assertThat(state()).isEqualTo("PENDING/null");
+        tasks.startNext();
+        verify(agent, times(3)).start(run, "VENDOR_RECOMMEND", UUID.fromString(LINE), input, true);
         finishes.finish(run, RunFinishes.Status.DONE, null);
         assertThat(count("eval_run WHERE status = 'DONE'")).isEqualTo(1);
+    }
+
+    /** 멈추라는 알림보다 먼저 끝난 실행은 재개를 기다리지 않고 끝낸다. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void acceptsAResultThatCrossedTheHold(boolean resumed) {
+        UUID run = recommendation();
+        tasks.startNext();
+        write(LINE_PATH + "/hold", key(), Map.of("reason", "x"));
+        if (resumed) {
+            write(LINE_PATH + "/resume", key(), Map.of("reason", "x"));
+        }
+        finishes.finish(run, RunFinishes.Status.DONE, null);
+        assertThat(state()).isEqualTo("DONE/null");
+        assertThat(count("eval_run WHERE status = 'DONE'")).isEqualTo(1);
+    }
+
+    @Test
+    void tellsTheAgentOncePerHold() {
+        UUID run = recommendation();
+        tasks.startNext();
+        String key = key();
+        write(LINE_PATH + "/hold", key, Map.of("reason", "x"));
+        write(LINE_PATH + "/hold", key, Map.of("reason", "x"));
+        verify(running, times(1)).stop(List.of(run));
     }
 
     @Test
@@ -219,6 +253,29 @@ class HoldTests extends RfqApiTest {
                 });
         assertThat(hold.get(10, TimeUnit.SECONDS).status()).isEqualTo(200);
         assertThat(state()).isEqualTo("STOPPED/BUYER_HOLD");
+    }
+
+    /** 대기 중인 실행을 고르는 사이에 커밋된 보류도 지킨다. */
+    @Test
+    void doesNotStartWhatWasHeldWhileChoosing() {
+        recommendation();
+        var spied = spy(jdbc);
+        var once = new AtomicBoolean();
+        doAnswer(
+                        call -> {
+                            String sql = call.getArgument(0);
+                            if (sql.contains("SET status = 'RUNNING'")
+                                    && once.compareAndSet(false, true)) {
+                                CompletableFuture.runAsync(() -> hold("HOLD")).join();
+                            }
+                            return call.callRealMethod();
+                        })
+                .when(spied)
+                .sql(anyString());
+        new AgentTasks(access, spied, transactions, json, agent).startNext();
+        assertThat(once).isTrue();
+        assertThat(state()).isEqualTo("PENDING/null");
+        verifyNoInteractions(agent);
     }
 
     @Test

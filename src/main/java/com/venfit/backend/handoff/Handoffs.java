@@ -1490,7 +1490,6 @@ public class Handoffs {
                 && Objects.equals(rec.erpRevision(), prev.revision());
     }
 
-    /** 보낼 견적이 아직 최신 유효 견적이고 값도 그대로인지. 선정한 뒤에도 정정할 견적의 값은 바뀔 수 있다. */
     private record ApprovedDraft(UUID draftId, boolean edited, String content) {}
 
     /** 승인한 뒤 전송하지 못했고 판이나 견적이 달라져 다시 승인해야 하는 전송 묶음. 유효기간이 지난 것만으로는 달라졌다고 보지 않는다. */
@@ -1521,6 +1520,7 @@ public class Handoffs {
                 .toList();
     }
 
+    /** 보낼 견적이 아직 최신 유효 견적이고 값도 그대로인지. 선정한 뒤에도 정정할 견적의 값은 바뀔 수 있다. */
     private boolean isStillLatestValid(Map<String, Object> quote, UUID tenantId) {
         return jdbc.sql(
                         """

@@ -25,7 +25,10 @@ class AgentHeldRuns implements HeldRuns {
     @Override
     public List<UUID> hold(UUID purchaseRequestId, UUID purchaseRequestLineId) {
         // 시작하는 중인 실행이 커밋될 때까지 기다려야 RUNNING으로 보인다
-        jdbc.sql("SELECT t.task_run_id " + inScope("'PENDING', 'RUNNING'") + " FOR UPDATE OF t")
+        jdbc.sql(
+                        "SELECT t.task_run_id "
+                                + inScope("'PENDING', 'RUNNING'")
+                                + " FOR NO KEY UPDATE OF t")
                 .param("tenant", access.tenantId())
                 .param("request", purchaseRequestId)
                 .param("line", purchaseRequestLineId)

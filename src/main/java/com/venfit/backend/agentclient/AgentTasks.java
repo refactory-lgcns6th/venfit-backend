@@ -54,6 +54,9 @@ class AgentTasks {
                           AND r.purchase_request_line_id IS NOT DISTINCT FROM h.purchase_request_line_id AND r.work_record_id > h.work_record_id))\
             """;
 
+    // 통지 메일은 삭제된 뒤에 쓴다. 삭제된 품목행은 보류를 풀 수 없어 보류도 보지 않는다
+    private static final String NOT_HELD = " AND (t.task = 'NOTICE_DRAFT' OR NOT " + HELD + ")\n";
+
     private final Access access;
     private final JdbcClient jdbc;
     private final TransactionTemplate tx;
@@ -88,28 +91,36 @@ class AgentTasks {
     private Optional<Start> next() {
         return jdbc.sql(
                         """
-                        WITH next AS (
-                            SELECT t.task_run_id FROM venfit.task_run t
-                            JOIN venfit.purchase_request_line l USING (tenant_id, purchase_request_line_id)
-                            JOIN venfit.purchase_request p ON p.tenant_id = t.tenant_id AND p.purchase_request_id = l.purchase_request_id
-                            WHERE t.tenant_id = :tenant AND t.task IN (:tasks)
-                              -- 통지 메일은 삭제된 뒤에 쓴다. 삭제된 품목행은 보류를 풀 수 없어 보류도 보지 않는다
-                              AND (t.task = 'NOTICE_DRAFT' OR (l.closed_at IS NULL AND p.deleted_at IS NULL
-                              AND NOT\s\
+                        SELECT t.task_run_id FROM venfit.task_run t
+                        JOIN venfit.purchase_request_line l USING (tenant_id, purchase_request_line_id)
+                        JOIN venfit.purchase_request p ON p.tenant_id = t.tenant_id AND p.purchase_request_id = l.purchase_request_id
+                        WHERE t.tenant_id = :tenant AND t.task IN (:tasks)
+                          AND (t.task = 'NOTICE_DRAFT' OR (l.closed_at IS NULL AND p.deleted_at IS NULL))
                         """
-                                + HELD
+                                + NOT_HELD
                                 + """
-                                      ))
-                                      AND (t.status = 'PENDING' OR (t.status = 'RUNNING' AND t.started_at IS NULL
-                                           AND t.updated_at < now() - interval '5 minutes'))
-                                    ORDER BY t.updated_at, t.task_run_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
-                                )
-                                UPDATE venfit.task_run t SET status = 'RUNNING', updated_at = now(), attempt_count = attempt_count + 1
-                                FROM next WHERE t.task_run_id = next.task_run_id
-                                RETURNING t.task_run_id, t.task, t.purchase_request_line_id, t.payload::text AS payload, t.attempt_count
+                                  AND (t.status = 'PENDING' OR (t.status = 'RUNNING' AND t.started_at IS NULL
+                                       AND t.updated_at < now() - interval '5 minutes'))
+                                ORDER BY t.updated_at, t.task_run_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
                                 """)
                 .param("tenant", access.tenantId())
                 .param("tasks", List.copyOf(INPUTS.keySet()))
+                .query(UUID.class)
+                .optional()
+                .flatMap(this::claim);
+    }
+
+    /** 고르는 사이에 커밋된 보류는 앞 조회에 보이지 않으므로 잠근 뒤 다시 본다. */
+    private Optional<Start> claim(UUID taskRunId) {
+        return jdbc.sql(
+                        """
+                        UPDATE venfit.task_run t SET status = 'RUNNING', updated_at = now(), attempt_count = attempt_count + 1
+                        FROM venfit.purchase_request_line l JOIN venfit.purchase_request p USING (purchase_request_id)
+                        WHERE t.task_run_id = :run AND l.purchase_request_line_id = t.purchase_request_line_id
+                        """
+                                + NOT_HELD
+                                + "RETURNING t.task_run_id, t.task, t.purchase_request_line_id, t.payload::text AS payload, t.attempt_count")
+                .param("run", taskRunId)
                 .query(Start.class)
                 .optional();
     }

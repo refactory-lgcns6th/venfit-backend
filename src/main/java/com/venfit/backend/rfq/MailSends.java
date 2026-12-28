@@ -744,7 +744,12 @@ class MailSends {
         try {
             mail = erp.mail(readToken, send.externalRef()).data();
         } catch (ApiException | RestClientException e) {
-            log.warn("견적요청 번호를 확인하지 못했다. 원인={}", e.getClass().getSimpleName());
+            log.warn(
+                    "견적요청 번호를 확인하지 못했다. executionId={} 원인={}",
+                    send.executionId(),
+                    e instanceof ApiException failure
+                            ? failure.code()
+                            : e.getClass().getSimpleName());
             return;
         }
         if (status(mail) == ExecutionStatus.SUCCEEDED

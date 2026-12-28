@@ -159,6 +159,10 @@ class MailTests {
                     return;
                 }
                 if (path.equals(DRAFT + "/7")) {
+                    if (documentState.equals("503")) {
+                        reply(ex, 503, "{}");
+                        return;
+                    }
                     String document =
                             DOC.formatted(documentState)
                                     .replace(
@@ -415,8 +419,8 @@ class MailTests {
     @Test
     void theRfqNumberIsReturnedOnlyWhenPublished() throws Exception {
         documentState = "accepted";
-        // 조회 실패(404, 503)와 빈 응답도 발행을 확인하지 못한 것일 뿐, 메일은 나갔다.
-        for (String state : List.of("InPreparation", "Cancelled", "404", "503", "")) {
+        // 조회 실패(403, 404, 503)와 빈 응답도 발행을 확인하지 못한 것일 뿐, 메일은 나갔다.
+        for (String state : List.of("InPreparation", "Cancelled", "403", "404", "503", "")) {
             lifecycle = state;
             mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
                     .andExpect(status().isOk())
@@ -428,6 +432,11 @@ class MailTests {
         mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
+        // 메일 문서를 조회하지 못하면 나갔는지 알 수 없다.
+        documentState = "503";
+        mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("MAIL_UNAVAILABLE"));
         assertEquals(List.of(), posts);
     }
 

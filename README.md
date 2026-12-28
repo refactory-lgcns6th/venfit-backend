@@ -119,6 +119,7 @@
 
 - `bootTestRun`에서는 `AGENT_API_URL`이 없으면 시험 코드의 `MockAgent`가 답한다. 운영 이미지에는 들어가지 않는다.
 - 같은 `clientMessageId`를 다시 받으면 저장한 답변을 보낸다. 실패한 실행만 같은 `taskRunId`로 다시 시작한다.
+- 마지막 메시지(없으면 대화를 만든 때)에서 90일이 지난 대화는 410 `RETENTION_EXPIRED`다. 이미 받은 답변도 다시 주지 않는다.
 - 화면이 연결을 끊어도 답변은 끝까지 받아 저장한다. 답변 도중 에이전트가 실패하면 `turn.completed` 없이 끝난다.
 
 ## 도구 API

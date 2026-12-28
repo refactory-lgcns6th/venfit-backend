@@ -62,6 +62,7 @@ class ChatTurns {
         }
     }
 
+    /** 보존 기간은 마지막 메시지부터 센다. expiresAt은 메시지를 보내지 않았을 때의 만료 시각이고, 보낼 때마다 늦춰진다. */
     record Session(UUID conversationId, Channel channel, Instant expiresAt) {}
 
     /** attempt가 0이면 이 요청이 시작한 실행이 아니다. */
@@ -75,7 +76,7 @@ class ChatTurns {
     /** 끝난 답변. events는 message.delta와 시작·종료를 뺀 나머지다. */
     record Answer(String text, List<AgentChat.Event> events) {}
 
-    private record Conversation(String channel, String status) {}
+    private record Conversation(String channel, String status, boolean expired) {}
 
     private record Run(
             UUID taskRunId, String status, String question, int attemptCount, boolean overdue) {}
@@ -104,12 +105,18 @@ class ChatTurns {
         // 같은 대화의 요청을 한 줄로 세운다. 같은 메시지가 동시에 와도 실행은 하나다.
         Conversation conversation =
                 jdbc.sql(
-                                "SELECT channel, status FROM venfit.conversation WHERE conversation_id = ? AND tenant_id = ? AND emp_no = ? FOR UPDATE")
-                        .params(conversationId, access.tenantId(), user.empNo())
+                                """
+                                SELECT channel, status, COALESCE(last_turn_at, created_at) <= now() - make_interval(days => ?) AS expired
+                                FROM venfit.conversation WHERE conversation_id = ? AND tenant_id = ? AND emp_no = ? FOR UPDATE\
+                                """)
+                        .params(RETENTION_DAYS, conversationId, access.tenantId(), user.empNo())
                         .query(Conversation.class)
                         .optional()
                         .filter(c -> user.roles().contains(Channel.valueOf(c.channel()).role))
                         .orElseThrow(RfqLines::notFound);
+        if (conversation.expired()) {
+            throw new ApiException(ErrorCode.RETENTION_EXPIRED, "보존 기간이 지난 대화입니다. 새 대화를 시작해 주세요.");
+        }
         // clientMessageId를 둘 칸이 없어 언제나 같은 턴 번호가 나오게 한다.
         UUID turnId =
                 UUID.nameUUIDFromBytes(

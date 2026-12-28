@@ -348,6 +348,34 @@ class ChatTests {
     }
 
     @Test
+    void expiredConversationTakesNoMessage() throws Exception {
+        String conversation = open();
+        String id = UUID.randomUUID().toString();
+        // 오래전에 만들었어도 마지막 메시지가 보존 기간 안이면 이어서 쓴다.
+        age(
+                "created_at = now() - interval '200 days', last_turn_at = now() - interval '89 days 23 hours'");
+        assertThat(send(conversation, id, TEXT).getContentAsString()).contains("turn.completed");
+
+        age("last_turn_at = now() - interval '90 days'");
+        assertThat(code(send(conversation, UUID.randomUUID().toString(), TEXT)))
+                .isEqualTo("410 RETENTION_EXPIRED");
+        assertThat(code(send(conversation, id, TEXT))).isEqualTo("410 RETENTION_EXPIRED");
+        assertThat(messages(conversation)).hasSize(2);
+        assertThat(statuses()).containsExactly("DONE");
+        assertThat(AGENT.calls).hasSize(1);
+        login("M20102", Role.REQUESTER);
+        assertThat(code(send(conversation, id, TEXT))).isEqualTo("404 NOT_FOUND");
+
+        // 메시지를 보낸 적이 없으면 만든 때부터 센다.
+        login("M20101", Role.REQUESTER);
+        String unused = open();
+        age("created_at = now() - interval '90 days', last_turn_at = NULL");
+        assertThat(code(send(unused, UUID.randomUUID().toString(), TEXT)))
+                .isEqualTo("410 RETENTION_EXPIRED");
+        assertThat(messages(unused)).isEmpty();
+    }
+
+    @Test
     void badRequestsLeaveNothing() throws Exception {
         String conversation = open();
         String path = "/api/v1/chat/sessions/" + conversation + "/messages";
@@ -367,6 +395,10 @@ class ChatTests {
 
     private static void login(String empNo, Role... roles) {
         TempCommon.user = new CurrentUser(empNo, Set.of(roles));
+    }
+
+    private void age(String columns) {
+        jdbc.sql("UPDATE venfit.conversation SET " + columns).update();
     }
 
     private static String key() {

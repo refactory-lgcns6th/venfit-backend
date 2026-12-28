@@ -45,6 +45,7 @@ class Approvals {
                                WHEN d.kind = 'RFQ_MAIL' THEN true
                                WHEN l.selected THEN false
                                WHEN d.kind = 'NEGO_TARGET' THEN v.status = 'NEGOTIATING'
+                               WHEN d.kind = 'NEGOTIATION_MAIL' THEN NOT (n.price_cut_requested AND n.legal_review IS NULL)
                                WHEN d.kind = 'REMINDER_MAIL' THEN v.status IN ('REPLY_WAIT', 'REPLY_CHECK_WAIT') AND v.reply_deadline > now() AND NOT\s\
                     """
                     + ReplyCollector.UNLINKED

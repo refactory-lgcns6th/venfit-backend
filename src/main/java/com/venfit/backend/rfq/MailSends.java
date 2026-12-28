@@ -744,7 +744,14 @@ class MailSends {
         }
         requireUnknown(send);
 
-        String knownId = send.externalRef() != null ? send.externalRef() : request.messageId();
+        String entered = send.externalRef() == null ? request.messageId() : null;
+        // VDF의 메일 번호는 숫자이고, 도담은 요청 키가 메일 번호다.
+        if (entered != null
+                && !entered.matches("[1-9][0-9]{0,17}")
+                && !entered.equalsIgnoreCase(send.requestKey())) {
+            throw invalid("이 메일의 번호가 아닙니다. ERP나 메일함에서 확인한 번호를 입력해 주세요.");
+        }
+        String knownId = send.externalRef() != null ? send.externalRef() : entered;
         MailResult found = null;
         String lookup;
         try {
@@ -753,28 +760,31 @@ class MailSends {
                             .data();
             lookup = found == null || found.status() == null ? "UNKNOWN" : found.status();
         } catch (ApiException e) {
+            if (e.code() == ErrorCode.AUTH_REQUIRED || e.code() == ErrorCode.ERP_FORBIDDEN) {
+                throw e;
+            }
             // VDF는 메일 번호가 아닌 요청 키로 물으면 422다.
-            lookup =
-                    e.code() == ErrorCode.NOT_FOUND || e.code() == ErrorCode.VALIDATION_FAILED
-                            ? "NOT_FOUND"
-                            : "UNAVAILABLE";
+            if (e.code() != ErrorCode.NOT_FOUND && e.code() != ErrorCode.VALIDATION_FAILED) {
+                throw lookupFailed();
+            }
+            lookup = "NOT_FOUND";
         } catch (RestClientException e) {
-            lookup = "UNAVAILABLE";
+            throw lookupFailed();
         }
 
         ExecutionStatus status = status(found);
         MailResult mail = found;
-        if (status == ExecutionStatus.UNKNOWN) {
+        if (entered != null) {
+            requireSameMail(send, found, status);
+        }
+        if (status == ExecutionStatus.SUCCEEDED && found.sentAt() == null) {
+            mail = new MailResult(found.messageId(), "SENT", found.rfqNo(), request.sentAt());
+        } else if (status == ExecutionStatus.UNKNOWN) {
             if (request.resolution() == Resolution.CONFIRMED_SENT) {
                 requireSentNumber(send, knownId, lookup);
                 status = ExecutionStatus.SUCCEEDED;
                 mail = new MailResult(knownId, "SENT", null, request.sentAt());
             } else {
-                if ("UNAVAILABLE".equals(lookup)) {
-                    // 나간 메일을 발송되지 않음으로 풀면 다시 승인할 때 두 번 나간다.
-                    throw new ApiException(
-                            ErrorCode.MAIL_UNAVAILABLE, "ERP에서 발송 결과를 확인하지 못했습니다. 다시 시도해 주세요.");
-                }
                 status = ExecutionStatus.NOT_PROCESSED;
                 mail = null;
             }
@@ -798,9 +808,6 @@ class MailSends {
             if (input.sentAt() == null || input.sentAt().isAfter(OffsetDateTime.now())) {
                 throw invalid("확인한 발송 시각이 필요하고 지금보다 늦을 수 없습니다.");
             }
-            if (messageId != null && !messageId.matches("[0-9A-Za-z]{1,64}")) {
-                throw invalid("메일 번호의 형식이 맞지 않습니다.");
-            }
         } else if (messageId != null || input.sentAt() != null) {
             throw invalid("발송되지 않은 메일에는 메일 번호와 발송 시각을 넣을 수 없습니다.");
         } else if (!Boolean.TRUE.equals(input.documentClosed())) {
@@ -808,6 +815,24 @@ class MailSends {
         }
         return new Resolve(
                 input.resolution(), messageId, input.sentAt(), input.documentClosed(), note);
+    }
+
+    /** 확인하지 못한 채 풀면 나간 메일을 두 번 보내거나, ERP가 준 견적요청 번호를 잃는다. */
+    private static ApiException lookupFailed() {
+        return new ApiException(
+                ErrorCode.MAIL_UNAVAILABLE, "ERP에서 발송 결과를 확인하지 못했습니다. 조회가 되면 다시 시도해 주세요.");
+    }
+
+    /** 담당자가 적은 번호는 다른 메일의 것일 수 있다. 실패한 메일의 번호를 받으면 나간 메일을 다시 승인할 수 있게 된다. */
+    private static void requireSameMail(Send send, MailResult found, ExecutionStatus status) {
+        boolean otherRfq =
+                found != null
+                        && found.rfqNo() != null
+                        && send.erpRfqNo() != null
+                        && !found.rfqNo().equals(send.erpRfqNo());
+        if (status == ExecutionStatus.FAILED || otherRfq) {
+            throw invalid("입력한 번호의 메일이 이 발송과 맞지 않습니다. 번호를 다시 확인해 주세요.");
+        }
     }
 
     private static ApiException invalid(String message) {
@@ -851,7 +876,8 @@ class MailSends {
                 return raced.get();
             }
             requireUnknown(owned(before.executionId()));
-            if (status == ExecutionStatus.SUCCEEDED && recorded(mail.messageId())) {
+            if (status == ExecutionStatus.SUCCEEDED
+                    && usedElsewhere(mail.messageId(), before.executionId())) {
                 throw invalid("다른 메일에 이미 쓰인 메일 번호입니다.");
             }
             settle(
@@ -891,10 +917,16 @@ class MailSends {
         });
     }
 
-    private boolean recorded(String messageId) {
+    private boolean usedElsewhere(String messageId, UUID executionId) {
         return jdbc.sql(
-                        "SELECT EXISTS (SELECT 1 FROM venfit.mail_message WHERE tenant_id = ? AND mailbox_id = ? AND message_id = ?)")
-                .params(access.tenantId(), mailboxId, messageId)
+                        """
+                        SELECT EXISTS (SELECT 1 FROM venfit.mail_message WHERE tenant_id = :tenant AND mailbox_id = :mailbox AND message_id = :id)
+                            OR EXISTS (SELECT 1 FROM venfit.execution WHERE tenant_id = :tenant AND action = 'MAIL_SEND' AND external_ref = :id AND execution_id <> :execution)\
+                        """)
+                .param("tenant", access.tenantId())
+                .param("mailbox", mailboxId)
+                .param("id", messageId)
+                .param("execution", executionId)
                 .query(Boolean.class)
                 .single();
     }

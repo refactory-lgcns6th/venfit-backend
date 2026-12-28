@@ -3,6 +3,7 @@ package com.venfit.backend.rfq;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.temp.TempCommon;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -126,16 +127,71 @@ class MailResolveTests extends RfqApiTest {
         assertStillUnknown();
     }
 
+    /** 조회되지 않을 때 풀면 두 번 보내거나 ERP의 견적요청 번호를 잃는다. */
     @Test
-    void notSentIsRefusedWhileTheErpIsDown() {
+    void nothingIsResolvedWhileTheErpCannotTell() {
         String execution = lost(draft());
-        ADAPTER.result = "DOWN";
-        var reply = resolve(execution, key(), NOT_SENT);
-        assertThat(reply.status()).isEqualTo(503);
-        assertThat(reply.code()).isEqualTo("MAIL_UNAVAILABLE");
+        for (var expected :
+                Map.of("DOWN", "MAIL_UNAVAILABLE", "403 ERP_FORBIDDEN", "ERP_FORBIDDEN")
+                        .entrySet()) {
+            ADAPTER.result = expected.getKey();
+            for (var body : List.of(NOT_SENT, sent("7"))) {
+                assertThat(resolve(execution, key(), body).code()).isEqualTo(expected.getValue());
+            }
+        }
+        ADAPTER.result = "SENT";
+        TempCommon.loginEnded = true;
+        try {
+            assertThat(resolve(execution, key(), NOT_SENT).code()).isEqualTo("AUTH_REQUIRED");
+        } finally {
+            TempCommon.loginEnded = false;
+        }
         assertStillUnknown();
+    }
+
+    /** VDF처럼 보낸 시각을 주지 않으면 담당자가 확인한 시각을 쓴다. */
+    @Test
+    void theConfirmedTimeIsUsedWhenTheErpHasNone() {
+        String execution = lost(draft());
+        ADAPTER.noSentAt = true;
         assertThat(resolve(execution, key(), sent("7")).data().path("status").asString())
                 .isEqualTo("SUCCEEDED");
+        assertThat(
+                        count(
+                                "rfq_vendor WHERE sent_at = '2026-12-26T05:00:00Z' AND erp_rfq_no = '7000000007'"))
+                .isEqualTo(1);
+    }
+
+    /** 잘못 적은 번호의 실패를 이 메일의 실패로 보면 나간 메일을 다시 승인할 수 있게 된다. */
+    @Test
+    void theFailureOfAnEnteredNumberIsNotTrusted() {
+        String execution = lost(draft());
+        ADAPTER.result = "FAILED";
+        assertThat(resolve(execution, key(), sent("7")).code()).isEqualTo("VALIDATION_FAILED");
+        assertStillUnknown();
+    }
+
+    @Test
+    void theNumberOfAnotherUnknownMailIsRefused() {
+        var vendors = request(1014L, 1001L);
+        ADAPTER.send = "UNKNOWN";
+        unknown(draft(vendors.getFirst(), "견적 요청"));
+        String execution = lost(draft(vendors.getLast(), "견적 요청"));
+        assertThat(resolve(execution, key(), sent("1")).code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(count("execution WHERE status = 'UNKNOWN'")).isEqualTo(2);
+    }
+
+    /** 도담은 요청 키가 메일 번호라 다른 번호는 이 메일의 것이 아니다. */
+    @Test
+    void dodamAcceptsOnlyTheRequestKey() {
+        String execution = lost(draft());
+        ADAPTER.dodam = true;
+        assertThat(resolve(execution, key(), sent(key())).code()).isEqualTo("VALIDATION_FAILED");
+        assertStillUnknown();
+        String number = value("SELECT request_key FROM venfit.execution");
+        var reply = resolve(execution, key(), sent(number));
+        assertThat(reply.data().path("status").asString()).isEqualTo("SUCCEEDED");
+        assertThat(reply.data().path("messageId").asString()).isEqualTo(number);
     }
 
     @ParameterizedTest

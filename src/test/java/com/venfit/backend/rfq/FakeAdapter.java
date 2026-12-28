@@ -59,6 +59,9 @@ public class FakeAdapter {
     /** A-11의 상태 */
     volatile String result;
 
+    /** VDF의 A-11은 보낸 시각을 주지 않는다. */
+    volatile boolean noSentAt;
+
     volatile boolean supplierDown;
     volatile boolean registered;
     volatile boolean tradable;
@@ -123,6 +126,7 @@ public class FakeAdapter {
         inbox.clear();
         send = "SENT";
         result = "SENT";
+        noSentAt = false;
         supplierDown = false;
         registered = true;
         tradable = true;
@@ -276,6 +280,8 @@ public class FakeAdapter {
             inbox(ex);
         } else if (result.equals("DOWN")) {
             error(ex, 503, "MAIL_UNAVAILABLE");
+        } else if (result.startsWith("4")) {
+            error(ex, Integer.parseInt(result.split(" ")[0]), result.split(" ")[1]);
         } else if (last.length() == 32 && !dodam) {
             error(ex, 422, "VALIDATION_FAILED"); // VDF는 요청 키로 메일을 찾지 못한다
         } else if (last.length() == 32 && !sent.containsKey(last)) {
@@ -291,7 +297,7 @@ public class FakeAdapter {
                             + result
                             + "\""
                             + rfqNoField
-                            + ",\"sentAt\":\"2026-12-26T01:02:03Z\"}");
+                            + (noSentAt ? "}" : ",\"sentAt\":\"2026-12-26T01:02:03Z\"}"));
         }
     }
 

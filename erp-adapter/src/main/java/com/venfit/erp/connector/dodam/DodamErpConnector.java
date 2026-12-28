@@ -223,8 +223,15 @@ class DodamErpConnector implements ErpConnector {
         } else {
             condition = Map.of("ready", false, "reason", "NOT_APPROVED");
         }
+        String buyer = nullableText(doc, "buyer_emp_no");
         return new PrDetail(
-                prNo, status, lines, closed, latestEvent(doc, config.timeZone()), condition);
+                prNo,
+                buyer == null || buyer.isBlank() ? null : buyer,
+                status,
+                lines,
+                closed,
+                latestEvent(doc, config.timeZone()),
+                condition);
     }
 
     @Override

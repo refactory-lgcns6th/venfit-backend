@@ -38,6 +38,11 @@ public interface VdfApi {
         return result.rows();
     }
 
+    /** VDF는 견적요청 머리를 번호로만 조회하게 한다. */
+    @GetExchange(ODATA + "/API_RFQ_PROCESS_SRV/A_RequestForQuotation('{rfqNo}')")
+    JsonNode rfq(
+            @PathVariable String rfqNo, @RequestHeader(HttpHeaders.AUTHORIZATION) String bearer);
+
     @GetExchange(ODATA + "/{service}")
     ResponseEntity<Void> fetchCsrf(
             @PathVariable String service,

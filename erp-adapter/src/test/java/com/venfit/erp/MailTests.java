@@ -173,6 +173,17 @@ class MailTests {
                     reply(ex, 404, "{}");
                     return;
                 }
+                if (path.contains("/A_RequestForQuotation(")
+                        || path.endsWith("/A_RequestForQuotation")) {
+                    if (lifecycle.isEmpty()) {
+                        reply(ex, 200, "{\"d\":{}}");
+                    } else if (path.endsWith("('7000000107')") && !lifecycle.matches("[0-9]+")) {
+                        reply(ex, 200, "{\"d\":{\"RFQLifecycleStatus\":\"" + lifecycle + "\"}}");
+                    } else {
+                        reply(ex, lifecycle.equals("503") ? 503 : 404, "{}");
+                    }
+                    return;
+                }
                 String rows;
                 if (path.endsWith("/A_PurchaseRequisitionItem")) {
                     rows =
@@ -180,15 +191,6 @@ class MailTests {
                             [{"PurchaseRequisitionItem":"00001","IsDeleted":"","ProcurementStatus":"%s"}]
                             """
                                     .formatted(approved ? "Approved" : "Awaiting Approval");
-                } else if (path.endsWith("/A_RequestForQuotation")) {
-                    if (lifecycle == null) {
-                        reply(ex, 503, "{}");
-                        return;
-                    }
-                    rows =
-                            lifecycle.isEmpty()
-                                    ? "[]"
-                                    : "[{\"RFQLifecycleStatus\":\"" + lifecycle + "\"}]";
                 } else if (path.endsWith("/A_RequestForQuotationBidder")) {
                     rows = "[{\"Supplier\":\"V01\"}]";
                 } else {
@@ -410,7 +412,7 @@ class MailTests {
     @Test
     void theRfqNumberIsReturnedOnlyWhenPublished() throws Exception {
         documentState = "accepted";
-        for (String state : List.of("InPreparation", "Cancelled", "")) {
+        for (String state : List.of("InPreparation", "Cancelled")) {
             lifecycle = state;
             mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
                     .andExpect(status().isOk())
@@ -418,10 +420,12 @@ class MailTests {
                     .andExpect(jsonPath("$.data.requestKey").value(KEY))
                     .andExpect(jsonPath("$.data.rfqNo").doesNotExist());
         }
-        lifecycle = null;
-        mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.error.code").value("MAIL_UNAVAILABLE"));
+        for (String error : List.of("404", "503", "")) {
+            lifecycle = error;
+            mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.error.code").value("MAIL_UNAVAILABLE"));
+        }
         assertEquals(List.of(), posts);
     }
 

@@ -354,14 +354,16 @@ class VdfMailConnector implements MailConnector {
 
     /** 메일은 나갔지만 발행되지 않은 견적요청이 있다. 그 번호로는 견적을 전송할 수 없다. */
     private boolean published(String auth, String rfqNo) {
-        return vdf
-                .read(
-                        "API_RFQ_PROCESS_SRV",
-                        "A_RequestForQuotation",
-                        auth,
-                        equal("RequestForQuotation", rfqNo))
-                .stream()
-                .anyMatch(rfq -> "Published".equals(rfq.get("RFQLifecycleStatus")));
+        JsonNode rfq;
+        try {
+            rfq = vdf.rfq(rfqNo, auth);
+        } catch (HttpClientErrorException.NotFound e) {
+            throw unavailable(); // 메일은 있으므로 메일의 404로 답하지 않는다
+        }
+        if (rfq == null) {
+            throw unavailable();
+        }
+        return "Published".equals(field(rfq.path("d"), "RFQLifecycleStatus"));
     }
 
     private List<Map<String, Object>> contacts(String auth, String supplier) {

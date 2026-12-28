@@ -45,18 +45,18 @@ public class RfqSuppliers {
                 .single();
     }
 
-    /** 견적요청 전의 업체. 이 품목행에서 가장 최근에 평가한 번호를 먼저 쓰고, 나머지는 위와 같다. */
+    /** 견적요청 전의 업체. 이 품목행에서 가장 최근에 평가한 번호를 먼저 쓰고, 나머지는 위와 같다. 평가한 업체는 공통 자료에서 빠졌어도 찾는다. */
     public String bizNo(UUID purchaseRequestLineId, long vendorId) {
         return jdbc.sql(
                         """
                         SELECT COALESCE((SELECT c.business_reg_no FROM venfit.eval_candidate c JOIN venfit.eval_run e ON e.eval_run_id = c.eval_run_id
-                                         WHERE e.purchase_request_line_id = ? AND c.vendor_id = v.vendor_id AND c.business_reg_no IS NOT NULL
-                                         ORDER BY e.created_at DESC LIMIT 1),
+                                         WHERE e.purchase_request_line_id = :line AND c.vendor_id = :vendor ORDER BY e.created_at DESC LIMIT 1),
                                         (SELECT min(b.registration_no) FROM common_mirror.business_registration b
-                                         WHERE b.vendor_id = v.vendor_id HAVING count(*) = 1), '')
-                        FROM common_mirror.vendor v WHERE v.vendor_id = ?\
+                                         WHERE b.vendor_id = :vendor HAVING count(*) = 1),
+                                        (SELECT '' FROM common_mirror.vendor v WHERE v.vendor_id = :vendor))\
                         """)
-                .params(purchaseRequestLineId, vendorId)
+                .param("line", purchaseRequestLineId)
+                .param("vendor", vendorId)
                 .query(String.class)
                 .optional()
                 .orElseThrow(RfqLines::notFound);

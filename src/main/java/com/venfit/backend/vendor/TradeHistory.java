@@ -69,8 +69,7 @@ class TradeHistory {
                     ErrorCode.INVALID_QUERY, "사업자등록번호는 숫자 10자리입니다.", List.of("businessRegNo"));
         }
         if (itemCode != null && itemCode.isBlank()) {
-            throw new ApiException(
-                    ErrorCode.INVALID_QUERY, "품목 코드가 비어 있습니다.", List.of("itemCode"));
+            throw new ApiException(ErrorCode.INVALID_QUERY, "품목 코드가 비어 있습니다.", List.of("itemCode"));
         }
         String token;
         Supplier supplier;

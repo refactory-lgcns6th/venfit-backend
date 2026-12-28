@@ -10,6 +10,7 @@ import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.purchase.PurchaseRequestDetails.Line;
+import com.venfit.backend.purchase.PurchaseRequestDetails.NextAction;
 import com.venfit.backend.purchase.PurchaseRequestDetails.Stage;
 import com.venfit.backend.purchase.PurchaseRequestDetails.Viewer;
 import com.venfit.backend.temp.TempCommon;
@@ -247,6 +248,7 @@ class PurchaseRequestDetailsTests {
                         "erpScope",
                         "erpDocStatus",
                         "lines",
+                        "nextActions",
                         "asOf");
         assertThat(body.path("erpScope").asString()).isEqualTo("IC");
         var line = body.path("lines").path(0);
@@ -275,8 +277,16 @@ class PurchaseRequestDetailsTests {
         assertThat(line.path("erpItemCode").asString()).isEqualTo("MAT-100110");
         assertThat(line.path("lineStatus").asString()).isEqualTo("REGISTERED");
         assertThat(line.path("evalRunStatus").asString()).isEqualTo("RANKING");
-        assertThat(line.path("rfqVendorStatuses").toString())
-                .isEqualTo("[\"QUOTED\",\"DECLINED\"]");
+        var vendors = line.path("rfqVendorStatuses");
+        assertThat(vendors.size()).isEqualTo(2);
+        assertThat(vendors.path(0).propertyNames())
+                .containsExactlyInAnyOrder("rfqVendorId", "vendorId", "vendorName", "status");
+        assertThat(vendors.path(0).path("rfqVendorId").asString())
+                .isEqualTo(vendor(1014).toString());
+        assertThat(vendors.path(0).path("vendorId").asLong()).isEqualTo(1014);
+        assertThat(vendors.path(0).path("vendorName").asString()).isEqualTo("유니진공");
+        assertThat(vendors.path(0).path("status").asString()).isEqualTo("QUOTED");
+        assertThat(vendors.path(1).path("status").asString()).isEqualTo("DECLINED");
         assertThat(line.path("latestComparisonVersionNo").asInt()).isEqualTo(2);
         assertThat(line.path("erpTransferStatus").asString()).isEqualTo("DONE");
 
@@ -289,6 +299,123 @@ class PurchaseRequestDetailsTests {
 
         transfer("APPROVAL_WAIT");
         assertThat(details.lines(PR).getFirst().erpTransferStatus()).isEqualTo("APPROVAL_WAIT");
+    }
+
+    @Test
+    void rfqTargetsAreChosenUntilConfirmed() {
+        assertThat(actions()).containsExactly(action("SELECT_RFQ_TARGET", LINE));
+        UUID rfq = rfq();
+        UUID vendor = rfqVendor(rfq, 1014, "SELECTED");
+        assertThat(actions()).containsExactly(action("SELECT_RFQ_TARGET", LINE));
+        jdbc.sql("UPDATE venfit.rfq_vendor SET sent_at = now() WHERE rfq_vendor_id = ?")
+                .param(vendor)
+                .update();
+        assertThat(actions()).isEmpty();
+
+        jdbc.sql("DELETE FROM venfit.rfq_vendor").update();
+        jdbc.sql("UPDATE venfit.eval_candidate SET shown_round = NULL").update();
+        assertThat(actions()).isEmpty();
+    }
+
+    @Test
+    void eachMailDraftWaitingForApprovalIsAnAction() {
+        UUID rfq = rfq();
+        UUID first = rfqVendor(rfq, 1014, "REPLY_WAIT");
+        UUID second = rfqVendor(rfq, 1001, "SELECTED");
+        sent(first);
+        UUID reminder = draft("REMINDER_MAIL", first, "APPROVAL_WAIT");
+        UUID request = draft("RFQ_MAIL", second, "APPROVAL_WAIT");
+        draft("REINQUIRY_MAIL", first, "WRITING");
+        assertThat(actions())
+                .containsExactlyInAnyOrder(
+                        action("APPROVE_MAIL", reminder), action("APPROVE_MAIL", request));
+
+        // 회신이 오면 독촉은 보낼 수 없고, 결과를 모르는 메일은 다시 승인하지 못한다.
+        jdbc.sql("UPDATE venfit.rfq_vendor SET status = 'QUOTE_REVIEW' WHERE rfq_vendor_id = ?")
+                .param(first)
+                .update();
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.execution (tenant_id, action, target_type, target_id, request_key, payload_hash, status, started_at)
+                        VALUES (?, 'MAIL_SEND', 'DRAFT_VERSION', ?, 'unknown', 'h', 'UNKNOWN', now())\
+                        """)
+                .params(TENANT, version(request))
+                .update();
+        assertThat(actions()).isEmpty();
+    }
+
+    @Test
+    void onlyTheLatestNegotiationTargetIsApproved() {
+        UUID vendor = rfqVendor(rfq(), 1014, "NEGOTIATING");
+        sent(vendor);
+        UUID target = draft("NEGO_TARGET", vendor, "APPROVAL_WAIT");
+        jdbc.sql(
+                        "INSERT INTO venfit.draft_version (tenant_id, draft_id, version_no, content, payload_hash) VALUES (?, ?, 2, '{}', 'h2')")
+                .params(TENANT, target)
+                .update();
+        jdbc.sql("UPDATE venfit.draft SET current_version_no = 2").update();
+        assertThat(actions())
+                .containsExactly(action("APPROVE_NEGOTIATION_TARGET", version(target)));
+
+        status(target, "CONDITION_WAIT");
+        assertThat(actions()).isEmpty();
+        status(target, "APPROVAL_WAIT");
+        jdbc.sql("UPDATE venfit.rfq_vendor SET status = 'QUOTED'").update();
+        assertThat(actions()).isEmpty();
+    }
+
+    @Test
+    void firstTransferIsApprovedWithTheSelection() {
+        UUID vendor = rfqVendor(rfq(), 1014, "QUOTED");
+        sent(vendor);
+        UUID review = review(vendor);
+        assertThat(actions()).isEmpty();
+        UUID bundle = transfer("APPROVAL_WAIT");
+        assertThat(actions()).isEmpty();
+        jdbc.sql("UPDATE venfit.draft SET quote_comparison_id = ?").param(review).update();
+        assertThat(actions()).containsExactly(action("SELECT_VENDOR", LINE));
+        assertThat(details.lines(PR).getFirst().selection()).isNull();
+
+        jdbc.sql("UPDATE venfit.quote_comparison_row SET meets_required = false").update();
+        assertThat(actions()).isEmpty();
+
+        jdbc.sql(
+                        """
+                        UPDATE venfit.quote_comparison SET status = 'CONFIRMED', selected_rfq_vendor_id = ?, selected_quote_id = (SELECT quote_id FROM venfit.quote),
+                               selection_reason = '납기', selected_by = 'P20101', selected_at = now()\
+                        """)
+                .param(vendor)
+                .update();
+        status(bundle, "EXECUTING");
+        // 선정한 뒤에는 업체를 고르기 위한 메일을 더 보내지 않는다.
+        draft("REINQUIRY_MAIL", vendor, "APPROVAL_WAIT");
+        assertThat(actions()).isEmpty();
+        assertThat(details.lines(PR).getFirst().selection())
+                .isEqualTo(new PurchaseRequestDetails.Selection(vendor, 1014, "유니진공"));
+
+        status(bundle, "CORRECTION_WAIT");
+        assertThat(actions()).isEmpty();
+        status(bundle, "APPROVAL_WAIT");
+        assertThat(actions()).containsExactly(action("APPROVE_ERP_TRANSFER", bundle));
+    }
+
+    @Test
+    void heldLinesHaveNoActionAndClosedLinesOnlyNotices() {
+        UUID vendor = rfqVendor(rfq(), 1014, "SELECTED");
+        UUID request = draft("RFQ_MAIL", vendor, "APPROVAL_WAIT");
+        UUID notice = draft("NOTICE_MAIL", vendor, "APPROVAL_WAIT");
+        assertThat(actions())
+                .containsExactlyInAnyOrder(
+                        action("SELECT_RFQ_TARGET", LINE),
+                        action("APPROVE_MAIL", request),
+                        action("APPROVE_MAIL", notice));
+        record("HOLD", null);
+        assertThat(actions()).isEmpty();
+        record("RESUME", null);
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED'")
+                .update();
+        assertThat(actions()).containsExactly(action("APPROVE_MAIL", notice));
     }
 
     @Test
@@ -350,6 +477,79 @@ class PurchaseRequestDetailsTests {
                 .single();
     }
 
+    private List<NextAction> actions() {
+        return details.buyerDetail(PR, null).nextActions();
+    }
+
+    private static NextAction action(String type, UUID target) {
+        return new NextAction(type, target, LINE);
+    }
+
+    private UUID vendor(long vendorId) {
+        return jdbc.sql("SELECT rfq_vendor_id FROM venfit.rfq_vendor WHERE vendor_id = ?")
+                .param(vendorId)
+                .query(UUID.class)
+                .single();
+    }
+
+    private UUID rfqVendor(UUID rfqId, long vendorId, String status) {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.rfq_vendor (tenant_id, rfq_id, vendor_id, selected_by, selected_at, reply_deadline, status)
+                        VALUES (?, ?, ?, 'P20101', now(), now() + interval '1 day', ?) RETURNING rfq_vendor_id\
+                        """)
+                .params(TENANT, rfqId, vendorId, status)
+                .query(UUID.class)
+                .single();
+    }
+
+    private void sent(UUID rfqVendorId) {
+        jdbc.sql("UPDATE venfit.rfq_vendor SET sent_at = now() WHERE rfq_vendor_id = ?")
+                .param(rfqVendorId)
+                .update();
+    }
+
+    private UUID draft(String kind, UUID rfqVendorId, String status) {
+        UUID draft =
+                jdbc.sql(
+                                "INSERT INTO venfit.draft (tenant_id, kind, rfq_vendor_id, status, current_version_no) VALUES (?, ?, ?, ?, 1) RETURNING draft_id")
+                        .params(TENANT, kind, rfqVendorId, status)
+                        .query(UUID.class)
+                        .single();
+        addVersion(draft);
+        return draft;
+    }
+
+    /** 초안의 최신 판. */
+    private UUID version(UUID draftId) {
+        return jdbc.sql(
+                        "SELECT draft_version_id FROM venfit.draft_version WHERE draft_id = ? ORDER BY version_no DESC LIMIT 1")
+                .param(draftId)
+                .query(UUID.class)
+                .single();
+    }
+
+    /** 고를 수 있는 업체 한 곳이 있는 최종 검토판. */
+    private UUID review(UUID rfqVendorId) {
+        return jdbc.sql(
+                        """
+                        WITH m AS (INSERT INTO venfit.mail_message (tenant_id, direction, mailbox_id, message_id, process_status)
+                                   VALUES (:tenant, 'IN', 'IC', 'review', 'LINKED') RETURNING mail_message_id),
+                             q AS (INSERT INTO venfit.quote (tenant_id, rfq_vendor_id, version_no, relation, mail_message_id, convert_status, source_locations, field_status, status)
+                                   SELECT :tenant, :vendor, 1, 'ORIGINAL', mail_message_id, 'CONVERTED', '{}', '{}', 'REVIEWING' FROM m RETURNING quote_id),
+                             c AS (INSERT INTO venfit.quote_comparison (tenant_id, purchase_request_line_id, version_no, kind, basis_qty, basis_uom,
+                                                                        assumed_order_date, calendar_key, status)
+                                   VALUES (:tenant, :line, 1, 'FINAL_REVIEW', 2, 'EA', '2026-12-25', 'KR_DEFAULT:v1', 'READY') RETURNING quote_comparison_id)
+                        INSERT INTO venfit.quote_comparison_row (tenant_id, quote_comparison_id, rfq_vendor_id, quote_id, inclusion, meets_required)
+                        SELECT :tenant, quote_comparison_id, :vendor, quote_id, 'INCLUDED', true FROM c, q RETURNING quote_comparison_id\
+                        """)
+                .param("tenant", TENANT)
+                .param("line", LINE)
+                .param("vendor", rfqVendorId)
+                .query(UUID.class)
+                .single();
+    }
+
     private UUID transfer(String status) {
         UUID draft =
                 jdbc.sql(
@@ -357,11 +557,15 @@ class PurchaseRequestDetailsTests {
                         .params(TENANT, LINE, status)
                         .query(UUID.class)
                         .single();
+        addVersion(draft);
+        return draft;
+    }
+
+    private void addVersion(UUID draftId) {
         jdbc.sql(
                         "INSERT INTO venfit.draft_version (tenant_id, draft_id, version_no, content, payload_hash) VALUES (?, ?, 1, '{}', 'h')")
-                .params(TENANT, draft)
+                .params(TENANT, draftId)
                 .update();
-        return draft;
     }
 
     private void status(UUID draftId, String status) {

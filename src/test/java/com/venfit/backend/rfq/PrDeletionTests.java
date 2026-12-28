@@ -153,6 +153,36 @@ class PrDeletionTests extends RfqApiTest {
         assertThat(draftStatus(unsent)).isEqualTo("DONE");
     }
 
+    /** 삭제된 뒤 발송 실패로 정해진 초안은 다시 승인을 기다리지 않는다. */
+    @Test
+    void sendThatFailsAfterTheDeletionIsClosed() {
+        ADAPTER.send = "UNKNOWN";
+        String execution = approve(unsent, key()).data().path("executionId").asString();
+        ADAPTER.pr = "DELETED";
+        deletions.run();
+        ADAPTER.result = "FAILED";
+        assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("FAILED");
+        assertThat(draftStatus(unsent)).isEqualTo("CLOSED");
+        assertThat(vendor(vendors.get(1))).isEqualTo("ENDED");
+    }
+
+    /** ERP가 멈췄으면 남은 구매요청을 모두 기다리지 않는다. */
+    @Test
+    void stopsWhenTheErpIsDown() {
+        jdbc.sql(
+                        """
+                        WITH p AS (INSERT INTO venfit.purchase_request (tenant_id, conversation_id, requester_emp_no, status, request_key, erp_pr_no)
+                                   SELECT tenant_id, conversation_id, requester_emp_no, status, 'other' || n, 'other' || n FROM venfit.purchase_request, generate_series(1, 5) n
+                                   RETURNING tenant_id, purchase_request_id)
+                        INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, line_status)
+                        SELECT p.tenant_id, p.purchase_request_id, 1, l.raw_text, l.line_status FROM p, venfit.purchase_request_line l WHERE l.line_no = 1
+                        """)
+                .update();
+        ADAPTER.pr = "DOWN";
+        deletions.run();
+        assertThat(ADAPTER.calls).hasSize(3);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"EXECUTING", "PARTIAL", "CORRECTION_WAIT", "DONE"})
     void startedTransferIsLeftAlone(String status) {

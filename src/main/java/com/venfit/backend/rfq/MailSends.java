@@ -371,7 +371,7 @@ class MailSends {
     private void requireSendable(
             Line line, String kind, UUID rfqVendorId, List<String> to, UUID draftVersionId) {
         lines.requireMailable(line, kind, rfqVendorId);
-        // 통지는 끝난 품목행에서만 쓰는데, 끝난 품목행의 보류는 풀 수 없다.
+        // 통지는 끝난 품목행에서만 쓰므로 보류를 보지 않는다.
         if (line.held() && !"NOTICE_MAIL".equals(kind)) {
             throw new ApiException(ErrorCode.BUYER_HOLD, "보류 중인 품목행입니다.");
         }
@@ -617,15 +617,18 @@ class MailSends {
                                 "UPDATE venfit.approval SET effect_status = 'VOID', updated_at = now() WHERE approval_id = ?")
                         .param(send.approvalId())
                         .update();
-                // 보내는 동안 회신이 왔거나 기한이 지난 업체의 독촉과 목표가 바뀐 협상 메일은 다시 보내지 않는다.
+                // 보내는 동안 품목행이 끝났거나, 회신이 왔거나 기한이 지난 업체의 독촉이거나, 목표가 바뀐 협상 메일이면 다시 보내지 않는다.
                 jdbc.sql(
                                 """
                                 UPDATE venfit.draft d SET updated_at = now(),
-                                       status = CASE WHEN d.kind = 'REMINDER_MAIL' AND v.status NOT IN ('REPLY_WAIT', 'REPLY_CHECK_WAIT') THEN 'CLOSED'
+                                       status = CASE WHEN d.kind <> 'NOTICE_MAIL' AND l.closed_at IS NOT NULL THEN 'CLOSED'
+                                                     WHEN d.kind = 'REMINDER_MAIL' AND v.status NOT IN ('REPLY_WAIT', 'REPLY_CHECK_WAIT') THEN 'CLOSED'
                                                      WHEN d.kind = 'NEGOTIATION_MAIL' AND NOT EXISTS (SELECT 1 FROM venfit.approval a WHERE a.draft_version_id = d.basis_draft_version_id
                                                                                                       AND a.effect_status = 'VALID') THEN 'SUPERSEDED'
                                                      ELSE 'APPROVAL_WAIT' END
-                                FROM venfit.rfq_vendor v WHERE v.rfq_vendor_id = d.rfq_vendor_id AND d.draft_id = ?\
+                                FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+                                JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = r.purchase_request_line_id
+                                WHERE v.rfq_vendor_id = d.rfq_vendor_id AND d.draft_id = ?\
                                 """)
                         .param(send.draftId())
                         .update();

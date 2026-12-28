@@ -442,6 +442,8 @@ class PurchaseRequestDetailsTests {
                         "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED'")
                 .update();
         assertThat(actions()).containsExactly(action("APPROVE_MAIL", notice));
+        record("HOLD", null);
+        assertThat(actions()).containsExactly(action("APPROVE_MAIL", notice));
     }
 
     @Test

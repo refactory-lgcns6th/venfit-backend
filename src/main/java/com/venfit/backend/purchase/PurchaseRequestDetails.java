@@ -286,8 +286,8 @@ class PurchaseRequestDetails {
     }
 
     /**
-     * 상태로 보아 지금 할 수 있는 일. 보류한 행에는 없고, 끝난 행에는 통지 메일만 있다. 수신자, 대체 모델 재확인, 견적의 최신 여부, ERP 확인은 각 승인
-     * API가 한다.
+     * 상태로 보아 지금 할 수 있는 일. 보류한 행에는 없고, 끝난 행에는 보류와 관계없이 통지 메일만 있다. 수신자, 대체 모델 재확인, 견적의 최신 여부, ERP 확인은
+     * 각 승인 API가 한다.
      */
     private List<NextAction> nextActions(UUID purchaseRequestId) {
         return jdbc.sql(
@@ -298,11 +298,11 @@ class PurchaseRequestDetails {
                                    EXISTS (SELECT 1 FROM venfit.quote_comparison c
                                            WHERE c.purchase_request_line_id = l.purchase_request_line_id AND c.status = 'CONFIRMED') AS selected
                             FROM venfit.purchase_request_line l JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
-                            WHERE l.purchase_request_id = ? AND l.tenant_id = ? AND NOT\s\
+                            WHERE l.purchase_request_id = ? AND l.tenant_id = ? AND (l.closed_at IS NOT NULL OR NOT\s\
                         """
                                 + ON_HOLD
                                 + """
-                                ),
+                                )),
                                 action AS (
                                     SELECT 1 AS step, 'SELECT_RFQ_TARGET' AS type, l.id AS target, l.id, l.line_no, NULL::timestamptz AS created_at
                                     FROM line l

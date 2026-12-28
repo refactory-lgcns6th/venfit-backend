@@ -1,6 +1,8 @@
 package com.venfit.backend.purchase;
 
 import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.erpclient.ErpClient.PrDetail;
 import com.venfit.backend.erpclient.ErpClient.PrDetailLine;
@@ -72,15 +74,24 @@ public class PrDeletions {
                         .param(access.tenantId())
                         .query(Request.class)
                         .list();
+        int down = 0;
         for (Request request : requests) {
             try {
                 check(request);
+                down = 0;
             } catch (RuntimeException e) {
                 // 조회 실패와 404는 삭제가 아니다. 다음 차례에 다시 본다.
+                Object cause =
+                        e instanceof ApiException api ? api.code() : e.getClass().getSimpleName();
                 log.warn(
                         "ERP 구매요청 삭제 확인을 못 했다. purchaseRequestId={} 원인={}",
                         request.purchaseRequestId(),
-                        e.getClass().getSimpleName());
+                        cause);
+                // ERP가 멈췄으면 이번 차례를 끝낸다. 예약 작업이 스레드 하나를 함께 쓴다. 한 건만 계속 실패해도 나머지를 볼 수 있게 연속 횟수로 정한다.
+                down = cause == ErrorCode.ERP_UNAVAILABLE ? down + 1 : 0;
+                if (down == 3) {
+                    return;
+                }
             }
         }
     }

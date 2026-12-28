@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.temp.TempCommon;
-import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -38,17 +37,24 @@ class PurchaseRequestDetailApiTests extends RfqApiTest {
     }
 
     @Test
-    void savedContentRemainsWhenErpFails() {
-        for (String failure : List.of("DOWN", "FORBIDDEN")) {
-            ADAPTER.pr = failure;
-            var reply = read(PATH);
-            assertThat(reply.status()).isEqualTo(200);
-            assertThat(reply.body().path("meta").toString())
-                    .isEqualTo("{\"partial\":true,\"failedSources\":[\"ERP\"]}");
-            assertThat(reply.data().path("erpDocStatus").isNull()).isTrue();
-            assertThat(reply.data().path("erpPrNo").asString()).isEqualTo("0010001046");
-            assertThat(reply.data().path("lines").size()).isEqualTo(1);
-        }
+    void savedContentRemainsWhenErpIsDown() {
+        ADAPTER.pr = "DOWN";
+        var reply = read(PATH);
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(reply.body().path("meta").toString())
+                .isEqualTo("{\"partial\":true,\"failedSources\":[\"ERP\"]}");
+        assertThat(reply.data().path("erpDocStatus").isNull()).isTrue();
+        assertThat(reply.data().path("erpPrNo").asString()).isEqualTo("0010001046");
+        assertThat(reply.data().path("lines").size()).isEqualTo(1);
+    }
+
+    @Test
+    void erpRefusalHidesTheSavedContent() {
+        ADAPTER.pr = "FORBIDDEN";
+        var reply = read(PATH);
+        assertThat(reply.status()).isEqualTo(403);
+        assertThat(reply.code()).isEqualTo("ERP_FORBIDDEN");
+        assertThat(reply.body().has("data")).isFalse();
     }
 
     @Test

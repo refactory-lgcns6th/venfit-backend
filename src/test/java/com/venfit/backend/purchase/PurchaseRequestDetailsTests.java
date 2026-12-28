@@ -105,6 +105,7 @@ class PurchaseRequestDetailsTests {
         receipt(first, rfq, 1001, "UNKNOWN");
         assertThat(stage()).isEqualTo(Stage.COMPARE);
 
+        received(first);
         status(first, "DONE");
         assertThat(stage()).isEqualTo(Stage.ERP_TRANSFER);
 
@@ -114,6 +115,7 @@ class PurchaseRequestDetailsTests {
         status(added, "EXECUTING");
         receipt(added, rfq, 1016, "PENDING");
         assertThat(stage()).isEqualTo(Stage.COMPARE);
+        received(added);
         status(added, "DONE");
         assertThat(stage()).isEqualTo(Stage.ERP_TRANSFER);
     }
@@ -215,6 +217,7 @@ class PurchaseRequestDetailsTests {
         UUID done = transfer("DONE");
         receipt(done, rfq, 1014, "RECEIVED");
         receipt(done, rfq, 1001, "RECEIVED");
+        received(done);
         jdbc.sql("UPDATE venfit.rfq_vendor SET status = 'DECLINED' WHERE vendor_id = 1001")
                 .update();
         // 비교표와 최종 검토판은 판 번호를 함께 쓴다.
@@ -364,6 +367,17 @@ class PurchaseRequestDetailsTests {
     private void status(UUID draftId, String status) {
         jdbc.sql("UPDATE venfit.draft SET status = ? WHERE draft_id = ?")
                 .params(status, draftId)
+                .update();
+    }
+
+    /** 묶음의 접수를 모두 확인하고 내용도 일치한 상태로 만든다. */
+    private void received(UUID draftId) {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.handoff_receipt SET status = 'RECEIVED', matched = true
+                        WHERE draft_version_id IN (SELECT draft_version_id FROM venfit.draft_version WHERE draft_id = ?)\
+                        """)
+                .param(draftId)
                 .update();
     }
 

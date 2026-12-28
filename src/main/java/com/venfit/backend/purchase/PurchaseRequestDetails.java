@@ -9,7 +9,6 @@ import com.venfit.backend.common.Data;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.erpclient.ErpClient.PrDetail;
-import com.venfit.backend.erpclient.ErpClient.PrDetailLine;
 import com.venfit.backend.rfq.RfqLines;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -108,7 +107,7 @@ class PurchaseRequestDetails {
 
     private record Header(String erpPrNo, String status, String erpScope) {}
 
-    /** 담당 요청이면 담당자 응답, 본인 요청이기만 하면 요청자 응답이다. ERP를 조회하지 못해도 저장된 내용은 준다. */
+    /** 담당 요청이면 담당자 응답, 본인 요청이기만 하면 요청자 응답이다. ERP 조회 장애에도 저장된 내용은 준다. */
     Data<Object> detail(UUID purchaseRequestId) {
         Viewer viewer = viewer(purchaseRequestId);
         String prNo = header(purchaseRequestId).erpPrNo();
@@ -120,10 +119,12 @@ class PurchaseRequestDetails {
                 if (!prNo.equals(pr.prNo())) {
                     throw new IllegalStateException("다른 구매요청의 응답");
                 }
-                erpDocStatus = documentStatus(pr);
+                erpDocStatus = PrSubmissions.documentStatus(pr);
             } catch (RuntimeException e) {
-                if (e instanceof ApiException ended && ended.code() == ErrorCode.AUTH_REQUIRED) {
-                    throw e; // 다시 로그인해야 한다
+                if (e instanceof ApiException refused
+                        && (refused.code() == ErrorCode.AUTH_REQUIRED
+                                || refused.code() == ErrorCode.ERP_FORBIDDEN)) {
+                    throw e; // 조회 장애가 아니라 볼 자격이 없는 것이다
                 }
                 log.warn(
                         "ERP 구매요청 조회 실패 api=A-03 purchaseRequestId={} error={}",
@@ -139,20 +140,6 @@ class PurchaseRequestDetails {
                         ? buyerDetail(purchaseRequestId, erpDocStatus)
                         : requesterDetail(purchaseRequestId, erpDocStatus),
                 meta);
-    }
-
-    /** 도담은 문서 상태를, VDF는 품목행 상태를 준다. VDF에서 행마다 다르면 하나로 말할 수 없어 null이다. */
-    private static String documentStatus(PrDetail pr) {
-        if (pr.status() != null) {
-            return pr.status();
-        }
-        var statuses =
-                pr.lines().stream()
-                        .filter(l -> !Boolean.TRUE.equals(l.deleted()))
-                        .map(PrDetailLine::status)
-                        .distinct()
-                        .toList();
-        return statuses.size() == 1 ? statuses.getFirst() : null;
     }
 
     /** erpDocStatus는 A-03으로 확인한 값이다. 확인하지 못했으면 null을 받는다. */

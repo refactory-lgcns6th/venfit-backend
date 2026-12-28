@@ -224,6 +224,37 @@ class LoginTests {
         assertThat(sessionCount()).isZero();
     }
 
+    /** 토큰이 만료되기 전이라도 관리자가 세션을 철회하면 다음 요청부터 막는다. */
+    @Test
+    void revokedLoginIsRefusedOnTheNextRequest() throws Exception {
+        Cookie session = login();
+        mvc.perform(get("/api/v1/data/mirror/status").cookie(session)).andExpect(status().isOk());
+        IDP.failure = 400;
+        mvc.perform(get("/api/v1/data/mirror/status").cookie(session))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
+        assertThat(sessionCount()).isZero();
+
+        IDP.failure = 0;
+        IDP.roles = List.of("offline_access");
+        mvc.perform(get("/api/v1/data/mirror/status").cookie(login()))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void requestStopsButTheSessionStaysWhenTheIdpCannotBeAsked() throws Exception {
+        Cookie session = login();
+        IDP.failure = 500;
+        IDP.failureCode = "server_error";
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isServiceUnavailable());
+        IDP.failure = 401;
+        IDP.failureCode = "invalid_client";
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isServiceUnavailable());
+        assertThat(sessionCount()).isOne();
+        IDP.failure = 0;
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isOk());
+    }
+
     /** 갱신 토큰을 한 번만 쓰게 한 로그인 서버에서는 늦은 요청이 거절되지만, 먼저 온 요청이 저장한 토큰으로 이어 간다. */
     @Test
     void loserOfARenewalUsesTheWinnersTokens() throws Exception {

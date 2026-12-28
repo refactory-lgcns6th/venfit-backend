@@ -135,6 +135,19 @@ class FakeIdp {
                                     + Math.max(life, 1)
                                     + "}");
                 });
+        // 끝난 로그인은 오류가 아니라 200과 active: false로 답한다
+        server.createContext(
+                base + "/token/introspect",
+                x -> {
+                    boolean refresh = form(x).getOrDefault("token", "").startsWith("refresh");
+                    boolean answers = failure == 0 || failureCode.equals("invalid_grant");
+                    reply(
+                            x,
+                            answers ? 200 : failure,
+                            answers
+                                    ? "{\"active\":" + (refresh && failure == 0) + "}"
+                                    : "{\"error\":\"" + failureCode + "\"}");
+                });
         server.createContext(
                 base + "/logout",
                 x -> {

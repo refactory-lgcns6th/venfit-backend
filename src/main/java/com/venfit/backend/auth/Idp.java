@@ -139,6 +139,35 @@ class Idp {
         }
     }
 
+    /** 토큰이 만료되기 전이라도 로그인 서버에서 로그인이 끝났으면 비어 있다. 확인하지 못하면 ERP_UNAVAILABLE. */
+    Optional<Jwt> verifyLive(Tokens tokens) {
+        Optional<Jwt> token = verify(tokens.access());
+        return token.isPresent() && live(tokens) ? token : Optional.empty();
+    }
+
+    /** 로그인 토큰에는 aud가 없어 Keycloak이 살아 있어도 비활성으로 답하므로 갱신 토큰으로 묻는다. */
+    private boolean live(Tokens tokens) {
+        try {
+            Introspection answer =
+                    post(
+                                    "/token/introspect",
+                                    registration.getClientId(),
+                                    registration.getClientSecret(),
+                                    Map.of(
+                                            "token",
+                                            tokens.refresh(),
+                                            "token_type_hint",
+                                            "refresh_token"))
+                            .body(Introspection.class);
+            return answer != null && answer.active();
+        } catch (OAuth2AuthorizationException e) {
+            log.error("로그인 서버가 로그인 확인을 거절했습니다: {}", e.getError().getErrorCode());
+            throw unavailable();
+        } catch (RestClientException e) {
+            throw unavailable();
+        }
+    }
+
     /** 로그인 서버에서 세션이 끝났으면 AUTH_REQUIRED. 연결하지 못한 것이면 세션을 지우지 않도록 ERP_UNAVAILABLE로 구분한다. */
     Tokens refresh(Tokens tokens) {
         try {
@@ -277,6 +306,8 @@ class Idp {
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(validators));
         return decoder;
     }
+
+    private record Introspection(boolean active) {}
 
     private static boolean ended(OAuth2AuthorizationException e) {
         return "invalid_grant".equals(e.getError().getErrorCode());

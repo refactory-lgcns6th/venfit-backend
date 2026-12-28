@@ -79,8 +79,9 @@ class SessionFilter extends OncePerRequestFilter {
     }
 
     private Login login(String id, Session session) {
-        Jwt token = idp.verify(session.tokens().access()).orElse(null);
+        Jwt token = idp.verifyLive(session.tokens()).orElse(null);
         if (token == null) {
+            // 관리자가 철회한 로그인이면 갱신도 거절된다
             session = sessions.renew(id, session, idp::refresh).orElseThrow(SessionFilter::ended);
             token = idp.verify(session.tokens().access()).orElseThrow(SessionFilter::ended);
         }

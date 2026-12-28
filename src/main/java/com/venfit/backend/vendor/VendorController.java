@@ -11,15 +11,24 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 @RestController
 @RequestMapping("/api/v1")
 class VendorController {
 
     private final TradeHistory trades;
+    private final VendorDetails details;
 
-    VendorController(TradeHistory trades) {
+    VendorController(TradeHistory trades, VendorDetails details) {
         this.trades = trades;
+        this.details = details;
+    }
+
+    /** U-047 */
+    @GetMapping("/vendors/{vendorId}")
+    Data<JsonNode> detail(@PathVariable long vendorId) {
+        return new Data<>(details.read(vendorId));
     }
 
     /** U-042 */

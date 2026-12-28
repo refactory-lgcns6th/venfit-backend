@@ -4,9 +4,11 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.Data;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.Page;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.erpclient.ErpClient.PrDetail;
 import com.venfit.backend.rfq.RfqLines;
@@ -16,17 +18,20 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.util.Comparator;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** U-021 구매요청 상세. 읽기만 하고 아무것도 바꾸지 않는다. */
+/** U-020 구매요청 목록과 U-021 상세. 읽기만 하고 아무것도 바꾸지 않는다. */
 @Service
 class PurchaseRequestDetails {
 
@@ -44,7 +49,7 @@ class PurchaseRequestDetails {
         this.json = json;
     }
 
-    /** 등록 뒤 진행 단계. 늦은 단계부터 적는다. */
+    /** 등록 뒤 진행 단계. 순서는 SLOWEST_FIRST가 정한다. */
     enum Stage {
         RECOMMEND,
         RFQ,
@@ -116,6 +121,49 @@ class PurchaseRequestDetails {
             @JsonInclude(JsonInclude.Include.NON_NULL) Integer latestComparisonVersionNo,
             @JsonInclude(JsonInclude.Include.NON_NULL) String erpTransferStatus) {}
 
+    /** 목록 한 건. itemNames와 lineCount에는 삭제된 행을 넣지 않는다. */
+    record Summary(
+            UUID purchaseRequestId,
+            String erpPrNo,
+            String status,
+            Instant registeredAt,
+            List<String> itemNames,
+            int lineCount,
+            Stage stage,
+            boolean onHold,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Instant deletedAt,
+            Instant asOf) {}
+
+    /** 목록의 검색 조건. from과 to는 생성 시각의 한국 날짜이며 그날을 포함한다. */
+    record Filter(boolean mine, String q, String prNo, Stage stage, LocalDate from, LocalDate to) {}
+
+    /** 정렬에 쓰는 두 값. 남의 구매요청 ID를 넣어도 존재가 드러나지 않게 시각을 DB에서 찾지 않는다. */
+    private record Cursor(Instant createdAt, UUID id) {
+
+        static Cursor parse(String value) {
+            try {
+                String[] parts = value.split("_", 2);
+                Instant createdAt = Instant.parse(parts[0]);
+                timestamp("cursor", createdAt);
+                return new Cursor(createdAt, UUID.fromString(parts[1]));
+            } catch (DateTimeParseException
+                    | IllegalArgumentException
+                    | ArrayIndexOutOfBoundsException e) {
+                throw invalid("cursor");
+            }
+        }
+
+        @Override
+        public String toString() {
+            return createdAt + "_" + id;
+        }
+    }
+
+    /** 단계는 품목행과 어긋나지 않게 같은 SQL 문에서 읽은 것이다. */
+    record Lines(Stage stage, List<BuyerLine> lines) {}
+
+    private record Row(Cursor cursor, Summary summary) {}
+
     private record Header(String erpPrNo, String status, String erpScope) {}
 
     /** 담당 요청이면 담당자 응답, 본인 요청이기만 하면 요청자 응답이다. ERP 조회 장애에도 저장된 내용은 준다. */
@@ -160,9 +208,14 @@ class PurchaseRequestDetails {
         }
         Instant asOf = Instant.now();
         Header header = header(purchaseRequestId);
-        List<Line> lines = lines(purchaseRequestId).stream().map(BuyerLine::line).toList();
+        Lines lines = lines(purchaseRequestId);
         return new RequesterDetail(
-                header.erpPrNo(), header.status(), erpDocStatus, slowest(lines), lines, asOf);
+                header.erpPrNo(),
+                header.status(),
+                erpDocStatus,
+                lines.stage(),
+                lines.lines().stream().map(BuyerLine::line).toList(),
+                asOf);
     }
 
     /** erpDocStatus는 requesterDetail과 같다. */
@@ -178,7 +231,7 @@ class PurchaseRequestDetails {
                 header.status(),
                 header.erpScope(),
                 erpDocStatus,
-                lines(purchaseRequestId),
+                lines(purchaseRequestId).lines(),
                 nextActions(purchaseRequestId),
                 asOf);
     }
@@ -193,12 +246,9 @@ class PurchaseRequestDetails {
 
     /** 본인 요청도 담당 요청도 아니면 없는 것으로 답한다. */
     Viewer viewer(UUID purchaseRequestId) {
-        var user = access.currentUser();
+        var user = reader();
         boolean requester = user.roles().contains(Role.REQUESTER);
         boolean buyer = user.roles().contains(Role.BUYER);
-        if (!requester && !buyer) {
-            throw new ApiException(ErrorCode.FORBIDDEN, "구매 요청자와 구매 담당자만 볼 수 있습니다.");
-        }
         return jdbc.sql(
                         """
                         SELECT ? AND requester_emp_no = ? AS requester, ? AND COALESCE(buyer_emp_no = ?, false) AS buyer
@@ -217,6 +267,14 @@ class PurchaseRequestDetails {
                 .orElseThrow(RfqLines::notFound);
     }
 
+    private CurrentUser reader() {
+        var user = access.currentUser();
+        if (!user.roles().contains(Role.REQUESTER) && !user.roles().contains(Role.BUYER)) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "구매 요청자와 구매 담당자만 볼 수 있습니다.");
+        }
+        return user;
+    }
+
     /** 보류 중인 품목행 l인지. 같은 범위(품목행 또는 구매요청 전체)의 HOLD 뒤에 RESUME이 없는 것이다. */
     static final String ON_HOLD =
             """
@@ -230,10 +288,154 @@ class PurchaseRequestDetails {
             """;
 
     /**
-     * stage는 품목행마다 도달한 가장 앞선 단계. ERP 전송은 접수를 모두 확인해 끝난 묶음이 있고, 보낸 뒤 아직 끝나지 않은 묶음이 없을 때다. 담당자가 뺀 업체와
-     * 견적 일치는 묶음을 DONE으로 바꿀 때 이미 따졌다.
+     * 품목행 l과 그 단계 s.stage. 품목행마다 도달한 가장 앞선 단계. ERP 전송은 접수를 모두 확인해 끝난 묶음이 있고, 보낸 뒤 아직 끝나지 않은 묶음이 없을
+     * 때다. 담당자가 뺀 업체와 견적 일치는 묶음을 DONE으로 바꿀 때 이미 따졌다.
      */
-    List<BuyerLine> lines(UUID purchaseRequestId) {
+    private static final String LINES =
+            """
+            venfit.purchase_request_line l
+            CROSS JOIN LATERAL (
+                SELECT bool_or(kind = 'COMPARISON_CREATED') AS compared, bool_or(kind = 'REPLY_RECEIVED') AS replied,
+                       bool_or(kind = 'MAIL_SENT') AS sent, bool_or(kind = 'RECOMMEND_DONE') AS recommended
+                FROM venfit.work_record WHERE tenant_id = l.tenant_id AND purchase_request_line_id = l.purchase_request_line_id) w
+            CROSS JOIN LATERAL (
+                SELECT bool_or(d.status = 'DONE') AS done,
+                       bool_or(d.status NOT IN ('DONE', 'CLOSED') AND EXISTS (
+                           SELECT 1 FROM venfit.handoff_receipt r JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
+                           WHERE dv.draft_id = d.draft_id)) AS unfinished
+                FROM venfit.draft d WHERE d.purchase_request_line_id = l.purchase_request_line_id AND d.kind = 'ERP_TRANSFER') t
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN t.done AND NOT t.unfinished THEN 'ERP_TRANSFER'
+                            WHEN w.compared THEN 'COMPARE'
+                            WHEN w.replied THEN 'REPLY'
+                            WHEN w.sent THEN 'RFQ'
+                            WHEN w.recommended THEN 'RECOMMEND' END AS stage) s\
+            """;
+
+    /** 첫 품목행의 단계가 구매요청의 단계인 순서. 삭제로 끝난 행은 더 나아가지 않으므로 뒤에 두고, 열린 행은 늦은 단계부터 둔다. */
+    private static final String SLOWEST_FIRST =
+            " ORDER BY l.closed_at IS NOT NULL, array_position(ARRAY['RECOMMEND', 'RFQ', 'REPLY', 'COMPARE', 'ERP_TRANSFER'], s.stage) NULLS FIRST";
+
+    /** 구매요청 p의 단계. */
+    private static final String STAGE =
+            "(SELECT s.stage FROM "
+                    + LINES
+                    + " WHERE l.purchase_request_id = p.purchase_request_id AND l.tenant_id = p.tenant_id"
+                    + SLOWEST_FIRST
+                    + " LIMIT 1)";
+
+    /** U-020. 등록된 적이 있는 구매요청을 최근에 만든 순서로 준다. 볼 수 없는 것은 조건에서 빠진다. */
+    Page<Summary> list(Filter filter, String cursor, Integer limit) {
+        var user = reader();
+        int size = Page.limit(limit);
+        Cursor after = StringUtils.hasText(cursor) ? Cursor.parse(cursor) : null;
+        String until = null;
+        if (filter.to() != null) {
+            startOfDay("to", filter.to()); // 다음 날을 계산할 수 있는 날짜인지 먼저 본다
+            until = startOfDay("to", filter.to().plusDays(1));
+        }
+        Instant asOf = Instant.now();
+        var rows =
+                jdbc.sql(
+                                """
+                                SELECT p.purchase_request_id, p.erp_pr_no, p.status, p.registered_at, p.deleted_at, p.created_at,
+                                       ARRAY(SELECT l.item_name FROM venfit.purchase_request_line l
+                                             WHERE l.purchase_request_id = p.purchase_request_id AND l.closed_at IS NULL AND l.item_name IS NOT NULL
+                                             ORDER BY l.line_no) AS item_names,
+                                       (SELECT count(*) FROM venfit.purchase_request_line l
+                                        WHERE l.purchase_request_id = p.purchase_request_id AND l.closed_at IS NULL) AS line_count,
+                                       EXISTS (SELECT 1 FROM venfit.purchase_request_line l
+                                               WHERE l.purchase_request_id = p.purchase_request_id AND\s\
+                                """
+                                        + ON_HOLD
+                                        + ") AS on_hold, "
+                                        + STAGE
+                                        + """
+                                        \sAS stage
+                                        FROM venfit.purchase_request p
+                                        WHERE p.tenant_id = :tenant AND p.status IN ('REGISTERED', 'DELETED')
+                                          AND ((:requester AND p.requester_emp_no = :emp) OR (:buyer AND p.buyer_emp_no = :emp))
+                                          AND (:prNo::text IS NULL OR p.erp_pr_no = :prNo::text)
+                                          AND (:q::text IS NULL OR EXISTS (
+                                              SELECT 1 FROM venfit.purchase_request_line l
+                                              WHERE l.purchase_request_id = p.purchase_request_id AND l.closed_at IS NULL
+                                                AND strpos(lower(l.item_name), lower(:q::text)) > 0))
+                                          AND (:from::timestamptz IS NULL OR p.created_at >= :from::timestamptz)
+                                          AND (:until::timestamptz IS NULL OR p.created_at < :until::timestamptz)
+                                          AND (:afterId::uuid IS NULL OR (p.created_at, p.purchase_request_id) < (:afterTime::timestamptz, :afterId::uuid))
+                                          AND (:stage::text IS NULL OR :stage::text =\s\
+                                        """
+                                        + STAGE
+                                        + ") ORDER BY p.created_at DESC, p.purchase_request_id DESC LIMIT :limit")
+                        .param("tenant", access.tenantId())
+                        .param("emp", user.empNo())
+                        .param("requester", user.roles().contains(Role.REQUESTER))
+                        .param("buyer", user.roles().contains(Role.BUYER) && !filter.mine())
+                        .param("prNo", text(filter.prNo()))
+                        .param("q", text(filter.q()))
+                        .param("from", startOfDay("from", filter.from()))
+                        .param("until", until)
+                        .param("afterTime", after == null ? null : after.createdAt().toString())
+                        .param("afterId", after == null ? null : after.id())
+                        .param("stage", filter.stage() == null ? null : filter.stage().name())
+                        .param("limit", size + 1)
+                        .query((rs, i) -> row(rs, asOf))
+                        .list();
+        var page = Page.of(rows, size, Row::cursor);
+        return new Page<>(page.data().stream().map(Row::summary).toList(), page.meta());
+    }
+
+    private static Row row(ResultSet rs, Instant asOf) throws SQLException {
+        UUID id = rs.getObject("purchase_request_id", UUID.class);
+        return new Row(
+                new Cursor(instant(rs, "created_at"), id),
+                new Summary(
+                        id,
+                        rs.getString("erp_pr_no"),
+                        rs.getString("status"),
+                        instant(rs, "registered_at"),
+                        List.of((String[]) rs.getArray("item_names").getArray()),
+                        rs.getInt("line_count"),
+                        stage(rs, "stage"),
+                        rs.getBoolean("on_hold"),
+                        instant(rs, "deleted_at"),
+                        asOf));
+    }
+
+    private static String text(String value) {
+        return StringUtils.hasText(value) ? value.strip() : null;
+    }
+
+    private static String startOfDay(String field, LocalDate date) {
+        return date == null
+                ? null
+                : timestamp(field, date.atStartOfDay(ZoneId.of("Asia/Seoul")).toInstant());
+    }
+
+    /** SQL에 넘길 시각. 1~9999년 밖은 PostgreSQL이 읽지 못한다. */
+    private static String timestamp(String field, Instant at) {
+        if (at.isBefore(Instant.parse("0001-01-01T00:00:00Z"))
+                || !at.isBefore(Instant.parse("+10000-01-01T00:00:00Z"))) {
+            throw invalid(field);
+        }
+        return at.toString();
+    }
+
+    private static ApiException invalid(String field) {
+        return new ApiException(ErrorCode.INVALID_QUERY, "검색 조건을 확인해 주세요.", List.of(field));
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        var value = rs.getObject(column, OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
+    }
+
+    private static Stage stage(ResultSet rs, String column) throws SQLException {
+        String stage = rs.getString(column);
+        return stage == null ? null : Stage.valueOf(stage);
+    }
+
+    Lines lines(UUID purchaseRequestId) {
         return jdbc.sql(
                         """
                         SELECT l.line_no, l.item_name, l.specs, l.requested_qty, l.requested_uom, l.erp_qty, l.erp_uom, l.conversion_evidence,
@@ -260,33 +462,29 @@ class PurchaseRequestDetails {
                         """
                                 + ON_HOLD
                                 + """
-                                       AS on_hold,
-                                       CASE WHEN t.done AND NOT t.unfinished THEN 'ERP_TRANSFER'
-                                            WHEN w.compared THEN 'COMPARE'
-                                            WHEN w.replied THEN 'REPLY'
-                                            WHEN w.sent THEN 'RFQ'
-                                            WHEN w.recommended THEN 'RECOMMEND' END AS stage
-                                FROM venfit.purchase_request_line l
-                                CROSS JOIN LATERAL (
-                                    SELECT bool_or(kind = 'COMPARISON_CREATED') AS compared, bool_or(kind = 'REPLY_RECEIVED') AS replied,
-                                           bool_or(kind = 'MAIL_SENT') AS sent, bool_or(kind = 'RECOMMEND_DONE') AS recommended
-                                    FROM venfit.work_record WHERE tenant_id = l.tenant_id AND purchase_request_line_id = l.purchase_request_line_id) w
-                                CROSS JOIN LATERAL (
-                                    SELECT bool_or(d.status = 'DONE') AS done,
-                                           bool_or(d.status NOT IN ('DONE', 'CLOSED') AND EXISTS (
-                                               SELECT 1 FROM venfit.handoff_receipt r JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
-                                               WHERE dv.draft_id = d.draft_id)) AS unfinished
-                                    FROM venfit.draft d WHERE d.purchase_request_line_id = l.purchase_request_line_id AND d.kind = 'ERP_TRANSFER') t
-                                WHERE l.purchase_request_id = ? AND l.tenant_id = ? ORDER BY l.line_no\
+                                       AS on_hold, s.stage, first_value(s.stage) OVER (\
+                                """
+                                + SLOWEST_FIRST
+                                + ") AS request_stage FROM "
+                                + LINES
+                                + """
+                                \sWHERE l.purchase_request_id = ? AND l.tenant_id = ? ORDER BY l.line_no\
                                 """)
                 .params(purchaseRequestId, access.tenantId())
-                .query(this::buyerLine)
-                .list();
+                .query(rs -> {
+                    Stage stage = null;
+                    var lines = new ArrayList<BuyerLine>();
+                    while (rs.next()) {
+                        stage = stage(rs, "request_stage");
+                        lines.add(buyerLine(rs));
+                    }
+                    return new Lines(stage, lines);
+                });
     }
 
     /**
-     * 상태로 보아 지금 할 수 있는 일. 보류한 행에는 없고, 끝난 행에는 통지 메일만 있다. 수신자, 대체 모델 재확인, 견적의 최신 여부, ERP 확인은 각 승인
-     * API가 한다.
+     * 상태로 보아 지금 할 수 있는 일. 보류한 행에는 없고, 끝난 행에는 보류와 관계없이 통지 메일만 있다. 수신자, 대체 모델 재확인, 견적의 최신 여부, ERP 확인은
+     * 각 승인 API가 한다.
      */
     private List<NextAction> nextActions(UUID purchaseRequestId) {
         return jdbc.sql(
@@ -337,7 +535,7 @@ class PurchaseRequestDetails {
                 .list();
     }
 
-    private BuyerLine buyerLine(ResultSet rs, int row) throws SQLException {
+    private BuyerLine buyerLine(ResultSet rs) throws SQLException {
         String selection = rs.getString("selection");
         return new BuyerLine(
                 rs.getObject("purchase_request_line_id", UUID.class),
@@ -355,8 +553,6 @@ class PurchaseRequestDetails {
     }
 
     private Line line(ResultSet rs) throws SQLException {
-        String stage = rs.getString("stage");
-        var closedAt = rs.getObject("closed_at", OffsetDateTime.class);
         return new Line(
                 rs.getInt("line_no"),
                 rs.getString("item_name"),
@@ -367,26 +563,13 @@ class PurchaseRequestDetails {
                 rs.getString("erp_uom"),
                 tree(rs.getString("conversion_evidence")),
                 rs.getObject("requested_delivery_date", LocalDate.class),
-                stage == null ? null : Stage.valueOf(stage),
+                stage(rs, "stage"),
                 rs.getBoolean("on_hold"),
                 rs.getString("closed_reason"),
-                closedAt == null ? null : closedAt.toInstant());
+                instant(rs, "closed_at"));
     }
 
     private JsonNode tree(String value) {
         return value == null ? null : json.readTree(value);
-    }
-
-    /** 가장 늦은 품목행의 단계. 삭제로 끝난 행은 더 나아가지 않으므로 빼고, 모두 끝났으면 전체로 본다. */
-    static Stage slowest(List<Line> lines) {
-        var open = lines.stream().filter(l -> l.closedAt() == null).toList();
-        return (open.isEmpty() ? lines : open)
-                .stream()
-                        .min(
-                                Comparator.comparing(
-                                        Line::stage,
-                                        Comparator.nullsFirst(Comparator.naturalOrder())))
-                        .map(Line::stage)
-                        .orElse(null);
     }
 }

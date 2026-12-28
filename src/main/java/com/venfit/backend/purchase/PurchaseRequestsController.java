@@ -6,7 +6,9 @@ import com.venfit.backend.rfq.RfqLines;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
+import java.time.LocalDate;
 import java.util.UUID;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -25,15 +27,37 @@ class PurchaseRequestsController {
     private final PrSubmissions submissions;
     private final Recommendations recommendations;
     private final Approvals approvals;
+    private final PurchaseRequestDetails details;
 
     PurchaseRequestsController(
-            PrSubmissions submissions, Recommendations recommendations, Approvals approvals) {
+            PrSubmissions submissions,
+            Recommendations recommendations,
+            Approvals approvals,
+            PurchaseRequestDetails details) {
         this.submissions = submissions;
         this.recommendations = recommendations;
         this.approvals = approvals;
+        this.details = details;
     }
 
     record Submit(@NotNull @Positive Integer confirmedVersionNo) {}
+
+    /** U-020 */
+    @GetMapping("/purchase-requests")
+    Page<PurchaseRequestDetails.Summary> list(
+            @RequestParam(defaultValue = "false") boolean mine,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String prNo,
+            @RequestParam(required = false) PurchaseRequestDetails.Stage stage,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+                    LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+                    LocalDate to,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(required = false) Integer limit) {
+        return details.list(
+                new PurchaseRequestDetails.Filter(mine, q, prNo, stage, from, to), cursor, limit);
+    }
 
     /** U-017 */
     @PostMapping("/purchase-requests/{purchaseRequestId}/submit")

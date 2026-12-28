@@ -15,6 +15,8 @@ import com.venfit.backend.rfq.MailSends.Reconciled;
 import com.venfit.backend.rfq.MailSends.SendView;
 import com.venfit.backend.rfq.NoticeDrafts.NoticeCreate;
 import com.venfit.backend.rfq.NoticeDrafts.NoticeCreated;
+import com.venfit.backend.rfq.Replies.Excluded;
+import com.venfit.backend.rfq.Replies.Exclusion;
 import com.venfit.backend.rfq.Replies.LinkRequest;
 import com.venfit.backend.rfq.Replies.LinkedView;
 import com.venfit.backend.rfq.Replies.MailView;
@@ -205,6 +207,13 @@ class RfqController {
     Data<LinkedView> link(
             @PathVariable UUID mailMessageId, @Valid @RequestBody LinkRequest request) {
         return new Data<>(replies.link(mailMessageId, request));
+    }
+
+    /** 이 업체의 회신이 아니라고 확인한 후보를 뺀다. */
+    @PostMapping("/received-messages/{mailMessageId}/candidate-exclusions")
+    Data<Excluded> exclude(
+            @PathVariable UUID mailMessageId, @Valid @RequestBody Exclusion request) {
+        return new Data<>(replies.exclude(mailMessageId, request));
     }
 
     /** U-134 */

@@ -30,13 +30,13 @@ class ReplyCollector {
     private static final String SYSTEM = "SYSTEM";
     private static final String NO_SUCH_REQUEST = "0".repeat(32);
 
-    /** 업체 v가 후보인, 아직 연결하지 않은 회신이 있는지 보는 SQL 조건. 단서가 충돌한 후보는 담당자가 풀 방법이 없을 수 있어 뺀다. */
+    /** 업체 v가 후보인, 아직 연결하지 않은 회신이 있는지 보는 SQL 조건. 담당자가 후보에서 제외하면 풀린다. */
     static final String UNLINKED =
             " "
                     + """
                     EXISTS (SELECT 1 FROM venfit.mail_message u CROSS JOIN LATERAL jsonb_array_elements(u.candidate_bindings) b
                             WHERE u.tenant_id = v.tenant_id AND u.direction = 'IN' AND u.process_status = 'LINK_WAIT'
-                              AND b ->> 'rfqVendorId' = CAST(v.rfq_vendor_id AS text) AND b ->> 'conflict' IS NULL)\
+                              AND b ->> 'rfqVendorId' = CAST(v.rfq_vendor_id AS text))\
                     """
                     + " ";
 
@@ -369,11 +369,27 @@ class ReplyCollector {
             candidates(mail, sent == null ? null : sent.rfqVendorId(), "종료된 견적요청");
             return;
         }
+        if (excluded(mail.mailMessageId(), sent.rfqVendorId())) {
+            candidates(mail, sent.rfqVendorId(), "담당자가 제외한 업체");
+            return;
+        }
         if (fromAnotherVendor(mail, sent.vendorId())) {
             candidates(mail, sent.rfqVendorId(), "발신자가 다른 업체");
             return;
         }
         link(mail.mailMessageId(), List.of(sent), SYSTEM);
+    }
+
+    /** 담당자가 이 회신의 후보에서 뺀 업체인지. */
+    boolean excluded(UUID mailMessageId, UUID rfqVendorId) {
+        return jdbc.sql(
+                        """
+                        SELECT EXISTS (SELECT 1 FROM venfit.work_record WHERE tenant_id = ? AND target_type = 'MAIL_MESSAGE' AND target_id = ?
+                                       AND kind = 'STATUS_CHANGED' AND detail ->> 'excluded_rfq_vendor_id' = CAST(? AS text))\
+                        """)
+                .params(access.tenantId(), mailMessageId, rfqVendorId)
+                .query(Boolean.class)
+                .single();
     }
 
     /** 다른 업체에만 쓴 주소인지. 처음 보는 주소는 같은 업체의 다른 담당자일 수 있어 false다. */
@@ -452,8 +468,8 @@ class ReplyCollector {
     }
 
     /**
-     * referenced는 회신이 가리키지만 자동으로 연결하지 않은 업체이고 conflict는 그 이유다. 보내기 전에 온 메일은 후보가 아니다. 5분은 메일 서버와의 시계
-     * 차이다.
+     * referenced는 회신이 가리키지만 자동으로 연결하지 않은 업체이고 conflict는 그 이유다. 보내기 전에 온 메일과 담당자가 같은 단서로 제외한 업체는 후보가
+     * 아니다. 5분은 메일 서버와의 시계 차이다.
      */
     private void candidates(Waiting mail, UUID referenced, String conflict) {
         jdbc.sql(
@@ -473,7 +489,11 @@ class ReplyCollector {
                                         + """
                                                   AND r.status = 'OPEN' AND l.closed_at IS NULL AND p.deleted_at IS NULL
                                                   AND COALESCE(v.sent_at, CASE WHEN v.status = 'SEND_RESULT_WAIT' THEN v.updated_at END)
-                                                      <= mail_message.received_at + interval '5 minutes')))
+                                                      <= mail_message.received_at + interval '5 minutes'))
+                                                  AND NOT EXISTS (SELECT 1 FROM venfit.work_record w WHERE w.tenant_id = v.tenant_id AND w.target_type = 'MAIL_MESSAGE'
+                                                                  AND w.target_id = mail_message.mail_message_id AND w.kind = 'STATUS_CHANGED'
+                                                                  AND w.detail ->> 'excluded_rfq_vendor_id' = CAST(v.rfq_vendor_id AS text)
+                                                                  AND w.detail ->> 'clue' = CASE WHEN v.rfq_vendor_id = :referenced THEN '보낸 메일의 회신' ELSE '보낸 사람 주소가 같음' END))
                                         WHERE mail_message_id = :id\
                                         """)
                                 .replace(":referenced", "CAST(:referenced AS uuid)")

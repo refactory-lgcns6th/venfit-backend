@@ -176,21 +176,25 @@ class ReplyTests extends RfqApiTest {
         assertThat(count("mail_message WHERE direction = 'IN'")).isEqualTo(2);
     }
 
-    /** 원문은 저장되고 첨부 저장만 실패해도 메일을 처리한 것으로 넘기지 않는다. */
+    /** 첨부 저장만 실패해도 메일을 처리한 것으로 넘기지 않고, 쓰이지 않을 원문도 남기지 않는다. */
     @Test
     void aMailIsReceivedAgainWhenItsAttachmentCannotBeStored() throws IOException {
         String mail =
                 "Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: application/pdf\n"
                         + "Content-Disposition: attachment; filename=\"a.pdf\"\n\n%PDF-1.7\n--b--\n";
-        reply("7", "sales@v14.example", null, mail.getBytes(StandardCharsets.UTF_8));
-        Path blocked =
-                Path.of("build/test-files").resolve(AttachmentStore.key("purchase", "7") + "-0");
+        byte[] raw = mail.getBytes(StandardCharsets.UTF_8);
+        reply("7", "sales@v14.example", null, raw);
+        String key = AttachmentStore.key("purchase", "7");
+        Path stored = Path.of("build/test-files").resolve(key + "-" + Hashes.sha256(raw));
+        Path blocked = Path.of("build/test-files").resolve(key + "-0");
+        Files.deleteIfExists(stored);
         Files.deleteIfExists(blocked);
         Files.createDirectories(blocked);
         try {
             assertThat(collector.collect()).isFalse();
             assertThat(cursor()).isEqualTo("null");
             assertThat(count("mail_message") + count("raw_doc")).isZero();
+            assertThat(stored).doesNotExist();
         } finally {
             Files.delete(blocked);
         }

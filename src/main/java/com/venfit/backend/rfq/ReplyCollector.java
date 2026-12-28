@@ -232,12 +232,13 @@ public class ReplyCollector {
         }
         byte[] raw = erp.rawMail(token, mail.messageId());
         MailText text = new MailText(raw, true);
-        // 저장소가 느려도 메일함 잠금을 쥐고 기다리지 않게 먼저 저장한다. 뒤에서 실패하면 다음 주기에 같은 키로 덮어쓴다.
+        // 저장소가 느려도 메일함 잠금을 쥐고 기다리지 않게 먼저 저장한다. 뒤에서 실패하면 다음 주기에 다시 받는다.
         String key = AttachmentStore.key(mailboxId, mail.messageId());
         // 원문은 받을 때마다 바이트가 달라질 수 있어, 동시에 받아도 서로 덮어쓰지 않게 내용의 해시를 붙인다.
         String rawRef = key + "-" + Hashes.sha256(raw);
-        files.save(rawRef, raw);
+        // 다시 받은 원문은 새 이름이 되므로, 첨부 저장이 실패할 때마다 쌓이지 않게 원문을 마지막에 저장한다.
         text.files().forEach((i, file) -> files.save(key + "-" + i, file));
+        files.save(rawRef, raw);
         return tx.execute(status -> {
             lockMailbox();
             if (!advance(from, mail.messageId(), null)) {

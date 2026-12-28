@@ -2,6 +2,7 @@ package com.venfit.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -381,6 +382,8 @@ class ToolAccessTests {
         assertThat(open)
                 .containsExactlyInAnyOrderEntriesOf(
                         Map.of(
+                                "[POST] [/tools/v1/runs/{taskRunId}/finish]",
+                                List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE"),
                                 "[POST] [/tools/v1/mail-drafts]",
                                 List.of("REMINDER_DRAFT"),
                                 "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
@@ -391,6 +394,119 @@ class ToolAccessTests {
                                 List.of("QUOTE_COMPARE"),
                                 "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
                                 List.of("QUOTE_COMPARE")));
+    }
+
+    @Test
+    void finishingARunTwiceKeepsTheFirstResult() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
+        String stopped = "{\"status\":\"STOPPED\",\"reason\":\"TIME_LIMIT\"}";
+        for (int i = 0; i < 2; i++) {
+            finish(run, run, stopped)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.taskRunId").value(run.toString()))
+                    .andExpect(jsonPath("$.data.status").value("STOPPED"));
+        }
+        for (String other :
+                List.of(
+                        "{\"status\":\"DONE\"}",
+                        "{\"status\":\"STOPPED\",\"reason\":\"COST_LIMIT\"}",
+                        "{\"status\":\"FAILED\",\"reason\":\"TIME_LIMIT\"}")) {
+            rejected(finish(run, run, other), 403, "ACTION_NOT_ALLOWED");
+        }
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT status || stop_reason FROM venfit.task_run WHERE ended_at IS NOT NULL")
+                                .query(String.class)
+                                .single())
+                .isEqualTo("STOPPEDTIME_LIMIT");
+        // 끝난 실행으로 다른 도구는 쓸 수 없다
+        refused(call(run), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    /** 후보가 없어 T-13을 한 번도 부르지 않은 추천도 끝난다. */
+    @ParameterizedTest
+    @CsvSource(
+            nullValues = "-",
+            value = {
+                "DONE, RECOMMENDABLE, RECOMMENDED, -",
+                "DONE, EXCLUDED, NONE, -",
+                "DONE, -, NONE, NO_CANDIDATE",
+                "FAILED, -, -, -",
+                "STOPPED, RECOMMENDABLE, -, -"
+            })
+    void automaticRecommendationClosesItsEvaluation(
+            String state, String candidate, String result, String noneReason) throws Exception {
+        jdbc.sql(
+                        "UPDATE venfit.eval_run SET status = 'RANKING', result = NULL, none_reason = NULL, completed_at = NULL")
+                .update();
+        if (candidate == null) {
+            jdbc.sql("DELETE FROM venfit.eval_candidate").update();
+        } else {
+            jdbc.sql("UPDATE venfit.eval_candidate SET status = ?").param(candidate).update();
+        }
+        UUID run = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET payload = jsonb_build_object('evalRunId', (SELECT eval_run_id FROM venfit.eval_run))")
+                .update();
+        finish(
+                        run,
+                        run,
+                        "{\"status\":\"" + state + "\",\"reason\":\"TIME_LIMIT\"}",
+                        "recommendation")
+                .andExpect(status().isOk());
+        var closed =
+                jdbc.sql(
+                                "SELECT status, result, none_reason FROM venfit.eval_run WHERE completed_at IS NOT NULL")
+                        .query()
+                        .singleRow();
+        assertThat(closed)
+                .containsEntry("status", state)
+                .containsEntry("result", result)
+                .containsEntry("none_reason", noneReason);
+    }
+
+    @Test
+    void finishDoesNotEndAChat() throws Exception {
+        UUID chat = run("RUNNING", "P20101", LINE);
+        rejected(finish(chat, chat, "{\"status\":\"DONE\"}"), 403, "ACTION_NOT_ALLOWED");
+        call(chat)
+                .andExpect(request().attribute(ToolRun.NAME, new ToolRun(chat, "CHAT", "P20101")));
+    }
+
+    @Test
+    void longReasonIsCutInsteadOfLeavingTheRunOpen() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
+        String body = "{\"status\":\"FAILED\",\"reason\":\"" + "가".repeat(2000) + "\"}";
+        finish(run, run, body).andExpect(status().isOk());
+        finish(run, run, body).andExpect(status().isOk());
+        assertThat(
+                        jdbc.sql("SELECT length(result ->> 'reason') FROM venfit.task_run")
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(500);
+    }
+
+    @Test
+    void finishNeedsAReasonAndItsOwnRun() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
+        for (String body :
+                List.of(
+                        "{}",
+                        "{\"status\":\"RUNNING\"}",
+                        "{\"status\":\"FAILED\"}",
+                        "{\"status\":\"STOPPED\",\"reason\":\" \"}",
+                        "{\"status\":\"STOPPED\",\"reason\":\"OTHER\"}")) {
+            rejected(finish(run, run, body), 422, "VALIDATION_FAILED");
+        }
+        UUID other = run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
+        rejected(finish(run, other, "{\"status\":\"DONE\"}"), 404, "NOT_FOUND");
+        UUID waiting = run("PENDING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
+        rejected(finish(waiting, waiting, "{\"status\":\"DONE\"}"), 403, "ACTION_NOT_ALLOWED");
+        assertThat(
+                        jdbc.sql("SELECT count(*) FROM venfit.task_run WHERE ended_at IS NOT NULL")
+                                .query(Integer.class)
+                                .single())
+                .isZero();
     }
 
     @Test
@@ -475,6 +591,27 @@ class ToolAccessTests {
         result.andExpect(status().is(status))
                 .andExpect(jsonPath("$.error.code").value(code))
                 .andExpect(request().attribute(ToolRun.NAME, (Object) null));
+    }
+
+    private ResultActions finish(UUID header, UUID path, String body) throws Exception {
+        return finish(header, path, body, "quotation");
+    }
+
+    private ResultActions finish(UUID header, UUID path, String body, String agent)
+            throws Exception {
+        return mvc.perform(
+                onToolPort(
+                        post("/tools/v1/runs/" + path + "/finish")
+                                .header("Authorization", "Bearer agent-token")
+                                .header("X-Run-Id", header)
+                                .header("X-Agent-Id", agent)
+                                .header("X-Pr-Line-Id", LINE)
+                                .contentType("application/json")
+                                .content(body)));
+    }
+
+    private static void rejected(ResultActions result, int status, String code) throws Exception {
+        result.andExpect(status().is(status)).andExpect(jsonPath("$.error.code").value(code));
     }
 
     private int toolPort() {

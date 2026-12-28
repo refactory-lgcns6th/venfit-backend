@@ -10,14 +10,15 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
+import tools.jackson.databind.JsonNode;
 
 /** R-02. 호출할 때마다 마운트된 서비스 계정 토큰을 다시 읽는다. */
-public final class AgentRuns {
+class AgentRuns {
 
     private final RestClient client;
     private final Path tokenFile;
 
-    public AgentRuns(String baseUrl, Path tokenFile) {
+    AgentRuns(String baseUrl, Path tokenFile) {
         // 기본값(HTTP/2 전환 요청)이면 uvicorn 설정에 따라 POST 본문이 사라진다.
         var http =
                 HttpClient.newBuilder()
@@ -30,7 +31,7 @@ public final class AgentRuns {
         this.tokenFile = tokenFile;
     }
 
-    public void recommend(UUID taskRunId, UUID lineId, UUID evalRunId) {
+    void start(UUID taskRunId, String task, UUID lineId, JsonNode input) {
         String token;
         try {
             token = Files.readString(tokenFile).strip();
@@ -45,13 +46,7 @@ public final class AgentRuns {
                         .uri("/agent/v1/runs")
                         .headers(headers -> headers.setBearerAuth(token))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .body(
-                                new Start(
-                                        taskRunId,
-                                        "VENDOR_RECOMMEND",
-                                        lineId,
-                                        new Input(evalRunId),
-                                        false))
+                        .body(new Start(taskRunId, task, lineId, input, false))
                         .retrieve()
                         .toEntity(Accepted.class);
         if (response.getStatusCode() != HttpStatus.ACCEPTED
@@ -62,9 +57,11 @@ public final class AgentRuns {
     }
 
     private record Start(
-            UUID taskRunId, String task, UUID purchaseRequestLineId, Input input, boolean resume) {}
-
-    private record Input(UUID evalRunId) {}
+            UUID taskRunId,
+            String task,
+            UUID purchaseRequestLineId,
+            JsonNode input,
+            boolean resume) {}
 
     private record Accepted(UUID taskRunId) {}
 }

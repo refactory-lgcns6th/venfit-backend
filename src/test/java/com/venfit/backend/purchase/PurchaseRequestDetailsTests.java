@@ -1,6 +1,5 @@
 package com.venfit.backend.purchase;
 
-import static com.venfit.backend.purchase.PurchaseRequestDetails.slowest;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -9,13 +8,17 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.Page;
 import com.venfit.backend.purchase.Approvals.Approval;
+import com.venfit.backend.purchase.PurchaseRequestDetails.Filter;
 import com.venfit.backend.purchase.PurchaseRequestDetails.Line;
 import com.venfit.backend.purchase.PurchaseRequestDetails.NextAction;
 import com.venfit.backend.purchase.PurchaseRequestDetails.Stage;
+import com.venfit.backend.purchase.PurchaseRequestDetails.Summary;
 import com.venfit.backend.purchase.PurchaseRequestDetails.Viewer;
 import com.venfit.backend.temp.TempCommon;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -136,13 +139,13 @@ class PurchaseRequestDetailsTests {
                         .single();
         record("MAIL_SENT");
         assertThat(lines()).extracting(Line::stage).containsExactly(Stage.RFQ, null);
-        assertThat(slowest(lines())).isNull();
+        assertThat(details.lines(PR).stage()).isNull();
 
         jdbc.sql(
                         "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED' WHERE purchase_request_line_id = ?")
                 .param(second)
                 .update();
-        assertThat(slowest(lines())).isEqualTo(Stage.RFQ);
+        assertThat(details.lines(PR).stage()).isEqualTo(Stage.RFQ);
     }
 
     @Test
@@ -151,8 +154,9 @@ class PurchaseRequestDetailsTests {
         jdbc.sql(
                         "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'PR_DELETED'")
                 .update();
-        assertThat(slowest(lines())).isEqualTo(Stage.RFQ);
-        assertThat(slowest(List.of())).isNull();
+        assertThat(details.lines(PR).stage()).isEqualTo(Stage.RFQ);
+        UUID empty = request("M20101", "P20101", "PR-EMPTY", "2026-12-01T00:00:00Z");
+        assertThat(details.lines(empty).stage()).isNull();
     }
 
     @Test
@@ -184,6 +188,7 @@ class PurchaseRequestDetailsTests {
         assertThat(body.path("status").asString()).isEqualTo("REGISTERED");
         assertThat(body.path("erpDocStatus").asString()).isEqualTo("APPROVED");
         assertThat(body.path("stage").asString()).isEqualTo("RECOMMEND");
+        assertThat(body.path("lines").path(0).path("stage")).isEqualTo(body.path("stage"));
         assertThat(body.path("asOf").asString()).endsWith("Z");
         var line = body.path("lines").path(0);
         assertThat(line.propertyNames())
@@ -303,7 +308,8 @@ class PurchaseRequestDetailsTests {
         assertThat(second.has("erpTransferStatus")).isFalse();
 
         transfer("APPROVAL_WAIT");
-        assertThat(details.lines(PR).getFirst().erpTransferStatus()).isEqualTo("APPROVAL_WAIT");
+        assertThat(details.lines(PR).lines().getFirst().erpTransferStatus())
+                .isEqualTo("APPROVAL_WAIT");
     }
 
     @Test
@@ -394,7 +400,7 @@ class PurchaseRequestDetailsTests {
         assertThat(actions()).isEmpty();
         jdbc.sql("UPDATE venfit.draft SET quote_comparison_id = ?").param(review).update();
         assertThat(actions()).containsExactly(action("SELECT_VENDOR", LINE));
-        assertThat(details.lines(PR).getFirst().selection()).isNull();
+        assertThat(details.lines(PR).lines().getFirst().selection()).isNull();
 
         jdbc.sql("UPDATE venfit.quote_comparison_row SET meets_required = false").update();
         assertThat(actions()).isEmpty();
@@ -410,7 +416,7 @@ class PurchaseRequestDetailsTests {
         // 선정한 뒤에는 업체를 고르기 위한 메일을 더 보내지 않는다.
         draft("REINQUIRY_MAIL", vendor, "APPROVAL_WAIT");
         assertThat(actions()).isEmpty();
-        assertThat(details.lines(PR).getFirst().selection())
+        assertThat(details.lines(PR).lines().getFirst().selection())
                 .isEqualTo(new PurchaseRequestDetails.Selection(vendor, 1014, "유니진공"));
 
         status(bundle, "CORRECTION_WAIT");
@@ -530,6 +536,241 @@ class PurchaseRequestDetailsTests {
                         e -> assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND));
     }
 
+    /** U-020 */
+    @Test
+    void listShowsOnlyWhatTheRolesAllow() {
+        UUID mine = request("P20101", null, "PR-MINE", "2026-12-01T00:00:00Z");
+        request("M20102", "P99999", "PR-OTHER", "2026-12-02T00:00:00Z");
+        UUID both = request("P20101", "P20101", "PR-BOTH", "2026-12-03T00:00:00Z");
+        UUID foreign = request("P20101", "P20101", "PR-TENANT", "2026-12-04T00:00:00Z");
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET tenant_id = gen_random_uuid() WHERE purchase_request_id = ?")
+                .param(foreign)
+                .update();
+
+        assertThat(ids(ALL)).containsExactlyInAnyOrder(PR, both);
+        login("P20101", Role.REQUESTER);
+        assertThat(ids(ALL)).containsExactly(both, mine);
+        login("P20101", Role.REQUESTER, Role.BUYER);
+        assertThat(ids(ALL)).containsExactlyInAnyOrder(PR, both, mine);
+        assertThat(ids(new Filter(true, null, null, null, null, null))).containsExactly(both, mine);
+        assertThat(ids(prNo("PR-MINE"))).containsExactly(mine);
+        assertThat(ids(prNo("PR-MIN"))).isEmpty();
+        assertThat(ids(prNo("PR-OTHER"))).isEmpty();
+        assertThat(ids(prNo("PR-TENANT"))).isEmpty();
+
+        login("P20101", Role.BUYER);
+        assertThat(ids(new Filter(true, null, null, null, null, null))).isEmpty();
+        login("P20101", Role.ADMIN, Role.OPERATOR);
+        assertThatThrownBy(() -> ids(ALL))
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        e -> assertThat(e.code()).isEqualTo(ErrorCode.FORBIDDEN));
+    }
+
+    @Test
+    void listKeepsDeletedRequestsButNotUnregisteredOnes() {
+        for (String status :
+                List.of(
+                        "DRAFTING",
+                        "ANSWER_WAIT",
+                        "CONFIRM_WAIT",
+                        "SUBMITTING",
+                        "RESULT_WAIT",
+                        "CORRECTION_WAIT",
+                        "CANCELLED")) {
+            jdbc.sql("UPDATE venfit.purchase_request SET status = ?").param(status).update();
+            assertThat(ids(ALL)).as(status).isEmpty();
+        }
+        record("MAIL_SENT");
+        jdbc.sql("UPDATE venfit.purchase_request SET status = 'DELETED', deleted_at = now()")
+                .update();
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'PR_DELETED'")
+                .update();
+        Summary deleted = only(ALL);
+        assertThat(deleted.status()).isEqualTo("DELETED");
+        assertThat(deleted.deletedAt()).isNotNull();
+        assertThat(deleted.itemNames()).isEmpty();
+        assertThat(deleted.lineCount()).isZero();
+        assertThat(deleted.stage()).isEqualTo(Stage.RFQ);
+    }
+
+    @Test
+    void listFollowsTheDetailForStageAndHold() {
+        assertThat(only(ALL).stage()).isNull();
+        UUID second = line(PR, 2, "둘째 100% 품목");
+        record("MAIL_SENT");
+        record("RECOMMEND_DONE", second);
+        assertThat(only(ALL).stage())
+                .isEqualTo(Stage.RECOMMEND)
+                .isEqualTo(details.lines(PR).stage());
+        assertThat(ids(stage(Stage.RECOMMEND))).containsExactly(PR);
+        assertThat(ids(stage(Stage.RFQ))).isEmpty();
+        assertThat(only(ALL).onHold()).isFalse();
+        record("HOLD", second);
+        assertThat(only(ALL).onHold()).isTrue();
+        record("RESUME", second);
+        record("HOLD", null);
+        assertThat(only(ALL).onHold()).isTrue();
+        assertThat(only(ALL).lineCount()).isEqualTo(2);
+        assertThat(only(ALL).itemNames()).hasSize(2).last().isEqualTo("둘째 100% 품목");
+        assertThat(ids(q("100% 품"))).containsExactly(PR);
+        assertThat(ids(q("1_0%"))).isEmpty();
+
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED' WHERE purchase_request_line_id = ?")
+                .param(second)
+                .update();
+        assertThat(only(ALL).lineCount()).isEqualTo(1);
+        assertThat(only(ALL).itemNames()).hasSize(1);
+        assertThat(only(ALL).stage()).isEqualTo(Stage.RFQ);
+        assertThat(ids(q("둘째"))).isEmpty();
+    }
+
+    @Test
+    void listPagesWithoutGapsWhenTimesAreEqual() {
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = NULL").update();
+        for (int i = 0; i < 25; i++) {
+            request(
+                    "M20101",
+                    "P20101",
+                    "PR-" + i,
+                    "2026-12-0" + (1 + i / 10) + "T00:00:00.123456Z");
+        }
+        var all = page(null, 100);
+        assertThat(all.data()).hasSize(25);
+        assertThat(all.meta().nextCursor()).isNull();
+        assertThat(page(null, null).data()).hasSize(20);
+
+        List<UUID> seen = new ArrayList<>();
+        String cursor = null;
+        do {
+            var page = page(cursor, 7);
+            page.data().forEach(s -> seen.add(s.purchaseRequestId()));
+            cursor = page.meta().nextCursor();
+        } while (cursor != null);
+        assertThat(seen)
+                .containsExactlyElementsOf(
+                        all.data().stream().map(Summary::purchaseRequestId).toList());
+        assertThat(all.data().getFirst().erpPrNo()).startsWith("PR-2");
+    }
+
+    @Test
+    void listPeriodIsInKoreanDaysIncludingBothEnds() {
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = NULL").update();
+        request("M20101", "P20101", "BEFORE", "2026-12-09T14:59:59.999999Z");
+        UUID first = request("M20101", "P20101", "FIRST", "2026-12-09T15:00:00Z");
+        UUID last = request("M20101", "P20101", "LAST", "2026-12-11T14:59:59.999999Z");
+        request("M20101", "P20101", "AFTER", "2026-12-11T15:00:00Z");
+        assertThat(
+                        ids(
+                                new Filter(
+                                        false,
+                                        null,
+                                        null,
+                                        null,
+                                        LocalDate.of(2026, 12, 10),
+                                        LocalDate.of(2026, 12, 11))))
+                .containsExactly(last, first);
+    }
+
+    @Test
+    void listRefusesTimesTheDatabaseCannotRead() {
+        // 한국 0001-01-01의 시작은 UTC로 0년이다.
+        for (LocalDate date :
+                List.of(
+                        LocalDate.MIN,
+                        LocalDate.of(1, 1, 1),
+                        LocalDate.of(10000, 1, 1),
+                        LocalDate.of(10000, 1, 2),
+                        LocalDate.MAX)) {
+            refusedQuery("to", period(null, date), null);
+            if (!date.equals(LocalDate.of(10000, 1, 1))) { // 한국 자정이 아직 UTC 9999년이다
+                refusedQuery("from", period(date, null), null);
+            }
+        }
+        for (String time :
+                List.of(
+                        Instant.MIN.toString(),
+                        "0000-12-31T23:59:59Z",
+                        "+10000-01-01T00:00:00Z",
+                        Instant.MAX.toString())) {
+            refusedQuery("cursor", ALL, time + "_" + PR);
+        }
+
+        assertThat(ids(period(LocalDate.of(1, 1, 2), LocalDate.of(9999, 12, 31))))
+                .containsExactly(PR);
+        assertThat(ids(period(LocalDate.of(10000, 1, 1), null))).isEmpty();
+        assertThat(page("9999-12-31T23:59:59.999999999Z_" + PR, null).data()).hasSize(1);
+        assertThat(page("0001-01-01T00:00:00Z_" + PR, null).data()).isEmpty();
+    }
+
+    private void refusedQuery(String field, Filter filter, String cursor) {
+        assertThatThrownBy(() -> details.list(filter, cursor, null))
+                .as(field + " " + filter + " " + cursor)
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        e -> {
+                            assertThat(e.code()).isEqualTo(ErrorCode.INVALID_QUERY);
+                            assertThat(e.details()).isEqualTo(List.of(field));
+                        });
+    }
+
+    private static Filter period(LocalDate from, LocalDate to) {
+        return new Filter(false, null, null, null, from, to);
+    }
+
+    private static final Filter ALL = new Filter(false, null, null, null, null, null);
+
+    private static Filter q(String q) {
+        return new Filter(false, q, null, null, null, null);
+    }
+
+    private static Filter prNo(String prNo) {
+        return new Filter(false, null, prNo, null, null, null);
+    }
+
+    private static Filter stage(Stage stage) {
+        return new Filter(false, null, null, stage, null, null);
+    }
+
+    private Page<Summary> page(String cursor, Integer limit) {
+        return details.list(ALL, cursor, limit);
+    }
+
+    private List<UUID> ids(Filter filter) {
+        return details.list(filter, null, null).data().stream()
+                .map(Summary::purchaseRequestId)
+                .toList();
+    }
+
+    private Summary only(Filter filter) {
+        var found = details.list(filter, null, null).data();
+        assertThat(found).hasSize(1);
+        return found.getFirst();
+    }
+
+    private UUID request(String requester, String buyer, String prNo, String createdAt) {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request (tenant_id, conversation_id, requester_emp_no, buyer_emp_no, status, request_key, erp_pr_no, created_at)
+                        SELECT tenant_id, conversation_id, ?, ?, 'REGISTERED', ?, ?, ?::timestamptz FROM venfit.purchase_request WHERE purchase_request_id = ?
+                        RETURNING purchase_request_id\
+                        """)
+                .params(requester, buyer, prNo, prNo, createdAt, PR)
+                .query(UUID.class)
+                .single();
+    }
+
+    private UUID line(UUID purchaseRequestId, int lineNo, String itemName) {
+        return jdbc.sql(
+                        "INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, item_name, line_status) VALUES (?, ?, ?, ?, ?, 'REGISTERED') RETURNING purchase_request_line_id")
+                .params(TENANT, purchaseRequestId, lineNo, itemName, itemName)
+                .query(UUID.class)
+                .single();
+    }
+
     private static void login(String empNo, Role... roles) {
         TempCommon.user = new CurrentUser(empNo, Set.of(roles));
     }
@@ -546,7 +787,9 @@ class PurchaseRequestDetailsTests {
     }
 
     private List<Line> lines() {
-        return details.lines(PR).stream().map(PurchaseRequestDetails.BuyerLine::line).toList();
+        return details.lines(PR).lines().stream()
+                .map(PurchaseRequestDetails.BuyerLine::line)
+                .toList();
     }
 
     private boolean onHold() {

@@ -180,7 +180,10 @@ class MailTests {
                     } else if (path.endsWith("('7000000107')") && !lifecycle.matches("[0-9]+")) {
                         reply(ex, 200, "{\"d\":{\"RFQLifecycleStatus\":\"" + lifecycle + "\"}}");
                     } else {
-                        reply(ex, lifecycle.equals("503") ? 503 : 404, "{}");
+                        reply(
+                                ex,
+                                lifecycle.matches("[0-9]+") ? Integer.parseInt(lifecycle) : 404,
+                                "{}");
                     }
                     return;
                 }
@@ -421,6 +424,10 @@ class MailTests {
                     .andExpect(jsonPath("$.data.requestKey").value(KEY))
                     .andExpect(jsonPath("$.data.rfqNo").doesNotExist());
         }
+        lifecycle = "401";
+        mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
         assertEquals(List.of(), posts);
     }
 

@@ -360,6 +360,9 @@ class VdfMailConnector implements MailConnector {
         try {
             JsonNode rfq = vdf.rfq(rfqNo, auth);
             return rfq != null && "Published".equals(field(rfq.path("d"), "RFQLifecycleStatus"));
+        } catch (HttpClientErrorException.Unauthorized e) {
+            // 토큰이 만료됐으면 백엔드가 새 토큰으로 다시 조회하게 그대로 알린다.
+            throw e;
         } catch (RestClientException | ApiException e) {
             log.warn("견적요청 발행을 확인하지 못했다. 원인={}", e.getClass().getSimpleName());
             return false;

@@ -19,6 +19,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import org.apache.catalina.connector.Connector;
 import org.junit.jupiter.api.BeforeEach;
@@ -128,9 +130,7 @@ class ToolAccessTests {
     void agentCallsForTheEmployeeWhoStartedTheRun() throws Exception {
         UUID run = run("RUNNING", "P20101", LINE);
         // 비교표가 아직 없다는 도구의 답까지 왔는지는 실행 정보가 붙었는지로 본다
-        call(run)
-                .andExpect(
-                        request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT_TURN", "P20101")));
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT", "P20101")));
         assertThat(asked).contains("\"token\":\"agent-token\"", "venfit-backend-tools");
         assertThat(askedBy).isEqualTo("Bearer backend-own-token");
     }
@@ -138,9 +138,7 @@ class ToolAccessTests {
     @Test
     void runWithoutLineIsLimitedToTheEmployeesLines() throws Exception {
         UUID run = run("RUNNING", "P20101", null);
-        call(run)
-                .andExpect(
-                        request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT_TURN", "P20101")));
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT", "P20101")));
         jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P99999'").update();
         refused(call(run), 404, "NOT_FOUND");
     }
@@ -161,7 +159,13 @@ class ToolAccessTests {
     @Test
     void callerMustBeTheAgentService(CapturedOutput output) throws Exception {
         UUID run = run("RUNNING", "P20101", LINE);
-        refused(mvc.perform(tool(run).header("Authorization", "")), 403, "ACTION_NOT_ALLOWED");
+        for (String header : List.of("", "Bearer ", "Bearer   ")) {
+            refused(
+                    mvc.perform(tool(run).header("Authorization", header)),
+                    403,
+                    "ACTION_NOT_ALLOWED");
+        }
+        assertThat(asked).isNull();
         for (String answer :
                 List.of(
                         reviewed(false, AGENT, "venfit-backend-tools"),
@@ -232,10 +236,46 @@ class ToolAccessTests {
     }
 
     @ParameterizedTest
-    @CsvSource({"SYSTEM", "NULL"})
-    void automaticRunsAreStoppedForNow(String actor) throws Exception {
-        String who = actor.equals("NULL") ? null : actor;
-        refused(call(run("RUNNING", who, LINE)), 403, "ACTION_NOT_ALLOWED");
+    @CsvSource({"MAIL_RECEIVED, QUOTE_COMPARE", "SCHEDULE, QUOTE_COMPARE"})
+    void automaticRunUsesTheToolsOfItsTaskWithoutALogin(String kind, String task) throws Exception {
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, task, "SYSTEM")));
+        refused(mvc.perform(tool(run, "metadata")), 403, "ACTION_NOT_ALLOWED");
+        jdbc.sql("UPDATE venfit.task_run SET status = 'DONE', ended_at = now()").update();
+        refused(call(run), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    /** 다른 작업, 정해지지 않은 작업, 직원이 시작한 실행. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND",
+        "MAIL_RECEIVED, QUOTE_EXTRACT",
+        "SCHEDULE, REMINDER_DRAFT",
+        "SCHEDULE, NEW_TASK",
+        "USER_ACTION, QUOTE_COMPARE",
+        "CHAT_TURN, QUOTE_COMPARE"
+    })
+    void automaticRunCannotUseOtherTools(String kind, String task) throws Exception {
+        refused(call(run("RUNNING", "SYSTEM", LINE, kind, task)), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void automaticRunNeedsItsOwnLine() throws Exception {
+        refused(
+                call(run("RUNNING", "SYSTEM", null, "SCHEDULE", "QUOTE_COMPARE")),
+                404,
+                "NOT_FOUND");
+        refused(call(run("RUNNING", null, LINE)), 404, "NOT_FOUND");
+    }
+
+    @Test
+    void employeesRunDoesNotBecomeAutomaticWhenTheLoginEnds() throws Exception {
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        refused(
+                call(run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE")),
+                401,
+                "AUTH_REQUIRED");
     }
 
     @Test
@@ -261,15 +301,96 @@ class ToolAccessTests {
                         "UPDATE venfit_auth.login_session SET created_at = now() - interval '1 hour', last_activity_at = now() - interval '20 minutes'")
                 .update();
         IDP.life = 300;
-        call(run)
-                .andExpect(
-                        request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT_TURN", "P20101")));
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT", "P20101")));
         assertThat(
                         jdbc.sql(
                                         "SELECT last_activity_at < now() - interval '19 minutes' FROM venfit_auth.login_session")
                                 .query(Boolean.class)
                                 .single())
                 .isTrue();
+    }
+
+    /** 도구가 허용한 에이전트(negotiation, handoff)라도 그 작업을 맡지 않았으면 쓸 수 없다. */
+    @ParameterizedTest
+    @CsvSource({
+        "RFQ_DRAFT, negotiation, false",
+        "QUOTE_COMPARE, handoff, false",
+        "NEGO_TARGET, quotation, false",
+        "VENDOR_RECOMMEND, quotation, false",
+        "NEW_TASK, quotation, false",
+        "QUOTE_COMPARE, quotation, true",
+        "NEGO_TARGET, negotiation, true",
+        "FINAL_REVIEW, handoff, true",
+        "CHAT, negotiation, true"
+    })
+    void agentMustBeInChargeOfTheTask(String task, String agent, boolean allowed) throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", task);
+        if (allowed) {
+            mvc.perform(tool(run, agent))
+                    .andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, task, "P20101")));
+        } else {
+            refused(mvc.perform(tool(run, agent)), 403, "ACTION_NOT_ALLOWED");
+        }
+    }
+
+    /** 인증을 거친 도구가 실제로 답하는지. 자동 작업은 로그인한 직원이 없어도 된다. */
+    @Test
+    void theToolAnswersBothTheEmployeesRunAndTheAutomaticRun() throws Exception {
+        UUID rfq =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, created_by, status)
+                                SELECT tenant_id, purchase_request_line_id, 'STANDARD', '{}'::jsonb, now(), 'P20101', 'OPEN'
+                                FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid RETURNING rfq_id
+                                """)
+                        .param(LINE)
+                        .query(UUID.class)
+                        .single();
+        UUID employee = run("RUNNING", "P20101", LINE);
+        replies(employee, rfq).andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        UUID automatic = run("RUNNING", "SYSTEM", LINE, "SCHEDULE", "REMINDER_DRAFT");
+        replies(automatic, rfq).andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    private ResultActions replies(UUID run, UUID rfq) throws Exception {
+        return mvc.perform(
+                onToolPort(
+                        get("/tools/v1/rfqs/" + rfq + "/replies")
+                                .header("Authorization", "Bearer agent-token")
+                                .header("X-Run-Id", run)
+                                .header("X-Agent-Id", "quotation")
+                                .header("X-Pr-Line-Id", LINE)));
+    }
+
+    /** 자동 작업에 연 도구 전부. 도구를 더 열면 여기도 고친다. */
+    @Test
+    void automaticTasksOpenOnlyTheseTools() {
+        var open = new TreeMap<String, List<String>>();
+        mappings.getHandlerMethods()
+                .forEach((mapping, method) -> {
+                    var callers = method.getMethodAnnotation(ToolCallers.class);
+                    if (callers != null && callers.systemTasks().length > 0) {
+                        open.put(
+                                mapping.getMethodsCondition().getMethods()
+                                        + " "
+                                        + mapping.getPatternValues(),
+                                List.of(callers.systemTasks()));
+                    }
+                });
+        assertThat(open)
+                .containsExactlyInAnyOrderEntriesOf(
+                        Map.of(
+                                "[POST] [/tools/v1/mail-drafts]",
+                                List.of("REMINDER_DRAFT"),
+                                "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
+                                List.of("REMINDER_DRAFT"),
+                                "[POST] [/tools/v1/quotes/{quoteId}/extract]",
+                                List.of("QUOTE_EXTRACT"),
+                                "[POST] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
+                                List.of("QUOTE_COMPARE"),
+                                "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
+                                List.of("QUOTE_COMPARE")));
     }
 
     @Test
@@ -300,15 +421,21 @@ class ToolAccessTests {
     }
 
     private UUID run(String state, String actor, String line) {
+        return run(state, actor, line, "CHAT_TURN", "CHAT");
+    }
+
+    private UUID run(String state, String actor, String line, String kind, String task) {
         asked = null;
         return jdbc.sql(
                         """
                         INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor, started_at, ended_at)
-                        VALUES ('00000000-0000-4000-8000-0000000000c1', 'SCHEDULE', gen_random_uuid()::text, 'CHAT_TURN', :state, :line::uuid, :actor,
+                        VALUES ('00000000-0000-4000-8000-0000000000c1', :kind, gen_random_uuid()::text, :task, :state, :line::uuid, :actor,
                                 now(), CASE WHEN :state IN ('PENDING', 'RUNNING') THEN NULL ELSE now() END)
                         RETURNING task_run_id
                         """)
                 .param("state", state)
+                .param("kind", kind)
+                .param("task", task)
                 .param("line", line)
                 .param("actor", actor)
                 .query(UUID.class)

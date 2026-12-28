@@ -5,6 +5,9 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ToolRun;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -43,7 +46,17 @@ public class TempCommon {
     @Bean
     @Primary
     HandlerInterceptor openTools() {
-        return new HandlerInterceptor() {};
+        return new HandlerInterceptor() {
+            @Override
+            public boolean preHandle(
+                    HttpServletRequest request, HttpServletResponse response, Object handler) {
+                if (request.getAttribute(ToolRun.NAME) == null) {
+                    request.setAttribute(
+                            ToolRun.NAME, new ToolRun(UUID.randomUUID(), "CHAT", "P20101"));
+                }
+                return true;
+            }
+        };
     }
 
     @Bean

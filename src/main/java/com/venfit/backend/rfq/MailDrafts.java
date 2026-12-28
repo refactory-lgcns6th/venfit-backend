@@ -3,6 +3,7 @@ package com.venfit.backend.rfq;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqLines.Line;
 import com.venfit.backend.rfq.RfqSuppliers.RecipientCheck;
 import jakarta.validation.constraints.NotBlank;
@@ -107,6 +108,25 @@ public class MailDrafts {
             @Size(max = 0) List<Object> attachments) {}
 
     private record Saved(UUID draftVersionId, int versionNo, String payloadHash) {}
+
+    /** 자동 작업은 자기 작업에 적힌 업체의 독촉 메일만 쓴다. */
+    void requireOwnReminder(ToolRun run, DraftCreate request) {
+        if (run.automatic()
+                && !("REMINDER_MAIL".equals(request.kind())
+                        && jdbc.sql(
+                                        """
+                                        SELECT EXISTS (SELECT 1 FROM venfit.task_run WHERE tenant_id = ? AND task_run_id = ? AND task = 'REMINDER_DRAFT'
+                                                       AND jsonb_exists(payload -> 'rfqVendorIds', ?))\
+                                        """)
+                                .params(
+                                        access.tenantId(),
+                                        run.taskRunId(),
+                                        request.rfqVendorId().toString())
+                                .query(Boolean.class)
+                                .single())) {
+            throw new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "이 자동 작업이 쓸 수 없는 초안입니다.");
+        }
+    }
 
     /** T-14. 받는 사람은 서버가 정한다. 견적요청이 아닌 메일은 서버가 먼저 만들어 둔 초안에만 쓴다. */
     @Transactional

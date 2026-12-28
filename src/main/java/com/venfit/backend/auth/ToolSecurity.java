@@ -116,6 +116,7 @@ class ToolSecurity {
             try {
                 if (header != null
                         && header.startsWith(BEARER)
+                        && !header.substring(BEARER.length()).isBlank()
                         && caller.isAgent(header.substring(BEARER.length()).strip())) {
                     SecurityContextHolder.getContext()
                             .setAuthentication(

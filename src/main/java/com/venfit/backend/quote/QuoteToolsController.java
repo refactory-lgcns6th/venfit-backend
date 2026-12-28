@@ -27,7 +27,9 @@ class QuoteToolsController {
         this.finalReviews = finalReviews;
     }
 
-    @ToolCallers({Agent.QUOTATION, Agent.EVENT})
+    @ToolCallers(
+            value = {Agent.QUOTATION, Agent.EVENT},
+            systemTasks = "QUOTE_EXTRACT")
     @PostMapping("/quotes/{quoteId}/extract")
     Data<Quotes.ExtractResponse> extract(
             @PathVariable UUID quoteId,
@@ -36,7 +38,7 @@ class QuoteToolsController {
         return new Data<>(quotes.extract(quoteId, body, headerLineId));
     }
 
-    @ToolCallers(Agent.QUOTATION)
+    @ToolCallers(value = Agent.QUOTATION, systemTasks = "QUOTE_COMPARE")
     @PostMapping("/purchase-request-lines/{purchaseRequestLineId}/comparisons")
     Data<QuoteComparisons.ComparisonResponse> compare(
             @PathVariable UUID purchaseRequestLineId,
@@ -45,7 +47,9 @@ class QuoteToolsController {
         return new Data<>(comparisons.compareForTool(purchaseRequestLineId, body, headerLineId));
     }
 
-    @ToolCallers({Agent.QUOTATION, Agent.NEGOTIATION, Agent.HANDOFF})
+    @ToolCallers(
+            value = {Agent.QUOTATION, Agent.NEGOTIATION, Agent.HANDOFF},
+            systemTasks = "QUOTE_COMPARE")
     @GetMapping("/purchase-request-lines/{purchaseRequestLineId}/comparisons")
     Data<QuoteComparisons.ComparisonResponse> latestComparison(
             @PathVariable UUID purchaseRequestLineId,

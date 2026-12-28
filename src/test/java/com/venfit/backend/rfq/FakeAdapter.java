@@ -257,6 +257,19 @@ public class FakeAdapter {
                                 LINES.replace("\"00001\"", "\"00001\",\"deleted\":true"),
                                 "{\"ready\":false,\"reason\":\"DELETED\"}");
                 case "NO_LINE" -> pr(ex, last, "", "{\"ready\":true}");
+                case "VDF_MIXED" ->
+                        pr(
+                                ex,
+                                last,
+                                "{\"lineNo\":\"00001\",\"status\":\"Approved\"},{\"lineNo\":\"00002\",\"status\":\"Awaiting Approval\"}",
+                                "{\"ready\":false}");
+                case "VDF_APPROVED" ->
+                        pr(
+                                ex,
+                                last,
+                                "{\"lineNo\":\"00001\",\"status\":\"Approved\"},{\"lineNo\":\"00002\",\"status\":\"Awaiting Approval\",\"deleted\":true}",
+                                "{\"ready\":true}");
+                case "FORBIDDEN" -> error(ex, 403, "ERP_FORBIDDEN");
                 case "DOWN" -> error(ex, 503, "ERP_UNAVAILABLE");
                 default -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}");
             }

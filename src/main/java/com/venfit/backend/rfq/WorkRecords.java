@@ -38,8 +38,7 @@ public class WorkRecords {
                 targetId,
                 null,
                 null,
-                detail,
-                false);
+                detail);
     }
 
     /** 잠금 뒤에 기록한 다른 시각과 앞뒤를 비교해야 할 때 쓴다. */
@@ -82,11 +81,33 @@ public class WorkRecords {
                 rfqVendorId,
                 from,
                 to,
+                detail);
+    }
+
+    void add(
+            String kind,
+            String actorKind,
+            String actor,
+            UUID purchaseRequestLineId,
+            String targetType,
+            UUID targetId,
+            String from,
+            String to,
+            Map<String, Object> detail) {
+        add(
+                kind,
+                actorKind,
+                actor,
+                purchaseRequestLineId,
+                targetType,
+                targetId,
+                from,
+                to,
                 detail,
                 false);
     }
 
-    void add(
+    private void add(
             String kind,
             String actorKind,
             String actor,

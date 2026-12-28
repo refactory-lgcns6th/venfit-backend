@@ -1,0 +1,345 @@
+package com.venfit.backend.purchase;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+
+import com.venfit.backend.IntegrationTest;
+import com.venfit.backend.common.ToolRun;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.json.JsonMapper;
+
+/** T-03의 저장 규칙. 실행과 소유 확인은 auth의 ToolAccessTests가 본다. */
+@IntegrationTest
+class PrDraftsTests {
+
+    static final String SEED_LINE = "10000000-0000-4000-8000-000000000011";
+
+    static final String BOLT =
+            """
+            {"lineNo":1,"rawText":"비밀 볼트 200개","itemName":"볼트","specs":{"category":["체결"],"specList":[{"specName":"호칭","unit":"mm","value":8},{"specName":"재질","categorical":"SUS304"}]},
+             "requestedQty":"200.000","requestedUom":"EA","requestedDeliveryDate":"2027-01-20","missingFields":[]}\
+            """;
+
+    static final String VALVE =
+            """
+            {"lineNo":2,"rawText":"밸브도요","itemName":"밸브","specs":null,"requestedQty":null,"requestedUom":null,"requestedDeliveryDate":null,"missingFields":["specs","requestedQty","requestedUom","requestedDeliveryDate"]}\
+            """;
+
+    @Autowired MockMvc mvc;
+    @Autowired JdbcClient jdbc;
+    @Autowired JsonMapper json;
+
+    UUID draft;
+    UUID run;
+
+    @BeforeEach
+    void issued() {
+        draft =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.purchase_request (tenant_id, conversation_id, requester_emp_no, status)
+                                SELECT tenant_id, conversation_id, requester_emp_no, 'DRAFTING' FROM venfit.purchase_request RETURNING purchase_request_id\
+                                """)
+                        .query(UUID.class)
+                        .single();
+        run =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, actor, purchase_request_id)
+                                SELECT tenant_id, 'CHAT_TURN', 'draft-test', 'CHAT', 'RUNNING', 'M20101', purchase_request_id
+                                FROM venfit.purchase_request WHERE purchase_request_id = ? RETURNING task_run_id\
+                                """)
+                        .param(draft)
+                        .query(UUID.class)
+                        .single();
+    }
+
+    @Test
+    void firstSaveKeepsWhatWasSaidAndMarksWhatIsMissing() {
+        assertThat(save(1, BOLT, VALVE)).isEqualTo("200 2");
+        assertThat(request()).isEqualTo("ANSWER_WAIT 2");
+        assertThat(line(1))
+                .isEqualTo(
+                        "비밀 볼트 200개|볼트|200.000|EA|2027-01-20|{erpItemCode}|ITEM_LOOKUP_WAIT|-|-");
+        assertThat(line(2))
+                .isEqualTo(
+                        "밸브도요|밸브|-|-|-|{specs,requestedQty,requestedUom,requestedDeliveryDate,erpItemCode}|NEEDS_ANSWER|-|-");
+        assertThat(count("term_id IS NOT NULL")).isZero();
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT (SELECT count(*) FROM venfit.execution) + (SELECT count(*) FROM venfit.draft)")
+                                .query(Integer.class)
+                                .single())
+                .isZero();
+    }
+
+    @Test
+    void anAnswerChangesOnlyItsLineAndKeepsConfirmedValues() {
+        save(1, BOLT, VALVE);
+        String bolt = row(1);
+        String valve =
+                jdbc.sql(
+                                "SELECT purchase_request_line_id::text FROM venfit.purchase_request_line WHERE purchase_request_id = ? AND line_no = 2")
+                        .param(draft)
+                        .query(String.class)
+                        .single();
+        assertThat(
+                        save(
+                                2,
+                                """
+                                {"purchaseRequestLineId":"%s","lineNo":2,"rawText":"DN30 3개요","itemName":" ","specs":{"specList":[{"specName":"구경","unit":"mm","value":30}]},
+                                 "requestedQty":3,"requestedUom":"EA","missingFields":["requestedDeliveryDate"]}\
+                                """
+                                        .formatted(valve)))
+                .isEqualTo("200 3");
+        assertThat(line(2))
+                .isEqualTo(
+                        "밸브도요|밸브|3.000|EA|-|{requestedDeliveryDate,erpItemCode}|NEEDS_ANSWER|-|-");
+        assertThat(row(1)).isEqualTo(bolt);
+
+        // 품목행 ID를 모르면 lineNo로 가리킨다. 빈 값과 빠진 규격은 저장한 값을 지우지 않는다.
+        assertThat(
+                        save(
+                                3,
+                                """
+                                {"lineNo":2,"rawText":"재질은 황동","specs":{"category":[],"specList":[{"specName":"재질","categorical":"황동"},{"specName":"구경","value":null}]},
+                                 "requestedDeliveryDate":"2027-02-01","missingFields":["requestedQty"]}\
+                                """))
+                .isEqualTo("200 4");
+        assertThat(line(2))
+                .isEqualTo("밸브도요|밸브|3.000|EA|2027-02-01|{erpItemCode}|ITEM_LOOKUP_WAIT|-|-");
+        assertThat(specs(2)).contains("황동", "구경", "30", "mm");
+        assertThat(row(1)).isEqualTo(bolt);
+        assertThat(request()).isEqualTo("ANSWER_WAIT 4");
+    }
+
+    /** 품목 확정(U-014)이 끝난 행. 무엇을 바꾸는지에 따라 이전 품목코드와 환산값을 버린다. */
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "\"requestedDeliveryDate\":\"2027-03-01\" | READY            | M8-1 | 200.000 | CONFIRM_WAIT",
+                "\"requestedQty\":\"200\"                 | READY            | M8-1 | 200.000 | CONFIRM_WAIT",
+                "\"specs\":{\"specList\":[{\"specName\":\"호칭\",\"value\":8}]} | READY | M8-1 | 200.000 | CONFIRM_WAIT",
+                "\"requestedQty\":\"300\"                 | QTY_HOLD         | M8-1 | -       | ANSWER_WAIT",
+                "\"requestedUom\":\"BOX\"                 | QTY_HOLD         | M8-1 | -       | ANSWER_WAIT",
+                "\"itemName\":\"너트\"                    | ITEM_LOOKUP_WAIT | -    | -       | ANSWER_WAIT",
+                "\"specs\":{\"specList\":[{\"specName\":\"호칭\",\"value\":10}]} | ITEM_LOOKUP_WAIT | - | - | ANSWER_WAIT"
+            })
+    void changedItemOrQuantityDropsTheOldCodeAndConversion(
+            String change, String state, String code, String qty, String status) {
+        save(1, BOLT);
+        confirm();
+        assertThat(save(2, "{\"lineNo\":1,\"rawText\":\"x\",\"missingFields\":[]," + change + "}"))
+                .isEqualTo("200 3");
+        assertThat(line(1)).endsWith("|" + state + "|" + code + "|" + qty);
+        assertThat(count("conversion_evidence IS NOT NULL")).isEqualTo("-".equals(qty) ? 0 : 1);
+        assertThat(count("item_lookup_ref IS NOT NULL")).isEqualTo("-".equals(code) ? 0 : 1);
+        assertThat(request()).isEqualTo(status + " 3");
+    }
+
+    @Test
+    void rejectedSavesLeaveNothing() {
+        save(1, BOLT, VALVE);
+        String before = all();
+        String fixed = BOLT.replace("200.000", "5");
+        assertThat(save(1, fixed)).isEqualTo("409 VERSION_MISMATCH");
+        assertThat(save("2", 1, fixed)).isEqualTo("409 VERSION_MISMATCH");
+        assertThat(save("1", 2, fixed)).isEqualTo("409 VERSION_MISMATCH");
+        // 앞 행이 맞아도 뒤의 행이 다른 구매요청의 것이면 함께 거절한다
+        assertThat(
+                        save(
+                                2,
+                                fixed,
+                                VALVE.replace(
+                                        "{\"lineNo\"",
+                                        "{\"purchaseRequestLineId\":\""
+                                                + SEED_LINE
+                                                + "\",\"lineNo\"")))
+                .isEqualTo("404 NOT_FOUND");
+        for (String bad :
+                List.of(
+                        BOLT.replace("200.000", "0"),
+                        BOLT.replace("200.000", "1.0001"),
+                        BOLT.replace("2027-01-20", "2027-02-30"),
+                        BOLT.replace("[]}", "[\"requestedQty\"]}"),
+                        BOLT.replace("[]}", "[\"price\"]}"),
+                        BOLT.replace(
+                                "\"missing",
+                                "\"termId\":\"" + UUID.randomUUID() + "\",\"missing"))) {
+            assertThat(save(2, fixed.replace("\"lineNo\":1", "\"lineNo\":3"), bad))
+                    .as(bad)
+                    .isEqualTo("422 VALIDATION_FAILED");
+        }
+        assertThat(save(2, fixed, BOLT)).isEqualTo("422 VALIDATION_FAILED");
+        assertThat(save(2)).isEqualTo("422 VALIDATION_FAILED");
+        assertThat(all()).isEqualTo(before);
+    }
+
+    @Test
+    void onlyOneOfTheSavesAtTheSameTimeIsKept() {
+        save(1, BOLT);
+        var saves =
+                List.of("11", "22", "33", "44").stream()
+                        .map(qty ->
+                                CompletableFuture.supplyAsync(
+                                        () -> save(2, BOLT.replace("200.000", qty))))
+                        .toList();
+        assertThat(saves.stream().map(CompletableFuture::join))
+                .containsExactlyInAnyOrder(
+                        "200 3",
+                        "409 VERSION_MISMATCH",
+                        "409 VERSION_MISMATCH",
+                        "409 VERSION_MISMATCH");
+        assertThat(request()).isEqualTo("ANSWER_WAIT 3");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "SUBMITTING",
+                "RESULT_WAIT",
+                "CORRECTION_WAIT",
+                "REGISTERED",
+                "CANCELLED",
+                "DELETED"
+            })
+    void submittedOrEndedRequestIsNotChanged(String status) {
+        save(1, BOLT);
+        jdbc.sql("UPDATE venfit.purchase_request SET status = ? WHERE purchase_request_id = ?")
+                .params(status, draft)
+                .update();
+        String before = all();
+        assertThat(save(2, BOLT.replace("200.000", "5"))).isEqualTo("409 DRAFT_NOT_EDITABLE");
+        assertThat(all()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"REJECTED, 200 3", "NOT_PROCESSED, 200 3", "UNKNOWN, 409 DRAFT_NOT_EDITABLE"})
+    void refusedSubmissionCanBeCorrected(String result, String answer) {
+        save(1, BOLT);
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET status = 'CORRECTION_WAIT', request_key = 'k1', wait_kind = 'HUMAN_REVIEW' WHERE purchase_request_id = ?")
+                .param(draft)
+                .update();
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.execution (tenant_id, action, target_type, target_id, request_key, payload_hash, actor, started_at, status)
+                        SELECT tenant_id, 'ERP_PR_CREATE', 'PURCHASE_REQUEST', purchase_request_id, 'k1', 'h', 'M20101', now(), ?
+                        FROM venfit.purchase_request WHERE purchase_request_id = ?\
+                        """)
+                .params(result, draft)
+                .update();
+        assertThat(save(2, BOLT)).isEqualTo(answer);
+    }
+
+    private void confirm() {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.purchase_request_line SET erp_item_code = 'M8-1', item_lookup_ref = '{}', erp_qty = 200, erp_uom = 'EA',
+                            conversion_evidence = '{}', missing_fields = '{}', line_status = 'READY' WHERE purchase_request_id = ?\
+                        """)
+                .param(draft)
+                .update();
+    }
+
+    private String save(int version, String... lines) {
+        return save(Integer.toString(version), version, lines);
+    }
+
+    /** 상태 코드와, 저장했으면 새 버전 아니면 오류 코드. */
+    private String save(String ifMatch, int version, String... lines) {
+        try {
+            var response =
+                    mvc.perform(
+                                    put("/tools/v1/purchase-requests/" + draft + "/draft")
+                                            .requestAttr(
+                                                    ToolRun.NAME,
+                                                    new ToolRun(run, "CHAT", "M20101"))
+                                            .header("X-Pr-Id", draft)
+                                            .header("If-Match", ifMatch)
+                                            .contentType("application/json")
+                                            .content(
+                                                    "{\"versionNo\":"
+                                                            + version
+                                                            + ",\"lines\":["
+                                                            + String.join(",", lines)
+                                                            + "]}"))
+                            .andReturn()
+                            .getResponse();
+            var body = json.readTree(response.getContentAsString());
+            return response.getStatus()
+                    + " "
+                    + (response.getStatus() == 200
+                            ? body.path("data").path("versionNo").asString()
+                            : body.path("error").path("code").asString());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private String request() {
+        return jdbc.sql(
+                        "SELECT status || ' ' || version FROM venfit.purchase_request WHERE purchase_request_id = ?")
+                .param(draft)
+                .query(String.class)
+                .single();
+    }
+
+    private String line(int number) {
+        return jdbc.sql(
+                        """
+                        SELECT concat_ws('|', raw_text, COALESCE(item_name, '-'), COALESCE(requested_qty::text, '-'), COALESCE(requested_uom, '-'),
+                            COALESCE(requested_delivery_date::text, '-'), missing_fields::text, line_status, COALESCE(erp_item_code, '-'), COALESCE(erp_qty::text, '-'))
+                        FROM venfit.purchase_request_line WHERE purchase_request_id = ? AND line_no = ?\
+                        """)
+                .params(draft, number)
+                .query(String.class)
+                .single();
+    }
+
+    private String specs(int number) {
+        return jdbc.sql(
+                        "SELECT specs::text FROM venfit.purchase_request_line WHERE purchase_request_id = ? AND line_no = ?")
+                .params(draft, number)
+                .query(String.class)
+                .single();
+    }
+
+    private String row(int number) {
+        return jdbc.sql(
+                        "SELECT l::text FROM venfit.purchase_request_line l WHERE purchase_request_id = ? AND line_no = ?")
+                .params(draft, number)
+                .query(String.class)
+                .single();
+    }
+
+    private int count(String condition) {
+        return jdbc.sql(
+                        "SELECT count(*) FROM venfit.purchase_request_line WHERE purchase_request_id = ? AND "
+                                + condition)
+                .param(draft)
+                .query(Integer.class)
+                .single();
+    }
+
+    private String all() {
+        return jdbc.sql(
+                        """
+                        SELECT (SELECT string_agg(p::text, ';' ORDER BY p.purchase_request_id) FROM venfit.purchase_request p)
+                            || (SELECT string_agg(l::text, ';' ORDER BY l.purchase_request_line_id) FROM venfit.purchase_request_line l)\
+                        """)
+                .query(String.class)
+                .single();
+    }
+}

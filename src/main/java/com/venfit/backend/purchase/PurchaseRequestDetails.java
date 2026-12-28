@@ -244,7 +244,7 @@ class PurchaseRequestDetails {
                 .single();
     }
 
-    /** 본인 요청도 담당 요청도 아니면 없는 것으로 답한다. */
+    /** 본인 요청도 담당 요청도 아니면 없는 것으로 답한다. 채팅만 하고 저장하지 않은 빈 초안도 없는 것이다. */
     Viewer viewer(UUID purchaseRequestId) {
         var user = reader();
         boolean requester = user.roles().contains(Role.REQUESTER);
@@ -252,7 +252,8 @@ class PurchaseRequestDetails {
         return jdbc.sql(
                         """
                         SELECT ? AND requester_emp_no = ? AS requester, ? AND COALESCE(buyer_emp_no = ?, false) AS buyer
-                        FROM venfit.purchase_request WHERE purchase_request_id = ? AND tenant_id = ?\
+                        FROM venfit.purchase_request p WHERE purchase_request_id = ? AND tenant_id = ?
+                          AND (status <> 'DRAFTING' OR EXISTS (SELECT 1 FROM venfit.purchase_request_line l WHERE l.purchase_request_id = p.purchase_request_id))\
                         """)
                 .params(
                         requester,

@@ -81,6 +81,21 @@ class PrSubmissionTests extends RfqApiTest {
         assertThat(read(recommendation + "?evalRunId=" + UUID.randomUUID()).status())
                 .isEqualTo(404);
 
+        var vendor = run.path("vendors").get(0);
+        var chosen =
+                write(
+                        "/api/v1/purchase-request-lines/" + lineId + "/rfq-target-choices",
+                        null,
+                        Map.of(
+                                "vendorId",
+                                1014,
+                                "action",
+                                "SELECTED",
+                                "evalCandidateId",
+                                vendor.path("evalCandidateId").asString()));
+        assertThat(chosen.status()).isEqualTo(200);
+        assertThat(chosen.data().path("selectedVendorIds").toString()).isEqualTo("[1014]");
+
         jdbc.sql(
                         "UPDATE venfit.eval_run SET fallback_ack_at = '2026-12-27T10:02:03+09:00', fallback_ack_by = 'P20101'")
                 .update();

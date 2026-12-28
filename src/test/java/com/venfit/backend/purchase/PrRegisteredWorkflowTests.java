@@ -16,6 +16,7 @@ import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -27,6 +28,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
@@ -87,6 +89,68 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                         assertThat(count("eval_run")).isEqualTo(1);
                     });
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"FILL_FIRST", "EVENT_FIRST", "TOGETHER"})
+    void lateBuyerGetsOneConversationWhateverTheEventOrder(String order) {
+        ADAPTER.buyerEmpNo = null;
+        submitDraft();
+        ADAPTER.buyerEmpNo = "P20101";
+        try (SqsClient sqs = queue()) {
+            withQueue(
+                    sqs,
+                    url -> {
+                        var workflow =
+                                new PrRegisteredWorkflow(
+                                        access, jdbc, tasks, transactions, json, sqs, url, "VDF");
+                        Runnable fill =
+                                () -> assertThat(read(PR + "/submission").status()).isEqualTo(200);
+                        workflow.publish();
+                        switch (order) {
+                            case "FILL_FIRST" -> {
+                                fill.run();
+                                workflow.consume();
+                            }
+                            case "EVENT_FIRST" -> {
+                                workflow.consume();
+                                assertThat(count("conversation WHERE channel = 'BUYER'")).isZero();
+                                fill.run();
+                            }
+                            default -> together(workflow::consume, fill);
+                        }
+                        assertThat(
+                                        count(
+                                                "conversation WHERE session_key = '0010001046-00001' AND emp_no = 'P20101'"))
+                                .isEqualTo(1);
+                        assertThat(count("conversation WHERE channel = 'BUYER'")).isEqualTo(1);
+                        assertThat(count("task_run WHERE task = 'PUBLISH'")).isEqualTo(1);
+                        assertThat(count("task_run WHERE task = 'VENDOR_RECOMMEND'")).isEqualTo(1);
+                    });
+        }
+    }
+
+    /** 구매요청 행을 잡아 두고 둘 다 그 잠금을 기다리는 것을 확인한 뒤 놓는다. */
+    private void together(Runnable first, Runnable second) {
+        List<CompletableFuture<Void>> calls =
+                new TransactionTemplate(transactions)
+                        .execute(status -> {
+                            jdbc.sql("SELECT 1 FROM venfit.purchase_request FOR UPDATE")
+                                    .query(Integer.class)
+                                    .list();
+                            var started =
+                                    List.of(
+                                            CompletableFuture.runAsync(first),
+                                            CompletableFuture.runAsync(second));
+                            await().pollInSameThread()
+                                    .atMost(Duration.ofSeconds(20))
+                                    .until(() ->
+                                            count(
+                                                            "purchase_request, pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                                                    == 2);
+                            return started;
+                        });
+        calls.forEach(CompletableFuture::join);
     }
 
     @ParameterizedTest

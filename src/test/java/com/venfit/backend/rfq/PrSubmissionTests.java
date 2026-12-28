@@ -137,8 +137,33 @@ class PrSubmissionTests extends RfqApiTest {
         ADAPTER.buyerEmpNo = buyer;
         assertThat(submit(key(), 1).status()).isEqualTo(202);
         assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests/0010001046")).isEqualTo(1);
+        // U-018도 같은 답을 받으면 비워 둔다.
+        read(PR + "/submission");
+        assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests/0010001046")).isEqualTo(2);
         assertThat(count("purchase_request WHERE status = 'REGISTERED' AND buyer_emp_no IS NULL"))
                 .isEqualTo(1);
+        assertThat(count("conversation WHERE channel = 'BUYER'")).isZero();
+        assertThat(count("task_run WHERE task = 'PUBLISH'")).isEqualTo(1);
+    }
+
+    @Test
+    void submissionFillsOnlyAMissingBuyerAndOpensTheConversationOnce() {
+        ADAPTER.pr = "DOWN";
+        assertThat(submit(key(), 1).status()).isEqualTo(202);
+        assertThat(count("purchase_request WHERE buyer_emp_no IS NULL")).isEqualTo(1);
+
+        ADAPTER.pr = "APPROVED";
+        for (String told : new String[] {"P20101", "P20102"}) {
+            ADAPTER.buyerEmpNo = told;
+            assertThat(read(PR + "/submission").status()).isEqualTo(200);
+            assertThat(value("SELECT buyer_emp_no FROM venfit.purchase_request"))
+                    .isEqualTo("P20101");
+            assertThat(
+                            count(
+                                    "conversation WHERE channel = 'BUYER' AND emp_no = 'P20101' AND session_key = '0010001046-00001'"))
+                    .isEqualTo(1);
+            assertThat(count("conversation WHERE channel = 'BUYER'")).isEqualTo(1);
+        }
         assertThat(count("task_run WHERE task = 'PUBLISH'")).isEqualTo(1);
     }
 
@@ -220,6 +245,8 @@ class PrSubmissionTests extends RfqApiTest {
         ADAPTER.partialPrLookup = false;
         var recovered = read(PR + "/submission");
         assertThat(recovered.data().path("status").asString()).isEqualTo("REGISTERED");
+        assertThat(recovered.data().path("erpDocStatus").asString()).isEqualTo("Approved");
+        assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests/0010001046")).isEqualTo(1);
         assertThat(value("SELECT buyer_emp_no FROM venfit.purchase_request")).isEqualTo("P20101");
         assertThat(count("task_run WHERE task = 'PUBLISH'")).isEqualTo(1);
         assertThat(recovered.data().path("lines").get(0).path("purchaseRequestLineId").asString())

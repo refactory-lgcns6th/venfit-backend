@@ -180,6 +180,12 @@ class PrSubmissions {
 
     private record Dispatch(ExecutionResult execution, PrCreate body, List<Line> lines) {}
 
+    /** detail은 등록을 확정하며 조회한 A-03이다. 조회하지 못했으면 null이다. */
+    private record Confirmation(boolean registered, PrDetail detail) {}
+
+    /** absent는 ERP가 등록된 것이 없다고 답했을 때만 true다. */
+    private record Verification(boolean absent, PrDetail detail) {}
+
     private record Check(
             UUID executionId, String status, String rejectReason, OffsetDateTime lastCheckedAt) {}
 
@@ -209,7 +215,7 @@ class PrSubmissions {
      * 여전히 모르므로 RESULT_WAIT로 둔다.
      */
     private void resend(Request request, String requester, UUID executionId) {
-        if (!verifyLostResponse(request, requester, executionId)) {
+        if (!verifyLostResponse(request, requester, executionId).absent()) {
             return;
         }
         UUID id = request.purchaseRequestId();
@@ -258,12 +264,13 @@ class PrSubmissions {
         }
         if (receipt == null
                 || !confirm(
-                        id,
-                        requester,
-                        executionId,
-                        dispatch.lines(),
-                        receipt.prNo(),
-                        receipt.lines())) {
+                                id,
+                                requester,
+                                executionId,
+                                dispatch.lines(),
+                                receipt.prNo(),
+                                receipt.lines())
+                        .registered()) {
             resultUnknown(id, requester, executionId);
         }
     }
@@ -335,11 +342,10 @@ class PrSubmissions {
         if ("RESULT_WAIT".equals(request.status()) || "SUBMITTING".equals(request.status())) {
             Check check = check(request);
             if (check != null) {
-                verifyLostResponse(request, requester, check.executionId());
+                detail = verifyLostResponse(request, requester, check.executionId()).detail();
             }
             request = owned(id, requester, false);
-        }
-        if ("REGISTERED".equals(request.status())) {
+        } else if ("REGISTERED".equals(request.status())) {
             try {
                 detail = erp.pr(access.erpToken(false), request.erpPrNo()).data();
             } catch (ApiException e) {
@@ -353,11 +359,15 @@ class PrSubmissions {
         }
         Request observed = request;
         String docStatus =
-                detail != null && request.erpPrNo().equals(detail.prNo())
+                detail != null && detail.prNo() != null && detail.prNo().equals(request.erpPrNo())
                         ? documentStatus(detail)
                         : null;
+        String buyer = buyer(detail, request.erpPrNo());
         return tx.execute(status -> {
             Request snapshot = owned(id, requester, true);
+            if (buyer != null) {
+                fillBuyer(snapshot, buyer);
+            }
             Check check = check(snapshot);
             var registered =
                     jdbc.sql(
@@ -380,13 +390,29 @@ class PrSubmissions {
         });
     }
 
-    /** A-04로 확인한다. ERP가 등록된 것이 없다고 답했을 때만 true다. */
-    private boolean verifyLostResponse(Request request, String requester, UUID executionId) {
+    /** 등록할 때 알지 못한 담당 구매자만 채운다. 등록 이벤트가 이미 처리됐을 수 있어 빠진 품목별 대화도 만든다. */
+    private void fillBuyer(Request request, String buyer) {
+        int filled =
+                jdbc.sql(
+                                """
+                                UPDATE venfit.purchase_request SET buyer_emp_no = ?, updated_at = now()
+                                WHERE tenant_id = ? AND purchase_request_id = ? AND status = 'REGISTERED' AND buyer_emp_no IS NULL
+                                """)
+                        .params(buyer, access.tenantId(), request.purchaseRequestId())
+                        .update();
+        if (filled == 1) {
+            PrRegisteredWorkflow.openBuyerConversations(
+                    jdbc, access.tenantId(), request.purchaseRequestId());
+        }
+    }
+
+    /** A-04로 확인한다. */
+    private Verification verifyLostResponse(Request request, String requester, UUID executionId) {
         var expected = lines(request.purchaseRequestId(), false);
         if (expected.isEmpty()
                 || !Hashes.sha256(json.writeValueAsBytes(body(requester, expected)))
                         .equals(request.confirmedHash())) {
-            return false;
+            return new Verification(false, null);
         }
         PrFound found = null;
         try {
@@ -399,16 +425,18 @@ class PrSubmissions {
         } catch (RuntimeException e) {
             logFailure("A-04", request.purchaseRequestId(), e);
         }
-        if (found != null
-                && found.found()
-                && confirm(
-                        request.purchaseRequestId(),
-                        requester,
-                        executionId,
-                        expected,
-                        found.prNo(),
-                        found.lines())) {
-            return false;
+        if (found != null && found.found()) {
+            Confirmation confirmed =
+                    confirm(
+                            request.purchaseRequestId(),
+                            requester,
+                            executionId,
+                            expected,
+                            found.prNo(),
+                            found.lines());
+            if (confirmed.registered()) {
+                return new Verification(false, confirmed.detail());
+            }
         }
         jdbc.sql(
                         """
@@ -417,7 +445,7 @@ class PrSubmissions {
                         """)
                 .params(access.tenantId(), executionId)
                 .update();
-        return found != null && !found.found();
+        return new Verification(found != null && !found.found(), null);
     }
 
     private static PrCreate body(String requester, List<Line> lines) {
@@ -425,7 +453,7 @@ class PrSubmissions {
     }
 
     /** ERP가 돌려준 품목행이 모두 맞고 다른 구매요청의 PR 번호가 아닐 때만 등록을 확정한다. */
-    private boolean confirm(
+    private Confirmation confirm(
             UUID id,
             String requester,
             UUID executionId,
@@ -434,28 +462,35 @@ class PrSubmissions {
             List<PrLine> actual) {
         Map<Integer, String> refs = references(lines, actual);
         if (!present(prNo) || refs.size() != lines.size()) {
-            return false;
+            return new Confirmation(false, null);
         }
+        PrDetail detail = detail(id, prNo);
         try {
-            registered(id, requester, executionId, prNo, buyer(id, prNo), lines, refs);
+            registered(id, requester, executionId, prNo, buyer(detail, prNo), lines, refs);
         } catch (DuplicateKeyException e) {
             log.error("다른 구매요청에 저장된 ERP PR 번호를 받음 purchaseRequestId={}", id);
-            return false;
+            return new Confirmation(false, null);
         }
-        return true;
+        return new Confirmation(true, detail);
     }
 
     /** 담당 구매자를 몰라도 등록은 끝나야 하므로 조회에 실패하면 null이다. */
-    private String buyer(UUID id, String prNo) {
+    private PrDetail detail(UUID id, String prNo) {
         try {
-            PrDetail detail = erp.pr(access.erpToken(false), prNo).data();
-            return detail != null && prNo.equals(detail.prNo()) && present(detail.buyerEmpNo())
-                    ? detail.buyerEmpNo()
-                    : null;
+            return erp.pr(access.erpToken(false), prNo).data();
         } catch (RuntimeException e) {
             logFailure("A-03", id, e);
             return null;
         }
+    }
+
+    private static String buyer(PrDetail detail, String prNo) {
+        return detail != null
+                        && detail.prNo() != null
+                        && detail.prNo().equals(prNo)
+                        && present(detail.buyerEmpNo())
+                ? detail.buyerEmpNo()
+                : null;
     }
 
     private void registered(

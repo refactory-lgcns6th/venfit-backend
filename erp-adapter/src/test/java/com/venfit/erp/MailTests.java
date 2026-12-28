@@ -55,7 +55,7 @@ class MailTests {
                     .formatted(RECIPIENT, BODY);
     private static final String DOC =
             """
-            {"id":7,"revision":3,"external_ref":"%1$s","approval_key":"%1$s","request_for_quotation":"7000000107","delivery_status":"%%s"}
+            {"id":7,"revision":3,"kind":"RFQ","external_ref":"%1$s","approval_key":"%1$s","request_for_quotation":"7000000107","delivery_status":"%%s"}
             """
                     .formatted(KEY);
     private static final String ROOT = "/api/mail";
@@ -73,6 +73,7 @@ class MailTests {
     private static volatile boolean approved;
     private static volatile String documentState;
     private static volatile int attempts;
+    private static volatile String lifecycle;
     private static HttpServer erp;
 
     @Autowired MockMvc mvc;
@@ -104,6 +105,7 @@ class MailTests {
         approved = true;
         documentState = "not_sent";
         attempts = 0;
+        lifecycle = "Published";
         posts.clear();
         payloads.clear();
     }
@@ -169,6 +171,17 @@ class MailTests {
                 }
                 if (path.equals(DRAFT + "/8")) {
                     reply(ex, 404, "{}");
+                    return;
+                }
+                if (path.contains("/A_RequestForQuotation(")
+                        || path.endsWith("/A_RequestForQuotation")) {
+                    if (lifecycle.isEmpty()) {
+                        reply(ex, 200, "{\"d\":{}}");
+                    } else if (path.endsWith("('7000000107')") && !lifecycle.matches("[0-9]+")) {
+                        reply(ex, 200, "{\"d\":{\"RFQLifecycleStatus\":\"" + lifecycle + "\"}}");
+                    } else {
+                        reply(ex, lifecycle.equals("503") ? 503 : 404, "{}");
+                    }
                     return;
                 }
                 String rows;
@@ -392,6 +405,27 @@ class MailTests {
         send(POST.replace("\"mailboxId\":\"purchase\"", "\"mailboxId\":null"))
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+        assertEquals(List.of(), posts);
+    }
+
+    /** 메일이 나갔어도 발행되지 않은 견적요청의 번호로는 견적을 전송할 수 없다. */
+    @Test
+    void theRfqNumberIsReturnedOnlyWhenPublished() throws Exception {
+        documentState = "accepted";
+        for (String state : List.of("InPreparation", "Cancelled")) {
+            lifecycle = state;
+            mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("SENT"))
+                    .andExpect(jsonPath("$.data.requestKey").value(KEY))
+                    .andExpect(jsonPath("$.data.rfqNo").doesNotExist());
+        }
+        for (String error : List.of("404", "503", "")) {
+            lifecycle = error;
+            mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.error.code").value("MAIL_UNAVAILABLE"));
+        }
         assertEquals(List.of(), posts);
     }
 

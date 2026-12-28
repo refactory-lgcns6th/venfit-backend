@@ -311,6 +311,9 @@ class PurchaseRequestDetailsTests {
                 .param(vendor)
                 .update();
         assertThat(actions()).isEmpty();
+        // 확정한 업체를 모두 해제하면 다시 골라야 한다.
+        jdbc.sql("UPDATE venfit.rfq_vendor SET status = 'REMOVED'").update();
+        assertThat(actions()).containsExactly(action("SELECT_RFQ_TARGET", LINE));
 
         jdbc.sql("DELETE FROM venfit.rfq_vendor").update();
         jdbc.sql("UPDATE venfit.eval_candidate SET shown_round = NULL").update();
@@ -329,6 +332,18 @@ class PurchaseRequestDetailsTests {
         assertThat(actions())
                 .containsExactlyInAnyOrder(
                         action("APPROVE_MAIL", reminder), action("APPROVE_MAIL", request));
+
+        // 이 업체의 것일 수 있는 회신을 연결하기 전에는 독촉하지 않는다.
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.mail_message (tenant_id, direction, mailbox_id, message_id, process_status, candidate_bindings)
+                        VALUES (?, 'IN', 'IC', 'unlinked', 'LINK_WAIT', jsonb_build_array(jsonb_build_object('rfqVendorId', ?::text)))\
+                        """)
+                .params(TENANT, first.toString())
+                .update();
+        assertThat(actions()).containsExactly(action("APPROVE_MAIL", request));
+        jdbc.sql("DELETE FROM venfit.mail_message").update();
+        assertThat(actions()).hasSize(2);
 
         // 회신이 오면 독촉은 보낼 수 없고, 결과를 모르는 메일은 다시 승인하지 못한다.
         jdbc.sql("UPDATE venfit.rfq_vendor SET status = 'QUOTE_REVIEW' WHERE rfq_vendor_id = ?")
@@ -395,7 +410,17 @@ class PurchaseRequestDetailsTests {
 
         status(bundle, "CORRECTION_WAIT");
         assertThat(actions()).isEmpty();
+        // 보낼 견적이 없는 묶음은 승인할 수 없다.
         status(bundle, "APPROVAL_WAIT");
+        assertThat(actions()).isEmpty();
+        jdbc.sql("UPDATE venfit.draft_version SET content = '{\"quotes\": []}' WHERE draft_id = ?")
+                .param(bundle)
+                .update();
+        assertThat(actions()).isEmpty();
+        jdbc.sql(
+                        "UPDATE venfit.draft_version SET content = '{\"quotes\": [{}]}' WHERE draft_id = ?")
+                .param(bundle)
+                .update();
         assertThat(actions()).containsExactly(action("APPROVE_ERP_TRANSFER", bundle));
     }
 

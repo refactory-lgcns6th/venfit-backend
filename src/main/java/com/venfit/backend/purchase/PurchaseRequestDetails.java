@@ -9,6 +9,7 @@ import com.venfit.backend.common.Data;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.erpclient.ErpClient.PrDetail;
+import com.venfit.backend.rfq.ReplyCollector;
 import com.venfit.backend.rfq.RfqLines;
 import com.venfit.backend.rfq.RfqTargets;
 import java.sql.ResultSet;
@@ -241,12 +242,12 @@ class PurchaseRequestDetails {
                                (SELECT e.status FROM venfit.eval_run e WHERE e.purchase_request_line_id = l.purchase_request_line_id
                                 ORDER BY e.created_at DESC, e.eval_run_id DESC LIMIT 1) AS eval_run_status,
                                (SELECT COALESCE(jsonb_agg(jsonb_build_object('rfqVendorId', v.rfq_vendor_id, 'vendorId', v.vendor_id,
-                                                                             'vendorName', n.vendor_name, 'status', v.status)
+                                                                             'vendorName', COALESCE(n.vendor_name, v.vendor_id::text), 'status', v.status)
                                                           ORDER BY v.selected_at, v.vendor_id), '[]')
                                 FROM venfit.rfq_vendor v LEFT JOIN common_mirror.vendor n ON n.vendor_id = v.vendor_id
                                 WHERE v.rfq_id = (SELECT q.rfq_id FROM venfit.rfq q WHERE q.purchase_request_line_id = l.purchase_request_line_id
                                                   ORDER BY q.created_at DESC, q.rfq_id DESC LIMIT 1)) AS rfq_vendor_statuses,
-                               (SELECT jsonb_build_object('rfqVendorId', v.rfq_vendor_id, 'vendorId', v.vendor_id, 'vendorName', n.vendor_name)
+                               (SELECT jsonb_build_object('rfqVendorId', v.rfq_vendor_id, 'vendorId', v.vendor_id, 'vendorName', COALESCE(n.vendor_name, v.vendor_id::text))
                                 FROM venfit.quote_comparison c JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = c.selected_rfq_vendor_id
                                 LEFT JOIN common_mirror.vendor n ON n.vendor_id = v.vendor_id
                                 WHERE c.purchase_request_line_id = l.purchase_request_line_id AND c.status = 'CONFIRMED'
@@ -285,7 +286,8 @@ class PurchaseRequestDetails {
     }
 
     /**
-     * 상태로 보아 지금 할 수 있는 일. 보류한 행에는 없고, 끝난 행에는 통지 메일만 있다. 대체 모델 재확인, 견적의 최신 여부, ERP 확인은 각 승인 API가 한다.
+     * 상태로 보아 지금 할 수 있는 일. 보류한 행에는 없고, 끝난 행에는 통지 메일만 있다. 수신자, 대체 모델 재확인, 견적의 최신 여부, ERP 확인은 각 승인
+     * API가 한다.
      */
     private List<NextAction> nextActions(UUID purchaseRequestId) {
         return jdbc.sql(
@@ -309,7 +311,7 @@ class PurchaseRequestDetails {
                                                   WHERE e.purchase_request_line_id = l.id AND e.status = 'DONE' AND e.result = 'RECOMMENDED'
                                                     AND c.status = 'RECOMMENDABLE' AND c.shown_round IS NOT NULL)
                                       AND NOT EXISTS (SELECT 1 FROM venfit.rfq r JOIN venfit.rfq_vendor v ON v.rfq_id = r.rfq_id
-                                                      WHERE r.purchase_request_line_id = l.id AND r.status = 'OPEN' AND\s\
+                                                      WHERE r.purchase_request_line_id = l.id AND r.status = 'OPEN' AND v.status <> 'REMOVED' AND\s\
                                 """
                                 + RfqTargets.CONFIRMED
                                 + """
@@ -320,7 +322,11 @@ class PurchaseRequestDetails {
                                     JOIN venfit.draft d ON d.rfq_vendor_id = v.rfq_vendor_id
                                     WHERE d.kind <> 'NEGO_TARGET' AND d.status = 'APPROVAL_WAIT'
                                       AND (d.kind = 'NOTICE_MAIL' OR (l.open AND r.status = 'OPEN' AND (d.kind = 'RFQ_MAIL' OR NOT l.selected)))
-                                      AND (d.kind <> 'REMINDER_MAIL' OR (v.status IN ('REPLY_WAIT', 'REPLY_CHECK_WAIT') AND v.reply_deadline > now()))
+                                      AND (d.kind <> 'REMINDER_MAIL' OR (v.status IN ('REPLY_WAIT', 'REPLY_CHECK_WAIT') AND v.reply_deadline > now() AND NOT\s\
+                                """
+                                + ReplyCollector.UNLINKED
+                                + """
+                                ))
                                       AND NOT EXISTS (SELECT 1 FROM venfit.execution e JOIN venfit.draft_version n ON n.draft_version_id = e.target_id
                                                       WHERE n.draft_id = d.draft_id AND e.action = 'MAIL_SEND' AND e.status IN ('STARTED', 'UNKNOWN', 'SUCCEEDED'))
                                     UNION ALL
@@ -344,7 +350,9 @@ class PurchaseRequestDetails {
                                     UNION ALL
                                     SELECT 5, 'APPROVE_ERP_TRANSFER', d.draft_id, l.id, l.line_no, d.created_at
                                     FROM line l JOIN venfit.draft d ON d.purchase_request_line_id = l.id
-                                    WHERE l.open AND l.selected AND d.kind = 'ERP_TRANSFER' AND d.status = 'APPROVAL_WAIT')
+                                    JOIN venfit.draft_version n ON n.draft_id = d.draft_id AND n.version_no = d.current_version_no
+                                    WHERE l.open AND l.selected AND d.kind = 'ERP_TRANSFER' AND d.status = 'APPROVAL_WAIT'
+                                      AND jsonb_array_length(n.content -> 'quotes') > 0)
                                 SELECT type, target, id AS purchase_request_line_id FROM action ORDER BY line_no, step, created_at, target\
                                 """)
                 .params(purchaseRequestId, access.tenantId())

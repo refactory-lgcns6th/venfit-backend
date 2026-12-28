@@ -47,6 +47,7 @@ class FollowupMailTests extends RfqApiTest {
         assertThat(vendor(vendor)).isEqualTo(before);
         assertThat(remaining(draft, mailKind)).isEqualTo(3);
 
+        ADAPTER.pr = "NO_CONDITION";
         ADAPTER.send = "SENT";
         String key = key();
         assertThat(approve(draft, key).data().path("status").asString()).isEqualTo("SUCCEEDED");
@@ -172,6 +173,49 @@ class FollowupMailTests extends RfqApiTest {
         assertThat(ADAPTER.sends()).isEmpty();
         ADAPTER.pr = "APPROVED";
         assertThat(approve(draft, key()).data().path("status").asString()).isEqualTo("SUCCEEDED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"REINQUIRY_MAIL", "NEGOTIATION_MAIL"})
+    void isRefusedWhileTheErpRequestIsClosed(String kind) {
+        String vendor = vendors.getFirst();
+        prepare(kind, vendor);
+        Draft draft = followup(kind, vendor);
+        String key = key();
+        ADAPTER.pr = "CLOSED";
+        var refused = approve(draft, key);
+        assertThat(refused.status()).isEqualTo(409);
+        assertThat(refused.code()).isEqualTo("ERP_NOT_READY");
+        assertThat(refused.body().path("error").path("details").get(0).asString())
+                .isEqualTo("CLOSED");
+        assertThat(ADAPTER.sends()).isEmpty();
+
+        ADAPTER.pr = "APPROVED";
+        assertThat(approve(draft, key).data().path("status").asString()).isEqualTo("SUCCEEDED");
+        assertThat(ADAPTER.sends()).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"REINQUIRY_MAIL", "NEGOTIATION_MAIL"})
+    void doesNotRetryQueuedMailWhileTheErpRequestIsClosed(String kind) {
+        String vendor = vendors.getFirst();
+        prepare(kind, vendor);
+        Draft draft = followup(kind, vendor);
+        ADAPTER.send = "QUEUED";
+        ADAPTER.result = "QUEUED";
+        var queued = approve(draft, key()).data();
+        assertThat(queued.path("status").asString()).isEqualTo("UNKNOWN");
+        String execution = queued.path("executionId").asString();
+        assertThat(ADAPTER.sends()).hasSize(1);
+
+        ADAPTER.pr = "CLOSED";
+        ADAPTER.send = "SENT";
+        assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("UNKNOWN");
+        assertThat(ADAPTER.sends()).hasSize(1);
+
+        ADAPTER.pr = "APPROVED";
+        assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
+        assertThat(ADAPTER.sends()).hasSize(2);
     }
 
     @Test

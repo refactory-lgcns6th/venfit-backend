@@ -1,6 +1,8 @@
 package com.venfit.backend.negotiation;
 
 import com.venfit.backend.common.Data;
+import com.venfit.backend.common.ToolCallers;
+import com.venfit.backend.common.ToolCallers.Agent;
 import com.venfit.backend.negotiation.LegalReviews.ReviewSave;
 import com.venfit.backend.negotiation.LegalReviews.ReviewSaved;
 import com.venfit.backend.negotiation.NegotiationTargets.Proposal;
@@ -35,6 +37,7 @@ class NegotiationToolController {
     }
 
     /** T-29 */
+    @ToolCallers(Agent.NEGOTIATION)
     @PostMapping("/rfq-vendors/{rfqVendorId}/negotiation-target-range")
     Data<Range> range(
             @RequestHeader(LINE) UUID lineId,
@@ -44,6 +47,7 @@ class NegotiationToolController {
     }
 
     /** T-18 */
+    @ToolCallers(Agent.NEGOTIATION)
     @PostMapping("/rfq-vendors/{rfqVendorId}/negotiation-targets")
     Data<Saved> propose(
             @RequestHeader(LINE) UUID lineId,
@@ -53,6 +57,7 @@ class NegotiationToolController {
     }
 
     /** T-20 */
+    @ToolCallers(Agent.NEGOTIATION)
     @PostMapping("/mail-drafts/{draftId}/legal-reviews")
     Data<ReviewSaved> saveReview(
             @RequestHeader(LINE) UUID lineId,

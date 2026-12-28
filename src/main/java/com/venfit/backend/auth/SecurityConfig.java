@@ -61,9 +61,6 @@ class SecurityConfig {
                                 .permitAll()
                                 .requestMatchers("/healthz", "/readyz", LoginController.LOGIN)
                                 .permitAll()
-                                // 도구 API는 에이전트 서비스 인증이 들어올 때까지 네트워크 정책만으로 막는다
-                                .requestMatchers("/tools/**")
-                                .permitAll()
                                 .requestMatchers(API)
                                 .authenticated()
                                 .anyRequest()

@@ -1,0 +1,648 @@
+package com.venfit.backend.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.sun.net.httpserver.HttpServer;
+import com.venfit.backend.common.ToolCallers;
+import com.venfit.backend.common.ToolRun;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse.BodyHandlers;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.UUID;
+import org.apache.catalina.connector.Connector;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.tomcat.TomcatWebServer;
+import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.jdbc.Sql;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+
+/** 도구 API의 실제 확인. 쿠버네티스와 로그인 서버만 가짜다. */
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE) // 요청을 찍으면 토큰이 출력에 남는다
+@Sql("/seed/common-test.sql")
+@ExtendWith(OutputCaptureExtension.class)
+class ToolAccessTests {
+
+    static final FakeIdp IDP = new FakeIdp();
+
+    static final String AGENT = "system:serviceaccount:venfit-agent:agent";
+
+    static final String LINE = "10000000-0000-4000-8000-000000000011";
+
+    static final String TOOL = "/tools/v1/purchase-request-lines/" + LINE + "/comparisons";
+
+    @TempDir static Path account;
+
+    static HttpServer kubernetes;
+
+    static volatile int reviewStatus;
+
+    static volatile String review;
+
+    static volatile String asked;
+
+    static volatile String askedBy;
+
+    @Autowired MockMvc mvc;
+
+    @Autowired JdbcClient jdbc;
+
+    @Autowired LoginSessions sessions;
+
+    @Autowired Idp idp;
+
+    @Autowired ServletWebServerApplicationContext server;
+
+    @Autowired
+    @Qualifier("requestMappingHandlerMapping")
+    RequestMappingHandlerMapping mappings;
+
+    @LocalServerPort int port;
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) throws IOException {
+        Files.writeString(account.resolve("token"), "backend-own-token\n");
+        kubernetes = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        kubernetes.createContext(
+                "/apis/authentication.k8s.io/v1/tokenreviews",
+                x -> {
+                    asked = new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                    askedBy = x.getRequestHeaders().getFirst("Authorization");
+                    byte[] body = review.getBytes(StandardCharsets.UTF_8);
+                    x.getResponseHeaders().add("Content-Type", "application/json");
+                    x.sendResponseHeaders(reviewStatus, body.length);
+                    x.getResponseBody().write(body);
+                    x.close();
+                });
+        kubernetes.start();
+        registry.add("venfit.auth.issuer", IDP::issuer);
+        registry.add("venfit.auth.base-url", () -> "https://localhost:8000");
+        registry.add(
+                "venfit.tools.kubernetes-url",
+                () -> "http://127.0.0.1:" + kubernetes.getAddress().getPort());
+        registry.add("venfit.tools.service-account", account::toString);
+    }
+
+    @BeforeEach
+    void ready() {
+        IDP.reset();
+        reviewStatus = 201;
+        review = reviewed(true, AGENT, "venfit-backend-tools");
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        login();
+    }
+
+    @Test
+    void agentCallsForTheEmployeeWhoStartedTheRun() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE);
+        // 비교표가 아직 없다는 도구의 답까지 왔는지는 실행 정보가 붙었는지로 본다
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT", "P20101")));
+        assertThat(asked).contains("\"token\":\"agent-token\"", "venfit-backend-tools");
+        assertThat(askedBy).isEqualTo("Bearer backend-own-token");
+    }
+
+    @Test
+    void runWithoutLineIsLimitedToTheEmployeesLines() throws Exception {
+        UUID run = run("RUNNING", "P20101", null);
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT", "P20101")));
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P99999'").update();
+        refused(call(run), 404, "NOT_FOUND");
+    }
+
+    @Test
+    void eachPortServesOnlyItsOwnApi() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE);
+        assertThat(send(port, TOOL, run)).isIn(401, 403, 404);
+        assertThat(asked).isNull();
+        for (String path : List.of("/api/v1/me", LoginController.LOGIN, "/readyz", "/")) {
+            assertThat(send(toolPort(), path, run)).as(path).isEqualTo(404);
+        }
+        send(toolPort(), TOOL, run);
+        assertThat(asked).isNotNull();
+        assertThat(send(port, "/readyz", run)).isEqualTo(200);
+    }
+
+    @Test
+    void callerMustBeTheAgentService(CapturedOutput output) throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE);
+        for (String header : List.of("", "Bearer ", "Bearer   ")) {
+            refused(
+                    mvc.perform(tool(run).header("Authorization", header)),
+                    403,
+                    "ACTION_NOT_ALLOWED");
+        }
+        assertThat(asked).isNull();
+        for (String answer :
+                List.of(
+                        reviewed(false, AGENT, "venfit-backend-tools"),
+                        reviewed(true, AGENT, "venfit-agent-api"),
+                        reviewed(
+                                true,
+                                "system:serviceaccount:venfit-app:backend",
+                                "venfit-backend-tools"),
+                        "{\"status\":{\"authenticated\":true}}",
+                        "{\"status\":{\"user\":{},\"error\":\"invalid bearer token\"}}",
+                        "{}")) {
+            review = answer;
+            refused(call(run), 403, "ACTION_NOT_ALLOWED");
+        }
+        assertThat(output).doesNotContain("agent-token", "backend-own-token");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {401, 403, 500})
+    void toolsStopWhenTheCallerCannotBeChecked(int status, CapturedOutput output) throws Exception {
+        reviewStatus = status;
+        review = "{\"message\":\"agent-token\"}";
+        refused(call(run("RUNNING", "P20101", LINE)), 503, "POLICY_UNAVAILABLE");
+        assertThat(output).contains("TokenReview").doesNotContain("agent-token");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PENDING", "DONE", "FAILED", "STOPPED", "HELD"})
+    void runMustBeInProgress(String state) throws Exception {
+        refused(call(run(state, "P20101", LINE)), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void unknownRunAndOtherLineAreNotFound() throws Exception {
+        refused(call(UUID.randomUUID()), 404, "NOT_FOUND");
+        UUID run = run("RUNNING", "P20101", LINE);
+        // 같은 담당자의 다른 품목행
+        UUID second =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, item_name, erp_item_code,
+                                    specs, requested_qty, requested_uom, erp_qty, erp_uom, requested_delivery_date, line_status, erp_line_ref)
+                                SELECT tenant_id, purchase_request_id, 2, raw_text, item_name, erp_item_code,
+                                    specs, requested_qty, requested_uom, erp_qty, erp_uom, requested_delivery_date, line_status, '00002'
+                                FROM venfit.purchase_request_line
+                                RETURNING purchase_request_line_id
+                                """)
+                        .query(UUID.class)
+                        .single();
+        MockHttpServletRequestBuilder other =
+                get(TOOL.replace(LINE, second.toString()))
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", "quotation")
+                        .header("X-Pr-Line-Id", second);
+        refused(mvc.perform(onToolPort(other)), 404, "NOT_FOUND");
+        refused(
+                mvc.perform(onToolPort(get(TOOL).header("Authorization", "Bearer agent-token"))),
+                422,
+                "VALIDATION_FAILED");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"requester", "metadata", "QUOTATION", "made-up", "''"})
+    void agentMustBeAllowedToUseTheTool(String agent) throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE);
+        refused(mvc.perform(tool(run, agent)), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"MAIL_RECEIVED, QUOTE_COMPARE", "SCHEDULE, QUOTE_COMPARE"})
+    void automaticRunUsesTheToolsOfItsTaskWithoutALogin(String kind, String task) throws Exception {
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, task, "SYSTEM")));
+        refused(mvc.perform(tool(run, "metadata")), 403, "ACTION_NOT_ALLOWED");
+        jdbc.sql("UPDATE venfit.task_run SET status = 'DONE', ended_at = now()").update();
+        refused(call(run), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    /** 다른 작업, 정해지지 않은 작업, 직원이 시작한 실행. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND",
+        "MAIL_RECEIVED, QUOTE_EXTRACT",
+        "SCHEDULE, REMINDER_DRAFT",
+        "SCHEDULE, NEW_TASK",
+        "USER_ACTION, QUOTE_COMPARE",
+        "CHAT_TURN, QUOTE_COMPARE"
+    })
+    void automaticRunCannotUseOtherTools(String kind, String task) throws Exception {
+        refused(call(run("RUNNING", "SYSTEM", LINE, kind, task)), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void automaticRunNeedsItsOwnLine() throws Exception {
+        refused(
+                call(run("RUNNING", "SYSTEM", null, "SCHEDULE", "QUOTE_COMPARE")),
+                404,
+                "NOT_FOUND");
+        refused(call(run("RUNNING", null, LINE)), 404, "NOT_FOUND");
+    }
+
+    @Test
+    void employeesRunDoesNotBecomeAutomaticWhenTheLoginEnds() throws Exception {
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        refused(
+                call(run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE")),
+                401,
+                "AUTH_REQUIRED");
+    }
+
+    @Test
+    void employeeMustStillBeLoggedInWithTheRole() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE);
+        IDP.roles = List.of("REQUESTER");
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        login();
+        refused(call(run), 404, "NOT_FOUND");
+        jdbc.sql(
+                        "UPDATE venfit_auth.login_session SET created_at = now() - interval '1 hour', last_activity_at = now() - interval '31 minutes'")
+                .update();
+        refused(call(run), 401, "AUTH_REQUIRED");
+    }
+
+    @Test
+    void agentWorkRenewsTheTokenButNotTheSession() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE);
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        IDP.life = -120;
+        login();
+        jdbc.sql(
+                        "UPDATE venfit_auth.login_session SET created_at = now() - interval '1 hour', last_activity_at = now() - interval '20 minutes'")
+                .update();
+        IDP.life = 300;
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT", "P20101")));
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT last_activity_at < now() - interval '19 minutes' FROM venfit_auth.login_session")
+                                .query(Boolean.class)
+                                .single())
+                .isTrue();
+    }
+
+    /** 도구가 허용한 에이전트(negotiation, handoff)라도 그 작업을 맡지 않았으면 쓸 수 없다. */
+    @ParameterizedTest
+    @CsvSource({
+        "RFQ_DRAFT, negotiation, false",
+        "QUOTE_COMPARE, handoff, false",
+        "NEGO_TARGET, quotation, false",
+        "VENDOR_RECOMMEND, quotation, false",
+        "NEW_TASK, quotation, false",
+        "QUOTE_COMPARE, quotation, true",
+        "NEGO_TARGET, negotiation, true",
+        "FINAL_REVIEW, handoff, true",
+        "CHAT, negotiation, true"
+    })
+    void agentMustBeInChargeOfTheTask(String task, String agent, boolean allowed) throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", task);
+        if (allowed) {
+            mvc.perform(tool(run, agent))
+                    .andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, task, "P20101")));
+        } else {
+            refused(mvc.perform(tool(run, agent)), 403, "ACTION_NOT_ALLOWED");
+        }
+    }
+
+    /** 인증을 거친 도구가 실제로 답하는지. 자동 작업은 로그인한 직원이 없어도 된다. */
+    @Test
+    void theToolAnswersBothTheEmployeesRunAndTheAutomaticRun() throws Exception {
+        UUID rfq =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, created_by, status)
+                                SELECT tenant_id, purchase_request_line_id, 'STANDARD', '{}'::jsonb, now(), 'P20101', 'OPEN'
+                                FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid RETURNING rfq_id
+                                """)
+                        .param(LINE)
+                        .query(UUID.class)
+                        .single();
+        UUID employee = run("RUNNING", "P20101", LINE);
+        replies(employee, rfq).andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        UUID automatic = run("RUNNING", "SYSTEM", LINE, "SCHEDULE", "REMINDER_DRAFT");
+        replies(automatic, rfq).andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    private ResultActions replies(UUID run, UUID rfq) throws Exception {
+        return mvc.perform(
+                onToolPort(
+                        get("/tools/v1/rfqs/" + rfq + "/replies")
+                                .header("Authorization", "Bearer agent-token")
+                                .header("X-Run-Id", run)
+                                .header("X-Agent-Id", "quotation")
+                                .header("X-Pr-Line-Id", LINE)));
+    }
+
+    /** 자동 작업에 연 도구 전부. 도구를 더 열면 여기도 고친다. */
+    @Test
+    void automaticTasksOpenOnlyTheseTools() {
+        var open = new TreeMap<String, List<String>>();
+        mappings.getHandlerMethods()
+                .forEach((mapping, method) -> {
+                    var callers = method.getMethodAnnotation(ToolCallers.class);
+                    if (callers != null && callers.systemTasks().length > 0) {
+                        open.put(
+                                mapping.getMethodsCondition().getMethods()
+                                        + " "
+                                        + mapping.getPatternValues(),
+                                List.of(callers.systemTasks()));
+                    }
+                });
+        assertThat(open)
+                .containsExactlyInAnyOrderEntriesOf(
+                        Map.of(
+                                "[POST] [/tools/v1/runs/{taskRunId}/finish]",
+                                List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE"),
+                                "[POST] [/tools/v1/mail-drafts]",
+                                List.of("REMINDER_DRAFT"),
+                                "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
+                                List.of("REMINDER_DRAFT"),
+                                "[POST] [/tools/v1/quotes/{quoteId}/extract]",
+                                List.of("QUOTE_EXTRACT"),
+                                "[POST] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
+                                List.of("QUOTE_COMPARE"),
+                                "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
+                                List.of("QUOTE_COMPARE")));
+    }
+
+    @Test
+    void finishingARunTwiceKeepsTheFirstResult() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
+        String stopped = "{\"status\":\"STOPPED\",\"reason\":\"TIME_LIMIT\"}";
+        for (int i = 0; i < 2; i++) {
+            finish(run, run, stopped)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.taskRunId").value(run.toString()))
+                    .andExpect(jsonPath("$.data.status").value("STOPPED"));
+        }
+        for (String other :
+                List.of(
+                        "{\"status\":\"DONE\"}",
+                        "{\"status\":\"STOPPED\",\"reason\":\"COST_LIMIT\"}",
+                        "{\"status\":\"FAILED\",\"reason\":\"TIME_LIMIT\"}")) {
+            rejected(finish(run, run, other), 403, "ACTION_NOT_ALLOWED");
+        }
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT status || stop_reason FROM venfit.task_run WHERE ended_at IS NOT NULL")
+                                .query(String.class)
+                                .single())
+                .isEqualTo("STOPPEDTIME_LIMIT");
+        // 끝난 실행으로 다른 도구는 쓸 수 없다
+        refused(call(run), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    /** 후보가 없어 T-13을 한 번도 부르지 않은 추천도 끝난다. */
+    @ParameterizedTest
+    @CsvSource(
+            nullValues = "-",
+            value = {
+                "DONE, RECOMMENDABLE, RECOMMENDED, -",
+                "DONE, EXCLUDED, NONE, -",
+                "DONE, -, NONE, NO_CANDIDATE",
+                "FAILED, -, -, -",
+                "STOPPED, RECOMMENDABLE, -, -"
+            })
+    void automaticRecommendationClosesItsEvaluation(
+            String state, String candidate, String result, String noneReason) throws Exception {
+        jdbc.sql(
+                        "UPDATE venfit.eval_run SET status = 'RANKING', result = NULL, none_reason = NULL, completed_at = NULL")
+                .update();
+        if (candidate == null) {
+            jdbc.sql("DELETE FROM venfit.eval_candidate").update();
+        } else {
+            jdbc.sql("UPDATE venfit.eval_candidate SET status = ?").param(candidate).update();
+        }
+        UUID run = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET payload = jsonb_build_object('evalRunId', (SELECT eval_run_id FROM venfit.eval_run))")
+                .update();
+        finish(
+                        run,
+                        run,
+                        "{\"status\":\"" + state + "\",\"reason\":\"TIME_LIMIT\"}",
+                        "recommendation")
+                .andExpect(status().isOk());
+        var closed =
+                jdbc.sql(
+                                "SELECT status, result, none_reason FROM venfit.eval_run WHERE completed_at IS NOT NULL")
+                        .query()
+                        .singleRow();
+        assertThat(closed)
+                .containsEntry("status", state)
+                .containsEntry("result", result)
+                .containsEntry("none_reason", noneReason);
+    }
+
+    @Test
+    void finishDoesNotEndAChat() throws Exception {
+        UUID chat = run("RUNNING", "P20101", LINE);
+        rejected(finish(chat, chat, "{\"status\":\"DONE\"}"), 403, "ACTION_NOT_ALLOWED");
+        call(chat)
+                .andExpect(request().attribute(ToolRun.NAME, new ToolRun(chat, "CHAT", "P20101")));
+    }
+
+    @Test
+    void longReasonIsCutInsteadOfLeavingTheRunOpen() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
+        String body = "{\"status\":\"FAILED\",\"reason\":\"" + "가".repeat(2000) + "\"}";
+        finish(run, run, body).andExpect(status().isOk());
+        finish(run, run, body).andExpect(status().isOk());
+        assertThat(
+                        jdbc.sql("SELECT length(result ->> 'reason') FROM venfit.task_run")
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(500);
+    }
+
+    @Test
+    void finishNeedsAReasonAndItsOwnRun() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
+        for (String body :
+                List.of(
+                        "{}",
+                        "{\"status\":\"RUNNING\"}",
+                        "{\"status\":\"FAILED\"}",
+                        "{\"status\":\"STOPPED\",\"reason\":\" \"}",
+                        "{\"status\":\"STOPPED\",\"reason\":\"OTHER\"}")) {
+            rejected(finish(run, run, body), 422, "VALIDATION_FAILED");
+        }
+        UUID other = run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
+        rejected(finish(run, other, "{\"status\":\"DONE\"}"), 404, "NOT_FOUND");
+        UUID waiting = run("PENDING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
+        rejected(finish(waiting, waiting, "{\"status\":\"DONE\"}"), 403, "ACTION_NOT_ALLOWED");
+        assertThat(
+                        jdbc.sql("SELECT count(*) FROM venfit.task_run WHERE ended_at IS NOT NULL")
+                                .query(Integer.class)
+                                .single())
+                .isZero();
+    }
+
+    @Test
+    void everyToolSaysWhoMayCallIt() {
+        var tools =
+                mappings.getHandlerMethods().entrySet().stream()
+                        .filter(e ->
+                                e.getKey().getPatternValues().stream()
+                                        .anyMatch(p -> p.startsWith("/tools/")))
+                        .toList();
+        assertThat(tools).isNotEmpty();
+        assertThat(tools)
+                .allSatisfy(e ->
+                        assertThat(e.getValue().getMethodAnnotation(ToolCallers.class))
+                                .isNotNull());
+    }
+
+    @Test
+    void laptopCheckNeedsAValue() {
+        assertThat(new LocalToolCaller("").isAgent("")).isFalse();
+        assertThat(new LocalToolCaller("a").isAgent("b")).isFalse();
+        assertThat(new LocalToolCaller("a").isAgent("a")).isTrue();
+        assertThat(server.getBean(ToolCaller.class)).isInstanceOf(KubernetesToolCaller.class);
+    }
+
+    private void login() {
+        sessions.create("P20101", idp.refresh(new LoginSessions.Tokens("old", "refresh")));
+    }
+
+    private UUID run(String state, String actor, String line) {
+        return run(state, actor, line, "CHAT_TURN", "CHAT");
+    }
+
+    private UUID run(String state, String actor, String line, String kind, String task) {
+        asked = null;
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor, started_at, ended_at)
+                        VALUES ('00000000-0000-4000-8000-0000000000c1', :kind, gen_random_uuid()::text, :task, :state, :line::uuid, :actor,
+                                now(), CASE WHEN :state IN ('PENDING', 'RUNNING') THEN NULL ELSE now() END)
+                        RETURNING task_run_id
+                        """)
+                .param("state", state)
+                .param("kind", kind)
+                .param("task", task)
+                .param("line", line)
+                .param("actor", actor)
+                .query(UUID.class)
+                .single();
+    }
+
+    private ResultActions call(UUID run) throws Exception {
+        return mvc.perform(tool(run).header("Authorization", "Bearer agent-token"));
+    }
+
+    private MockHttpServletRequestBuilder tool(UUID run, String agent) {
+        return onToolPort(
+                get(TOOL)
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", agent)
+                        .header("X-Pr-Line-Id", LINE));
+    }
+
+    private MockHttpServletRequestBuilder tool(UUID run) {
+        return onToolPort(
+                get(TOOL)
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", "quotation")
+                        .header("X-Pr-Line-Id", LINE));
+    }
+
+    private MockHttpServletRequestBuilder onToolPort(MockHttpServletRequestBuilder request) {
+        int tools = toolPort();
+        return request.with(r -> {
+            r.setLocalPort(tools);
+            return r;
+        });
+    }
+
+    private static void refused(ResultActions result, int status, String code) throws Exception {
+        result.andExpect(status().is(status))
+                .andExpect(jsonPath("$.error.code").value(code))
+                .andExpect(request().attribute(ToolRun.NAME, (Object) null));
+    }
+
+    private ResultActions finish(UUID header, UUID path, String body) throws Exception {
+        return finish(header, path, body, "quotation");
+    }
+
+    private ResultActions finish(UUID header, UUID path, String body, String agent)
+            throws Exception {
+        return mvc.perform(
+                onToolPort(
+                        post("/tools/v1/runs/" + path + "/finish")
+                                .header("Authorization", "Bearer agent-token")
+                                .header("X-Run-Id", header)
+                                .header("X-Agent-Id", agent)
+                                .header("X-Pr-Line-Id", LINE)
+                                .contentType("application/json")
+                                .content(body)));
+    }
+
+    private static void rejected(ResultActions result, int status, String code) throws Exception {
+        result.andExpect(status().is(status)).andExpect(jsonPath("$.error.code").value(code));
+    }
+
+    private int toolPort() {
+        var connectors =
+                ((TomcatWebServer) server.getWebServer()).getTomcat().getService().findConnectors();
+        return List.of(connectors).stream()
+                .mapToInt(Connector::getLocalPort)
+                .filter(p -> p != port)
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private static int send(int port, String path, UUID run) throws Exception {
+        try (var http = HttpClient.newHttpClient()) {
+            return http.send(
+                            HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                                    .header("Authorization", "Bearer agent-token")
+                                    .header("X-Run-Id", run.toString())
+                                    .header("X-Agent-Id", "quotation")
+                                    .header("X-Pr-Line-Id", LINE)
+                                    .build(),
+                            BodyHandlers.discarding())
+                    .statusCode();
+        }
+    }
+
+    private static String reviewed(boolean authenticated, String user, String audience) {
+        return """
+        {"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","metadata":{},
+         "status":{"authenticated":%s,"user":{"username":"%s","uid":"1","groups":["system:authenticated"]},"audiences":["%s"]}}
+        """
+                .formatted(authenticated, user, audience);
+    }
+}

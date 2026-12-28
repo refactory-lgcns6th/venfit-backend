@@ -88,7 +88,7 @@ class NoticeTests extends RfqApiTest {
                 .isEqualTo(200);
         draft = write(vendors.get(0));
 
-        ADAPTER.pr = "WAIT";
+        ADAPTER.pr = "CLOSED";
         var sent = approve(draft, key());
         assertThat(sent.data().path("status").asString()).isEqualTo("SUCCEEDED");
         assertThat(ADAPTER.count("GET", "/purchase-requests/")).isZero();

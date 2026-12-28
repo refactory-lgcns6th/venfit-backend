@@ -275,19 +275,28 @@ public class FinalReviews {
                         latestReady.quoteComparisonId(), latestReady.versionNo());
             }
             support.requireUnselected(lineId, null);
+            int changed = 0;
             for (Map.Entry<UUID, ExplanationPayload> e : explanationMap.entrySet()) {
                 List<String> ev = e.getValue().evidenceIds();
+                changed +=
+                        jdbc.sql(
+                                        """
+                                        UPDATE venfit.quote_comparison_row
+                                        SET reason = :reason, reason_evidence_ids = CAST(:evidence AS text[]), updated_at = clock_timestamp()
+                                        WHERE quote_comparison_id = :review AND rfq_vendor_id = :vendor
+                                          AND (reason IS DISTINCT FROM :reason OR reason_evidence_ids IS DISTINCT FROM CAST(:evidence AS text[]))\
+                                        """)
+                                .param("reason", e.getValue().text())
+                                .param("evidence", ev.isEmpty() ? null : ev.toArray(String[]::new))
+                                .param("review", latestReady.quoteComparisonId())
+                                .param("vendor", e.getKey())
+                                .update();
+            }
+            if (changed > 0) {
+                // 담당자가 재확인한 것은 바뀌기 전의 설명이다.
                 jdbc.sql(
-                                """
-                                UPDATE venfit.quote_comparison_row
-                                SET reason = ?, reason_evidence_ids = ?, updated_at = clock_timestamp()
-                                WHERE quote_comparison_id = ? AND rfq_vendor_id = ?\
-                                """)
-                        .params(
-                                e.getValue().text(),
-                                ev.isEmpty() ? null : ev.toArray(String[]::new),
-                                latestReady.quoteComparisonId(),
-                                e.getKey())
+                                "UPDATE venfit.quote_comparison SET fallback_ack_by = NULL, fallback_ack_at = NULL, updated_at = now() WHERE quote_comparison_id = ?")
+                        .param(latestReady.quoteComparisonId())
                         .update();
             }
             return new PrepareResponse(latestReady.quoteComparisonId(), latestReady.versionNo());

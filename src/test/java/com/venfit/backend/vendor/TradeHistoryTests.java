@@ -140,7 +140,7 @@ class TradeHistoryTests extends RfqApiTest {
     }
 
     @Test
-    void agentGetsTradingStatusAndTradesWithTheReadOnlyAccount() {
+    void agentGetsTradingStatusAndTradesWithTheReadOnlyAccount(CapturedOutput output) {
         ADAPTER.trades = TRADE;
         TempCommon.user = null;
         assertThat(toolResult()).isEqualTo("TRADABLE/FOUND/1");
@@ -150,6 +150,7 @@ class TradeHistoryTests extends RfqApiTest {
         ADAPTER.tradable = false;
         ADAPTER.trades = "RESTRICTED";
         assertThat(toolResult()).isEqualTo("RESTRICTED/RESTRICTED/0");
+        assertThat(output).doesNotContain("98765");
     }
 
     @Test
@@ -163,6 +164,9 @@ class TradeHistoryTests extends RfqApiTest {
         ADAPTER.calls.clear();
         assertThat(toolResult()).isEqualTo("UNREGISTERED/NONE/0");
         assertThat(ADAPTER.count("GET", "/transactions")).isZero();
+        ADAPTER.registered = true;
+        ADAPTER.forbidden.add("VENFIT_COMM");
+        assertThat(tool("").code()).isEqualTo("ERP_FORBIDDEN");
     }
 
     @Test

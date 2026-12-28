@@ -59,7 +59,7 @@ class TradeHistory {
         }
     }
 
-    /** T-08. 에이전트가 평가를 이어 갈 수 있게 ERP 장애도 값으로 답한다. */
+    /** T-08. 에이전트가 평가를 이어 갈 수 있게 ERP 장애도 값으로 답한다. 권한 거절은 다시 불러도 풀리지 않으므로 오류로 답한다. */
     ToolHistory forAgent(UUID lineId, String bizNo, String itemCode, LocalDate from, LocalDate to) {
         lines.get(lineId);
         requirePeriod(from, to);
@@ -77,6 +77,7 @@ class TradeHistory {
             token = access.erpReadToken();
             supplier = erp.supplier(token, bizNo).data();
         } catch (ApiException | RestClientException e) {
+            passForbidden(e);
             return new ToolHistory(LOOKUP_FAILED, LOOKUP_FAILED, List.of());
         }
         if (!supplier.registered()) {
@@ -87,7 +88,14 @@ class TradeHistory {
             var trades = erp.transactions(token, bizNo, itemCode, from, to).data();
             return new ToolHistory(trading, trades.status(), trades.records());
         } catch (ApiException | RestClientException e) {
+            passForbidden(e);
             return new ToolHistory(trading, LOOKUP_FAILED, List.of());
+        }
+    }
+
+    private static void passForbidden(RuntimeException e) {
+        if (e instanceof ApiException refused && refused.code() == ErrorCode.ERP_FORBIDDEN) {
+            throw refused;
         }
     }
 

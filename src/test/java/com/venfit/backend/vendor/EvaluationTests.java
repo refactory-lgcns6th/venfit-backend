@@ -1,0 +1,457 @@
+package com.venfit.backend.vendor;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+
+import com.venfit.backend.common.ToolRun;
+import com.venfit.backend.rfq.RfqApiTest;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.LongStream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/** 업체별 추천 평가 저장(T-13). */
+class EvaluationTests extends RfqApiTest {
+
+    private static final String EVAL = "10000000-0000-4000-8000-000000000021";
+
+    /** 공동 시험 업체 1014에 더해 7201~7207. 근거 번호는 업체 번호와 같다. */
+    private static final String VENDORS = "(1014, 7201, 7202, 7203, 7204, 7205, 7206, 7207)";
+
+    @Autowired TransactionTemplate tx;
+
+    private ToolRun run;
+
+    @BeforeEach
+    void openEvaluation() {
+        clearMirror();
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.listing (listing_id, source_id, source_listing_key) VALUES (900000001, 900000001, 'T-13');
+                        INSERT INTO common_mirror.listing_item (listing_item_id, listing_id) SELECT id, 900000001 FROM generate_series(7200, 7207) id;
+                        INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id)
+                            SELECT id, 900000001, now(), 'test', id FROM generate_series(7200, 7207) id;
+                        INSERT INTO common_mirror.vendor SELECT id, '업체' || id, 900000001 FROM generate_series(7201, 7207) id;
+                        INSERT INTO common_mirror.business_registration SELECT lpad(id::text, 10, '0'), id, 900000001 FROM generate_series(7201, 7207) id;
+                        INSERT INTO common_mirror.business_status SELECT vendor_id, 900000001, registration_no, '계속사업자', '2026-12-01T00:00:00Z'
+                            FROM common_mirror.business_registration WHERE vendor_id IN %1$s;
+                        INSERT INTO common_mirror.source_vendor SELECT vendor_id, 900000001, vendor_id, vendor_name FROM common_mirror.vendor WHERE vendor_id IN %1$s;
+                        INSERT INTO common_mirror.supply_relation (supply_relation_id, evidence_id, source_id, listing_id, listing_item_id, source_vendor_id, role_code, vendor_id)
+                            SELECT id, id, 900000001, 900000001, id, v, 'SELLER', v
+                            FROM (SELECT vendor_id AS v, CASE vendor_id WHEN 1014 THEN 7200 ELSE vendor_id END AS id FROM common_mirror.vendor WHERE vendor_id IN %1$s) x;
+                        DELETE FROM venfit.eval_candidate;
+                        UPDATE venfit.eval_run SET status = 'RANKING', result = NULL, completed_at = NULL, criteria = '[]', fallback_ack_by = 'P20101', fallback_ack_at = now();
+                        """
+                                .formatted(VENDORS))
+                .update();
+        run = start("VENDOR_RECOMMEND", EVAL);
+    }
+
+    @AfterEach
+    void clearMirror() {
+        jdbc.sql(
+                        """
+                        DELETE FROM common_mirror.supply_relation WHERE source_id = 900000001;
+                        DELETE FROM common_mirror.source_vendor WHERE source_id = 900000001;
+                        DELETE FROM common_mirror.business_status WHERE evidence_id = 900000001;
+                        DELETE FROM common_mirror.business_registration WHERE evidence_id = 900000001 AND vendor_id BETWEEN 7201 AND 7207 OR registration_no = '0000009014';
+                        DELETE FROM common_mirror.vendor WHERE vendor_id BETWEEN 7201 AND 7207;
+                        DELETE FROM common_mirror.evidence WHERE evidence_id BETWEEN 7200 AND 7207;
+                        DELETE FROM common_mirror.listing_item WHERE listing_id = 900000001;
+                        DELETE FROM common_mirror.listing WHERE listing_id = 900000001;
+                        DELETE FROM venfit.vendor_meta; DELETE FROM venfit.local_evidence;
+                        """)
+                .update();
+    }
+
+    private ToolRun start(String task, String evalRunId) {
+        UUID id =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor, started_at, payload)
+                                SELECT tenant_id, 'ERP_EVENT', gen_random_uuid()::text, ?, 'RUNNING', purchase_request_line_id, 'SYSTEM', now(), jsonb_build_object('evalRunId', ?::text)
+                                FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid RETURNING task_run_id
+                                """)
+                        .params(task, evalRunId, LINE)
+                        .query(UUID.class)
+                        .single();
+        return new ToolRun(id, task, "SYSTEM");
+    }
+
+    private static Map<String, Object> judgment(String key, String verdict, boolean required) {
+        var j = new HashMap<String, Object>();
+        j.put("criterionKey", key);
+        j.put("round", "FIRST");
+        j.put("isRequired", required);
+        j.put("verdict", verdict);
+        j.put("judgedBy", "LLM");
+        j.put("reason", "판정 사유");
+        j.put("evidenceIds", "UNKNOWN".equals(verdict) ? List.of() : List.of("900000001"));
+        if ("UNKNOWN".equals(verdict)) {
+            j.put("unknownReason", "NO_RESULT");
+        }
+        return j;
+    }
+
+    private static Map<String, Object> body(int rank) {
+        var body = new HashMap<String, Object>();
+        body.put("status", "RECOMMENDABLE");
+        body.put("erpTradingStatus", "TRADABLE");
+        body.put("bizStatus", "계속사업자");
+        body.put("rank", rank);
+        body.put("reason", "추천 사유");
+        body.put("reasonEvidenceIds", List.of("900000001"));
+        body.put("specMatch", "VERIFIED");
+        body.put(
+                "itemMatch",
+                Map.of("matchedSpecCount", 2, "totalSpecCount", 3, "matches", List.of()));
+        body.put("judgments", List.of(judgment("cert", "MET", true)));
+        return body;
+    }
+
+    private static Map<String, Object> with(String field, Object value) {
+        var body = body(1);
+        body.put(field, value);
+        return body;
+    }
+
+    private Reply save(ToolRun by, String evalRunId, long vendorId, Object body) {
+        return call(
+                put("/tools/v1/eval-runs/" + evalRunId + "/vendors/" + vendorId)
+                        .header("X-Pr-Line-Id", toolLine)
+                        .requestAttr(ToolRun.NAME, by)
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(body)));
+    }
+
+    private Reply save(long vendorId, Object body) {
+        return save(run, EVAL, vendorId, body);
+    }
+
+    private Reply finish() {
+        return call(
+                post("/tools/v1/runs/" + run.taskRunId() + "/finish")
+                        .header("X-Pr-Line-Id", LINE)
+                        .requestAttr(ToolRun.NAME, run)
+                        .contentType("application/json")
+                        .content("{\"status\":\"DONE\"}"));
+    }
+
+    /** "상태/제외 사유/등록번호" */
+    private String saved(long vendorId, Object body) {
+        var reply = save(vendorId, body);
+        assertThat(reply.status()).as(reply.body().toString()).isEqualTo(200);
+        return value(
+                "SELECT concat_ws('/', status, COALESCE(exclusion_reason, '-'), COALESCE(business_reg_no, '-')) FROM venfit.eval_candidate WHERE vendor_id = "
+                        + vendorId);
+    }
+
+    private void assertAcked(boolean acked) {
+        assertThat(count("eval_run WHERE fallback_ack_at IS NOT NULL")).isEqualTo(acked ? 1 : 0);
+    }
+
+    private Reply choose(String candidateId) {
+        return write(
+                "/api/v1/purchase-request-lines/" + LINE + "/rfq-target-choices",
+                null,
+                Map.of("vendorId", 1014, "action", "SELECTED", "evalCandidateId", candidateId));
+    }
+
+    @Test
+    void savedResultIsShownAndSelectableAfterTheRunFinishes() {
+        jdbc.sql(
+                        "UPDATE venfit.eval_run SET criteria = '[{\"key\": \"cert\", \"source\": \"BASE\", \"importance\": \"REQUIRED\"}]'")
+                .update();
+        String candidate = save(1014, body(1)).data().path("evalCandidateId").asString();
+        assertAcked(false);
+        // 업체 하나를 저장해도 평가는 끝나지 않는다
+        assertThat(
+                        value(
+                                "SELECT concat_ws('/', status, shown_rounds, result) FROM venfit.eval_run"))
+                .isEqualTo("RANKING/1");
+        assertThat(choose(candidate).code()).isEqualTo("VENDOR_NOT_ELIGIBLE");
+
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.llm_usage (tenant_id, task_run_id, judgment_name, agent, model_id, model_tier,
+                            model_policy_version, region, is_fallback_model, prompt_version, input_hash, status, estimated_cost_usd)
+                        SELECT tenant_id, task_run_id, 'vendor_rank', 'test', 'test', 'MID', 1, 'test', true, 'test', 'test', 'PASS', 0 FROM venfit.task_run
+                        """)
+                .update();
+        assertThat(finish().status()).isEqualTo(200);
+        assertThat(choose(candidate).code()).isEqualTo("FALLBACK_ACK_REQUIRED");
+        jdbc.sql("UPDATE venfit.eval_run SET fallback_ack_by = 'P20101', fallback_ack_at = now()")
+                .update();
+        assertThat(choose(candidate).status()).isEqualTo(200);
+
+        var shown =
+                read("/api/v1/purchase-request-lines/" + LINE + "/recommendation")
+                        .data()
+                        .path("runs")
+                        .path(0);
+        assertThat(shown.path("result").asString()).isEqualTo("RECOMMENDED");
+        var vendor = shown.path("vendors").path(0);
+        assertThat(vendor.path("evalCandidateId").asString()).isEqualTo(candidate);
+        assertThat(vendor.path("rank").asInt()).isEqualTo(1);
+        assertThat(vendor.path("matchedSpecCount").asInt()).isEqualTo(2);
+        assertThat(vendor.path("isExistingSupplier").asBoolean()).isTrue();
+        assertThat(vendor.path("judgments").path(0).path("verdict").asString()).isEqualTo("MET");
+    }
+
+    @Test
+    void savingAgainReplacesTheResultWithoutAddingACandidate() {
+        String first = save(1014, body(1)).data().path("evalCandidateId").asString();
+        var again = body(2);
+        again.put("judgments", List.of(judgment("size", "MET", false)));
+        assertThat(save(1014, again).data().path("evalCandidateId").asString()).isEqualTo(first);
+        assertThat(count("eval_candidate")).isEqualTo(1);
+        assertThat(value("SELECT rank FROM venfit.eval_candidate")).isEqualTo("2");
+        assertThat(value("SELECT string_agg(criterion_key, ',') FROM venfit.eval_judgment"))
+                .isEqualTo("size");
+    }
+
+    @Test
+    void failedSaveKeepsThePreviousResultAndReview() {
+        save(1014, body(1));
+        jdbc.sql("UPDATE venfit.eval_run SET fallback_ack_by = 'P20101', fallback_ack_at = now()")
+                .update();
+        var unproven = judgment("cert", "MET", true);
+        unproven.put("evidenceIds", List.of());
+        assertThat(save(1014, with("judgments", List.of(unproven))).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+        assertThat(save(1014, with("reasonEvidenceIds", List.of())).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+        assertThat(save(1014, with("reason", "a\u0000b")).code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(save(1014, with("rank", null)).code()).isEqualTo("VALIDATION_FAILED");
+
+        // 후보를 바꾼 뒤 판정을 넣다가 실패해도 모두 되돌린다
+        jdbc.sql(
+                        "ALTER TABLE venfit.eval_judgment ADD CONSTRAINT test_t13 CHECK (criterion_key <> 'broken')")
+                .update();
+        try {
+            var broken = body(3);
+            broken.put("judgments", List.of(judgment("broken", "MET", true)));
+            try {
+                assertThat(save(1014, broken).status()).isGreaterThanOrEqualTo(400);
+            } catch (IllegalStateException e) {
+                assertThat(e).hasStackTraceContaining("test_t13");
+            }
+        } finally {
+            jdbc.sql("ALTER TABLE venfit.eval_judgment DROP CONSTRAINT test_t13").update();
+        }
+        assertAcked(true);
+        assertThat(value("SELECT rank FROM venfit.eval_candidate")).isEqualTo("1");
+        assertThat(value("SELECT string_agg(criterion_key, ',') FROM venfit.eval_judgment"))
+                .isEqualTo("cert");
+    }
+
+    @Test
+    void registrationNumberIsNeverGuessed() {
+        assertThat(saved(1014, body(1))).isEqualTo("RECOMMENDABLE/-/0000001014");
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.business_registration VALUES ('0000009014', 1014, 900000001);
+                        INSERT INTO common_mirror.business_status VALUES (9014, 900000001, '0000009014', '폐업자', now());
+                        """)
+                .update();
+        assertThat(saved(1014, body(1))).isEqualTo("EXCLUDED/STATUS_UNKNOWN/-");
+        assertThat(saved(1014, with("businessRegNo", "000-00-01014")))
+                .isEqualTo("RECOMMENDABLE/-/0000001014");
+        assertThat(saved(1014, with("businessRegNo", "0000009014")))
+                .isEqualTo("EXCLUDED/CLOSED/0000009014");
+        assertThat(save(1014, with("businessRegNo", "0000007201")).code())
+                .isEqualTo("VALIDATION_FAILED");
+        assertThat(save(9999999, body(1)).status()).isEqualTo(404);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"계속사업자, RECOMMENDABLE/-", "휴업자, EXCLUDED/SUSPENDED", "폐업자, EXCLUDED/CLOSED"})
+    void backendJudgesTheBusinessStatusFromTheLatestMirrorValue(String status, String expected) {
+        jdbc.sql(
+                        "INSERT INTO common_mirror.business_status VALUES (9014, 900000001, '0000001014', ?, '2026-12-02T00:00:00Z')")
+                .param(status)
+                .update();
+        assertThat(saved(1014, body(1))).isEqualTo(expected + "/0000001014");
+        assertThat(value("SELECT biz_status FROM venfit.eval_candidate")).isEqualTo(status);
+    }
+
+    @Test
+    void missingStatusWrongNumberAndUnhandledItemAreSeparated() {
+        jdbc.sql("DELETE FROM common_mirror.business_status WHERE evidence_id = 900000001")
+                .update();
+        assertThat(Evaluations.validRegNo("0000001014")).isTrue();
+        assertThat(Evaluations.validRegNo("0000007202")).isFalse();
+        assertThat(saved(1014, body(1))).isEqualTo("EXCLUDED/STATUS_UNKNOWN/0000001014");
+        assertThat(saved(7202, body(1))).isEqualTo("EXCLUDED/BIZ_NO_INVALID/0000007202");
+        assertThat(saved(1014, with("specMatch", "NOT_MATCHED")))
+                .isEqualTo("EXCLUDED/ITEM_NOT_HANDLED/0000001014");
+        jdbc.sql("DELETE FROM common_mirror.supply_relation WHERE vendor_id = 7202").update();
+        assertThat(saved(7202, body(1))).isEqualTo("EXCLUDED/ITEM_NOT_HANDLED/0000007202");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "TRADABLE, RECOMMENDABLE/-, true",
+        "UNREGISTERED, RECOMMENDABLE/-, false",
+        "RESTRICTED, EXCLUDED/ERP_RESTRICTED, true",
+        "LOOKUP_FAILED, EXCLUDED/ERP_LOOKUP_FAILED, true"
+    })
+    void onlyErpRestrictionAndFailureExclude(String trading, String expected, boolean existing) {
+        assertThat(saved(1014, with("erpTradingStatus", trading)))
+                .isEqualTo(expected + "/0000001014");
+        assertThat(count("eval_candidate WHERE is_existing_supplier")).isEqualTo(existing ? 1 : 0);
+    }
+
+    @Test
+    void unmetOrUnknownRequiredConditionIsNotRecommended() {
+        assertThat(saved(1014, with("judgments", List.of(judgment("cert", "UNMET", true)))))
+                .startsWith("EXCLUDED/REQUIRED_UNMET");
+        assertThat(saved(1014, with("judgments", List.of(judgment("cert", "UNKNOWN", true)))))
+                .startsWith("EXCLUDED/REQUIRED_UNKNOWN");
+        assertThat(count("eval_candidate WHERE rank IS NULL AND shown_round IS NULL")).isEqualTo(1);
+        assertThat(saved(1014, with("judgments", List.of(judgment("cert", "UNKNOWN", false)))))
+                .startsWith("RECOMMENDABLE");
+        // 에이전트가 필수가 아니라고 하거나 판정을 빠뜨려도 평가 조건을 따른다
+        jdbc.sql(
+                        "UPDATE venfit.eval_run SET criteria = '[{\"key\": \"cert\", \"importance\": \"REQUIRED\"}]'")
+                .update();
+        assertThat(saved(1014, with("judgments", List.of(judgment("cert", "UNMET", false)))))
+                .startsWith("EXCLUDED/REQUIRED_UNMET");
+        assertThat(saved(1014, with("judgments", List.of())))
+                .startsWith("EXCLUDED/REQUIRED_UNKNOWN");
+        assertThat(save(1014, with("status", "EXCLUDED")).code()).isEqualTo("VALIDATION_FAILED");
+    }
+
+    @Test
+    void languageModelCannotOverturnTheCodeJudgment() {
+        var code = judgment("size", "UNMET", true);
+        code.put("round", "CODE");
+        code.put("judgedBy", "CODE");
+        assertThat(saved(1014, with("judgments", List.of(code, judgment("size", "MET", true)))))
+                .startsWith("EXCLUDED/REQUIRED_UNMET");
+        assertThat(value("SELECT string_agg(round, ',') FROM venfit.eval_judgment WHERE is_final"))
+                .isEqualTo("CODE");
+        assertThat(
+                        save(
+                                        1014,
+                                        with(
+                                                "judgments",
+                                                List.of(
+                                                        judgment("size", "MET", true),
+                                                        judgment("size", "MET", true))))
+                                .code())
+                .isEqualTo("VALIDATION_FAILED");
+    }
+
+    @Test
+    void evidenceMustBelongToTheVendorAndTheCustomer() {
+        assertThat(save(1014, with("reasonEvidenceIds", List.of("7200"))).status()).isEqualTo(200);
+        for (String other : List.of("7201", "999999999", "근거", UUID.randomUUID().toString())) {
+            assertThat(save(1014, with("reasonEvidenceIds", List.of(other))).code())
+                    .isEqualTo("EVIDENCE_REQUIRED");
+        }
+        String tenant = value("SELECT tenant_id FROM venfit.eval_run");
+        assertThat(local(tenant, 1014, "2999-01-01")).isEqualTo(200);
+        assertThat(local(tenant, 1014, "2020-01-01")).isEqualTo(422);
+        assertThat(local(tenant, 7201, "2999-01-01")).isEqualTo(422);
+        assertThat(local(UUID.randomUUID().toString(), 1014, "2999-01-01")).isEqualTo(422);
+    }
+
+    private int local(String tenant, long vendorId, String validUntil) {
+        String id =
+                jdbc.sql(
+                                """
+                                WITH e AS (INSERT INTO venfit.local_evidence (tenant_id, source_url, snippet, checked_at)
+                                           VALUES (?::uuid, 'https://example.invalid', '발췌', now()) RETURNING tenant_id, evidence_id)
+                                INSERT INTO venfit.vendor_meta (tenant_id, vendor_id, meta_code, value, valid_until, evidence_id)
+                                SELECT tenant_id, ?, 'cert', '{}', ?::date, evidence_id FROM e RETURNING evidence_id::text
+                                """)
+                        .params(tenant, vendorId, validUntil)
+                        .query(String.class)
+                        .single();
+        return save(1014, with("reasonEvidenceIds", List.of(id))).status();
+    }
+
+    @Test
+    void showsAtMostFiveVendorsEvenWhenSavedTogether() {
+        var statuses =
+                LongStream.rangeClosed(7201, 7207)
+                        .mapToObj(
+                                v -> CompletableFuture.supplyAsync(() -> save(v, body(5)).status()))
+                        .toList()
+                        .stream()
+                        .map(CompletableFuture::join)
+                        .toList();
+        assertThat(statuses).containsOnly(200, 422);
+        assertThat(count("eval_candidate WHERE shown_round = 1")).isEqualTo(5);
+        assertThat(count("eval_candidate")).isEqualTo(5);
+        // 6위부터는 다음에 보여 줄 후보로 남긴다
+        assertThat(save(1014, body(6)).status()).isEqualTo(200);
+        assertThat(count("eval_candidate WHERE status = 'RECOMMENDABLE' AND shown_round IS NULL"))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void anotherRunLineOrCustomerCannotSave() {
+        assertThat(save(start("CHAT", UUID.randomUUID().toString()), EVAL, 1014, body(1)).status())
+                .isEqualTo(404);
+        String missing = UUID.randomUUID().toString();
+        assertThat(save(start("VENDOR_RECOMMEND", missing), missing, 1014, body(1)).status())
+                .isEqualTo(404);
+        toolLine = UUID.randomUUID().toString();
+        assertThat(save(1014, body(1)).status()).isEqualTo(404);
+        toolLine = LINE;
+        jdbc.sql("UPDATE venfit.eval_run SET tenant_id = gen_random_uuid()").update();
+        assertThat(save(1014, body(1)).status()).isEqualTo(404);
+        assertThat(count("eval_candidate")).isZero();
+        assertAcked(true);
+    }
+
+    @Test
+    void finishedEvaluationIsNotChanged() {
+        assertThat(finish().status()).isEqualTo(200);
+        assertThat(value("SELECT concat_ws('/', status, result, none_reason) FROM venfit.eval_run"))
+                .isEqualTo("DONE/NONE/NO_CANDIDATE");
+        assertThat(save(1014, body(1)).code()).isEqualTo("ACTION_NOT_ALLOWED");
+        assertThat(save(start("RECOMMEND_MORE", EVAL), EVAL, 1014, body(1)).code())
+                .isEqualTo("ACTION_NOT_ALLOWED");
+        assertThat(count("eval_candidate")).isZero();
+    }
+
+    @Test
+    void evaluationWithOnlyExcludedVendorsFinishesWithNone() {
+        saved(1014, with("erpTradingStatus", "RESTRICTED"));
+        assertThat(finish().status()).isEqualTo(200);
+        assertThat(value("SELECT concat_ws('/', status, result, none_reason) FROM venfit.eval_run"))
+                .isEqualTo("DONE/NONE");
+    }
+
+    @Test
+    void saveWaitsForTheFinishingRunAndIsRefused() throws Exception {
+        CompletableFuture<Reply> late =
+                tx.execute(status -> {
+                    assertThat(finish().status()).isEqualTo(200);
+                    var saving = CompletableFuture.supplyAsync(() -> save(1014, body(1)));
+                    while (jdbc.sql("SELECT count(*) FROM pg_locks WHERE NOT granted")
+                                    .query(Integer.class)
+                                    .single()
+                            == 0) {
+                        assertThat(saving).isNotDone();
+                        Thread.onSpinWait();
+                    }
+                    return saving;
+                });
+        assertThat(late.get().code()).isEqualTo("ACTION_NOT_ALLOWED");
+        assertThat(count("eval_candidate")).isZero();
+    }
+}

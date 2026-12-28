@@ -375,6 +375,36 @@ class MailSendTests extends RfqApiTest {
         assertThat(count("approval")).isZero();
     }
 
+    /** 막힌 까닭만 남기고 주소는 남기지 않는다. */
+    @Test
+    void blockedRecipientIsRecordedWithoutTheAddress() {
+        String blocked =
+                "work_record WHERE kind = 'STATUS_CHANGED' AND target_type = 'DRAFT' AND detail ->> 'code' = 'RECIPIENT_NOT_ALLOWED'";
+        String last =
+                "SELECT target_id || ' ' || actor || ' ' || (detail ->> 'reason') FROM venfit."
+                        + blocked
+                        + " ORDER BY work_record_id DESC LIMIT 1";
+        ADAPTER.otherEmail = "buyer@corp.example";
+        Draft internal = draft();
+        approve(internal, key());
+        assertThat(value(last)).isEqualTo(internal.draftId() + " P20101 INTERNAL_ADDRESS");
+        ADAPTER.otherEmail = null;
+        Draft changed = draft(request(1001L).getFirst(), "견적 요청");
+        ADAPTER.otherEmail = "new@hangyeol.example";
+        approve(changed, key());
+        assertThat(value(last)).isEqualTo(changed.draftId() + " P20101 NOT_IN_ERP");
+        assertThat(count(blocked)).isEqualTo(2);
+        assertThat(count("work_record WHERE detail::text LIKE '%@%'")).isZero();
+        assertThat(ADAPTER.sends()).isEmpty();
+        ADAPTER.otherEmail = null;
+        assertThat(approve(changed, key()).status()).isEqualTo(202);
+        assertThat(count(blocked)).isEqualTo(2);
+        ADAPTER.registered = false;
+        Draft unknown = draft(request(1016L).getFirst(), "견적 요청");
+        assertThat(approve(unknown, key()).code()).isEqualTo("RECIPIENT_NOT_ALLOWED");
+        assertThat(value(last)).isEqualTo(unknown.draftId() + " P20101 NO_RECIPIENT");
+    }
+
     @Test
     void changedVersionNeedsNewApproval() {
         Draft first = draft();

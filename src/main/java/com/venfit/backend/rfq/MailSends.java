@@ -18,10 +18,13 @@ import com.venfit.backend.rfq.RfqLines.Line;
 import com.venfit.backend.rfq.RfqSuppliers.RecipientCheck;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -33,7 +36,7 @@ import org.springframework.web.client.RestClientException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 메일 승인·발송(U-054), 결과 조회(U-057), 확인·복구(U-058). 어댑터는 트랜잭션 밖에서 부른다. */
+/** 메일 승인·발송(U-054), 결과 조회(U-057), 확인·복구(U-058), 수동 해소. 어댑터는 트랜잭션 밖에서 부른다. */
 @Service
 class MailSends {
 
@@ -99,6 +102,28 @@ class MailSends {
 
     record Reconciled(ExecutionStatus status, JsonNode result, OffsetDateTime lastCheckedAt) {}
 
+    enum Resolution {
+        CONFIRMED_SENT,
+        CONFIRMED_NOT_SENT
+    }
+
+    /** documentClosed는 ERP에 남은 메일 문서가 없거나 닫은 것을 확인했다는 뜻이다. 남은 문서가 나중에 나가면 두 번 발송된다. */
+    record Resolve(
+            @NotNull Resolution resolution,
+            String messageId,
+            OffsetDateTime sentAt,
+            Boolean documentClosed,
+            String evidenceNote) {}
+
+    /** status는 ERP에서 확인된 결과가 있으면 담당자의 입력이 아니라 그 결과다. */
+    record Resolved(
+            UUID executionId,
+            ExecutionStatus status,
+            String messageId,
+            String erpLookupStatus,
+            String resolvedBy,
+            OffsetDateTime resolvedAt) {}
+
     /** 실행 한 건과 승인된 판. context에는 승인할 때 확인한 A-10의 rfq 값이 있다. */
     private record Send(
             UUID executionId,
@@ -156,6 +181,40 @@ class MailSends {
             return before.get();
         }
         List<String> to = version.mail(json).to();
+        try {
+            return approve(version, key, buyer, request, to);
+        } catch (ApiException e) {
+            // 검사하던 트랜잭션이 끝난 뒤라 기록이 되돌려지지 않는다.
+            if (e.code() == ErrorCode.RECIPIENT_NOT_ALLOWED) {
+                blocked(version, buyer, to);
+            }
+            throw e;
+        }
+    }
+
+    private void blocked(Version version, String buyer, List<String> to) {
+        records.add(
+                "STATUS_CHANGED",
+                "USER",
+                buyer,
+                version.purchaseRequestLineId(),
+                "DRAFT",
+                version.draftId(),
+                Map.of(
+                        "draft_version_id",
+                        version.draftVersionId(),
+                        "code",
+                        ErrorCode.RECIPIENT_NOT_ALLOWED,
+                        "reason",
+                        to.isEmpty()
+                                ? "NO_RECIPIENT"
+                                : to.stream().anyMatch(drafts::internal)
+                                        ? "INTERNAL_ADDRESS"
+                                        : "NOT_IN_ERP"));
+    }
+
+    private Approved approve(
+            Version version, String key, String buyer, Approve request, List<String> to) {
         requireSendable(
                 lines.get(version.purchaseRequestLineId()),
                 version.kind(),
@@ -180,10 +239,10 @@ class MailSends {
                     lines.serialize("MAIL_SEND/" + key);
                     Line line = lines.lock(version.purchaseRequestLineId());
                     jdbc.sql("SELECT 1 FROM venfit.draft WHERE draft_id = ? FOR UPDATE")
-                            .param(draftId)
+                            .param(version.draftId())
                             .query(Integer.class)
                             .single();
-                    var raced = previous(drafts.version(draftId, null), key, request);
+                    var raced = previous(drafts.version(version.draftId(), null), key, request);
                     if (raced.isPresent()) {
                         return new Start(raced.get(), false);
                     }
@@ -364,10 +423,15 @@ class MailSends {
             if (Boolean.TRUE.equals(erpLine.deleted())) {
                 throw new ApiException(ErrorCode.LINE_CLOSED, "ERP에서 삭제된 품목행입니다.");
             }
+            var condition = pr.erpCondition();
+            if (condition != null && "CLOSED".equals(condition.reason())) {
+                throw new ApiException(
+                        ErrorCode.ERP_NOT_READY, "ERP에서 종결된 구매요청입니다.", List.of("CLOSED"));
+            }
             if (!"RFQ_MAIL".equals(kind)) {
                 return null;
             }
-            if (!pr.erpCondition().ready()) {
+            if (!condition.ready()) {
                 throw notReady();
             }
             var deadline =
@@ -547,7 +611,7 @@ class MailSends {
             executions.finish(executionId, status, messageId, result);
             if (status == ExecutionStatus.SUCCEEDED) {
                 sent(send, messageId, mail);
-            } else if (status == ExecutionStatus.FAILED || status == ExecutionStatus.REJECTED) {
+            } else if (status != ExecutionStatus.UNKNOWN) {
                 jdbc.sql(
                                 "UPDATE venfit.approval SET effect_status = 'VOID', updated_at = now() WHERE approval_id = ?")
                         .param(send.approvalId())
@@ -706,6 +770,222 @@ class MailSends {
         } catch (RestClientException e) {
             return null;
         }
+    }
+
+    /** A-11을 한 번 조회해 확인된 결과가 있으면 그것을, 없으면 담당자가 확인한 결과를 저장한다. A-10은 부르지 않는다. */
+    Resolved resolve(UUID executionId, String key, Resolve input) {
+        String buyer = lines.buyer();
+        Resolve request = checked(input);
+        String hash =
+                Hashes.sha256(
+                        json.writeValueAsString(List.of(executionId, request))
+                                .getBytes(StandardCharsets.UTF_8));
+        Send send = owned(executionId);
+        var before = resolved(key, hash);
+        if (before.isPresent()) {
+            return before.get();
+        }
+        requireUnknown(send);
+
+        String entered = send.externalRef() == null ? request.messageId() : null;
+        // VDF의 메일 번호는 숫자이고, 도담은 요청 키가 메일 번호다.
+        if (entered != null
+                && !entered.matches("[1-9][0-9]{0,17}")
+                && !entered.equals(send.requestKey())) {
+            throw invalid("이 메일의 번호가 아닙니다. ERP나 메일함에서 확인한 번호를 입력해 주세요.");
+        }
+        String knownId = send.externalRef() != null ? send.externalRef() : entered;
+        MailResult found = null;
+        String lookup;
+        try {
+            found =
+                    erp.mail(access.erpToken(false), knownId != null ? knownId : send.requestKey())
+                            .data();
+            lookup = found == null || found.status() == null ? "UNKNOWN" : found.status();
+        } catch (ApiException e) {
+            if (e.code() == ErrorCode.AUTH_REQUIRED || e.code() == ErrorCode.ERP_FORBIDDEN) {
+                throw e;
+            }
+            // VDF는 메일 번호가 아닌 요청 키로 물으면 422다.
+            if (e.code() != ErrorCode.NOT_FOUND && e.code() != ErrorCode.VALIDATION_FAILED) {
+                throw lookupFailed();
+            }
+            lookup = "NOT_FOUND";
+        } catch (RestClientException e) {
+            throw lookupFailed();
+        }
+
+        ExecutionStatus status = status(found);
+        MailResult mail = found;
+        // 담당자가 적은 번호는 다른 메일의 것일 수 있어, ERP가 준 요청 키가 이 발송의 것일 때만 믿는다.
+        if (entered != null
+                && !entered.equals(send.requestKey())
+                && (found == null || !send.requestKey().equals(found.requestKey()))) {
+            throw invalid("입력한 번호의 메일이 이 발송과 맞지 않습니다. 번호를 다시 확인해 주세요.");
+        }
+        if (status == ExecutionStatus.SUCCEEDED && found.sentAt() == null) {
+            mail = new MailResult(found.messageId(), "SENT", found.rfqNo(), request.sentAt(), null);
+        } else if (status == ExecutionStatus.UNKNOWN) {
+            if (request.resolution() == Resolution.CONFIRMED_SENT) {
+                requireSentNumber(send, knownId, lookup);
+                status = ExecutionStatus.SUCCEEDED;
+                mail = new MailResult(knownId, "SENT", null, request.sentAt(), null);
+            } else {
+                status = ExecutionStatus.NOT_PROCESSED;
+                mail = null;
+            }
+        }
+        return commit(send, key, hash, request, buyer, status, mail, lookup);
+    }
+
+    private static Resolve checked(Resolve input) {
+        String note = input.evidenceNote() == null ? "" : input.evidenceNote().strip();
+        if (note.length() < 10) {
+            throw new ApiException(ErrorCode.EVIDENCE_REQUIRED, "확인한 근거를 10자 이상 입력해 주세요.");
+        }
+        if (note.length() > 500 || note.indexOf('\0') >= 0) {
+            throw invalid("확인한 근거는 500자 이하이고 제어 문자를 넣을 수 없습니다.");
+        }
+        String messageId =
+                input.messageId() == null || input.messageId().isBlank()
+                        ? null
+                        : input.messageId().strip().toLowerCase(Locale.ROOT);
+        if (messageId != null && !messageId.matches("[0-9a-z]{1,64}")) {
+            throw invalid("메일 번호의 형식이 맞지 않습니다.");
+        }
+        if (input.resolution() == Resolution.CONFIRMED_SENT) {
+            if (input.sentAt() == null || input.sentAt().isAfter(OffsetDateTime.now())) {
+                throw invalid("확인한 발송 시각이 필요하고 지금보다 늦을 수 없습니다.");
+            }
+        } else if (messageId != null || input.sentAt() != null) {
+            throw invalid("발송되지 않은 메일에는 메일 번호와 발송 시각을 넣을 수 없습니다.");
+        } else if (!Boolean.TRUE.equals(input.documentClosed())) {
+            throw invalid("ERP에 남은 메일 문서를 닫았는지 확인해 주세요.");
+        }
+        return new Resolve(
+                input.resolution(), messageId, input.sentAt(), input.documentClosed(), note);
+    }
+
+    /** 확인하지 못한 채 풀면 나간 메일을 두 번 보내거나, ERP가 준 견적요청 번호를 잃는다. */
+    private static ApiException lookupFailed() {
+        return new ApiException(
+                ErrorCode.MAIL_UNAVAILABLE, "ERP에서 발송 결과를 확인하지 못했습니다. 조회가 되면 다시 시도해 주세요.");
+    }
+
+    private static ApiException invalid(String message) {
+        return new ApiException(ErrorCode.VALIDATION_FAILED, message);
+    }
+
+    /** 번호가 없으면 발송 기록을 남기고 회신을 연결할 수 없어 UNKNOWN으로 둔다. */
+    private static void requireSentNumber(Send send, String messageId, String lookup) {
+        if (messageId == null) {
+            throw invalid("메일 번호를 알 수 없습니다. ERP나 메일함에서 확인한 번호를 입력해 주세요.");
+        }
+        if ("QUEUED".equals(lookup)) {
+            throw invalid("ERP에서 아직 보내지 않은 메일입니다.");
+        }
+        if ("NOT_FOUND".equals(lookup) && send.externalRef() == null) {
+            throw invalid("ERP에서 찾을 수 없는 메일 번호입니다.");
+        }
+    }
+
+    private static void requireUnknown(Send send) {
+        if (send.status() != ExecutionStatus.UNKNOWN) {
+            throw new ApiException(ErrorCode.ALREADY_COMPLETED, "결과를 확인할 수 없는 상태의 발송이 아닙니다.");
+        }
+    }
+
+    private Resolved commit(
+            Send before,
+            String key,
+            String hash,
+            Resolve request,
+            String buyer,
+            ExecutionStatus status,
+            MailResult mail,
+            String lookup) {
+        return tx.execute(t -> {
+            lines.serialize("MAIL_RESOLVE/" + key);
+            replies.lockMailbox();
+            lines.lock(before.purchaseRequestLineId());
+            var raced = resolved(key, hash);
+            if (raced.isPresent()) {
+                return raced.get();
+            }
+            requireUnknown(owned(before.executionId()));
+            if (status == ExecutionStatus.SUCCEEDED
+                    && usedElsewhere(mail.messageId(), before.executionId())) {
+                throw invalid("다른 메일에 이미 쓰인 메일 번호입니다.");
+            }
+            settle(
+                    before.executionId(),
+                    status,
+                    mail,
+                    status == ExecutionStatus.NOT_PROCESSED ? "MANUAL_CONFIRMED_NOT_SENT" : null);
+            Send send = load(before.executionId());
+            var result =
+                    new Resolved(
+                            send.executionId(),
+                            send.status(),
+                            send.externalRef(),
+                            lookup,
+                            buyer,
+                            OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS));
+            var detail = new LinkedHashMap<String, Object>();
+            detail.put("resolution", request.resolution());
+            detail.put("evidence_note", request.evidenceNote());
+            if (request.messageId() != null) {
+                detail.put("entered_message_id", request.messageId());
+            }
+            detail.put("idempotency_key", key);
+            detail.put("payload_hash", hash);
+            detail.put("result", result);
+            records.add(
+                    "STATUS_CHANGED",
+                    "USER",
+                    buyer,
+                    send.purchaseRequestLineId(),
+                    "EXECUTION",
+                    send.executionId(),
+                    before.status().name(),
+                    send.status().name(),
+                    detail);
+            return result;
+        });
+    }
+
+    private boolean usedElsewhere(String messageId, UUID executionId) {
+        return jdbc.sql(
+                        """
+                        SELECT EXISTS (SELECT 1 FROM venfit.mail_message WHERE tenant_id = :tenant AND mailbox_id = :mailbox AND message_id = :id)
+                            OR EXISTS (SELECT 1 FROM venfit.execution WHERE tenant_id = :tenant AND action = 'MAIL_SEND' AND external_ref = :id AND execution_id <> :execution)\
+                        """)
+                .param("tenant", access.tenantId())
+                .param("mailbox", mailboxId)
+                .param("id", messageId)
+                .param("execution", executionId)
+                .query(Boolean.class)
+                .single();
+    }
+
+    private record ResolvedRow(String hash, String result) {}
+
+    private Optional<Resolved> resolved(String key, String hash) {
+        return jdbc.sql(
+                        """
+                        SELECT detail ->> 'payload_hash' AS hash, detail ->> 'result' AS result FROM venfit.work_record
+                        WHERE tenant_id = ? AND kind = 'STATUS_CHANGED' AND target_type = 'EXECUTION' AND detail ->> 'idempotency_key' = ?\
+                        """)
+                .params(access.tenantId(), key)
+                .query(ResolvedRow.class)
+                .optional()
+                .map(row -> {
+                    if (!row.hash().equals(hash)) {
+                        throw new ApiException(
+                                ErrorCode.IDEMPOTENCY_CONFLICT, "같은 요청 키로 다른 내용을 보냈습니다.");
+                    }
+                    return json.readValue(row.result(), Resolved.class);
+                });
     }
 
     private boolean stillApproved(Send send) {

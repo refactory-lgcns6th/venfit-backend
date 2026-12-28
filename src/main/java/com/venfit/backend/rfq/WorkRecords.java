@@ -86,7 +86,7 @@ public class WorkRecords {
                 false);
     }
 
-    private void add(
+    void add(
             String kind,
             String actorKind,
             String actor,

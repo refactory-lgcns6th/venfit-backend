@@ -1,0 +1,129 @@
+package com.venfit.backend.agentclient;
+
+import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.ErrorCode;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** 에이전트가 끝낸 실행의 결과를 남긴다. 이미 끝난 실행의 상태는 바꾸지 않는다. */
+@Service
+class RunFinishes {
+
+    /** task_run.stop_reason의 값. */
+    private static final Set<String> STOP_REASONS =
+            Set.of(
+                    "MODEL_CALL_LIMIT",
+                    "TOKEN_LIMIT",
+                    "COST_LIMIT",
+                    "PR_BUDGET",
+                    "TIME_LIMIT",
+                    "REPEATED_CALL",
+                    "VALIDATION_FAILED",
+                    "TOOL_NOT_ALLOWED",
+                    "BUYER_HOLD");
+
+    private final JdbcClient jdbc;
+
+    private final Access access;
+
+    RunFinishes(JdbcClient jdbc, Access access) {
+        this.jdbc = jdbc;
+        this.access = access;
+    }
+
+    enum Status {
+        DONE,
+        FAILED,
+        STOPPED
+    }
+
+    record Finished(UUID taskRunId, Status status) {}
+
+    private record Ended(String status, String reason) {}
+
+    @Transactional
+    Finished finish(UUID taskRunId, Status status, String reason) {
+        if (status == null) {
+            throw invalid("status");
+        }
+        if (status == Status.DONE) {
+            reason = null;
+        } else if (reason == null
+                || reason.isBlank()
+                || status == Status.STOPPED && !STOP_REASONS.contains(reason)) {
+            throw invalid("reason");
+        } else {
+            // 긴 오류 문장 때문에 실행이 RUNNING으로 남지 않게 거절하지 않고 자른다
+            int length = reason.codePointCount(0, reason.length());
+            reason = reason.substring(0, reason.offsetByCodePoints(0, Math.min(length, 500)));
+        }
+        int changed =
+                jdbc.sql(
+                                """
+                                UPDATE venfit.task_run SET status = :status,
+                                    stop_reason = CASE WHEN :status = 'STOPPED' THEN :reason::text END,
+                                    result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END,
+                                    started_at = COALESCE(started_at, now()), ended_at = now(), updated_at = now()
+                                WHERE tenant_id = :tenant AND task_run_id = :id AND status = 'RUNNING'
+                                  AND start_kind <> 'CHAT_TURN' -- 채팅은 R-01의 응답으로 끝난다
+                                """)
+                        .param("status", status.name())
+                        .param("reason", reason)
+                        .param("tenant", access.tenantId())
+                        .param("id", taskRunId)
+                        .update();
+        if (changed == 1) {
+            cleanUp(jdbc, taskRunId);
+        } else if (!new Ended(status.name(), reason).equals(ended(taskRunId))) {
+            throw new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "끝낼 수 있는 실행이 아닙니다.");
+        }
+        return new Finished(taskRunId, status);
+    }
+
+    private Ended ended(UUID taskRunId) {
+        return jdbc.sql(
+                        "SELECT status, CASE status WHEN 'STOPPED' THEN stop_reason WHEN 'FAILED' THEN result ->> 'reason' END AS reason FROM venfit.task_run WHERE tenant_id = ? AND task_run_id = ?")
+                .params(access.tenantId(), taskRunId)
+                .query(Ended.class)
+                .single();
+    }
+
+    /** 실행이 끝난 뒤 함께 닫을 것. T-13은 업체마다 저장할 뿐이라 추천이 끝났다는 것은 여기서 남긴다. */
+    static void cleanUp(JdbcClient jdbc, UUID taskRunId) {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.eval_run e SET status = t.status, stop_reason = t.stop_reason, completed_at = now(), updated_at = now(),
+                            result = CASE WHEN t.status <> 'DONE' THEN e.result WHEN c.recommended THEN 'RECOMMENDED' ELSE 'NONE' END,
+                            -- shortcut: 후보가 모두 제외된 이유는 정하지 않는다. 여러 이유가 섞일 때의 기준이 정해지면 채운다
+                            none_reason = CASE WHEN t.status = 'DONE' AND c.total = 0 THEN 'NO_CANDIDATE' ELSE e.none_reason END
+                        FROM venfit.task_run t CROSS JOIN LATERAL (
+                            SELECT count(*) AS total, COALESCE(bool_or(k.status = 'RECOMMENDABLE'), false) AS recommended
+                            FROM venfit.eval_candidate k WHERE k.eval_run_id = (t.payload ->> 'evalRunId')::uuid) c
+                        WHERE t.task_run_id = ? AND t.task = 'VENDOR_RECOMMEND'
+                          AND e.tenant_id = t.tenant_id AND e.eval_run_id = (t.payload ->> 'evalRunId')::uuid
+                          AND e.status NOT IN ('DONE', 'FAILED', 'STOPPED')
+                        """)
+                .param(taskRunId)
+                .update();
+        // 내용이 없는 독촉 초안이 남으면 다음 날 독촉을 만들지 못한다
+        jdbc.sql(
+                        """
+                        UPDATE venfit.draft d SET status = 'CLOSED', updated_at = now()
+                        FROM venfit.task_run t
+                        WHERE t.task_run_id = ? AND t.task = 'REMINDER_DRAFT' AND d.tenant_id = t.tenant_id
+                          AND jsonb_exists(t.payload -> 'rfqVendorIds', d.rfq_vendor_id::text)
+                          AND d.kind = 'REMINDER_MAIL' AND d.status = 'WRITING' AND d.current_version_no = 0
+                        """)
+                .param(taskRunId)
+                .update();
+    }
+
+    private static ApiException invalid(String field) {
+        return new ApiException(ErrorCode.VALIDATION_FAILED, "입력값을 확인해 주세요.", List.of(field));
+    }
+}

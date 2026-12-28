@@ -1,0 +1,316 @@
+package com.venfit.backend.rfq;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.temp.TempCommon;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/** 결과를 모르는 메일의 수동 해소 */
+class MailResolveTests extends RfqApiTest {
+
+    private static final String NOTE = "ERP 화면에서 직접 확인함";
+    private static final Map<String, Object> NOT_SENT =
+            Map.of(
+                    "resolution",
+                    "CONFIRMED_NOT_SENT",
+                    "documentClosed",
+                    true,
+                    "evidenceNote",
+                    NOTE);
+
+    @Test
+    void confirmedNotSentNeedsANewApproval() {
+        Draft draft = draft();
+        String execution = lost(draft);
+        String key = key();
+        var first = resolve(execution, key, NOT_SENT);
+        assertThat(first.status()).isEqualTo(200);
+        assertThat(first.data().path("status").asString()).isEqualTo("NOT_PROCESSED");
+        assertThat(first.data().path("erpLookupStatus").asString()).isEqualTo("NOT_FOUND");
+        assertThat(resolve(execution, key, NOT_SENT).data()).isEqualTo(first.data());
+        assertThat(resolve(execution, key, sent("7")).code()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(resolve(execution, key(), NOT_SENT).code()).isEqualTo("ALREADY_COMPLETED");
+        assertThat(ADAPTER.sends()).hasSize(1);
+        assertThat(count("approval WHERE effect_status = 'VOID'")).isEqualTo(1);
+        assertThat(value("SELECT status FROM venfit.rfq_vendor")).isEqualTo("DRAFT_APPROVAL_WAIT");
+        assertThat(
+                        count(
+                                "work_record WHERE kind = 'STATUS_CHANGED' AND target_type = 'EXECUTION' AND actor = 'P20101'"
+                                        + " AND from_status = 'UNKNOWN' AND to_status = 'NOT_PROCESSED' AND detail ->> 'evidence_note' = '"
+                                        + NOTE
+                                        + "'"))
+                .isEqualTo(1);
+
+        ADAPTER.send = "SENT";
+        assertThat(approve(draft, key()).data().path("status").asString()).isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    void confirmedSentWaitsForTheReply() {
+        Draft draft = draft();
+        String execution = lost(draft);
+        ADAPTER.result = "UNKNOWN";
+        var reply = resolve(execution, key(), sent("7"));
+        assertThat(reply.data().path("status").asString()).isEqualTo("SUCCEEDED");
+        assertThat(reply.data().path("messageId").asString()).isEqualTo("7");
+        assertThat(ADAPTER.calls.getLast().path()).isEqualTo("/mail/v1/messages/7");
+        assertThat(ADAPTER.calls.getLast().token()).doesNotContain("-write");
+        assertThat(ADAPTER.sends()).hasSize(1);
+        assertThat(
+                        count(
+                                "rfq_vendor WHERE status = 'REPLY_WAIT' AND sent_at = '2026-12-26T05:00:00Z'"))
+                .isEqualTo(1);
+        assertThat(count("mail_message WHERE direction = 'OUT' AND message_id = '7'")).isEqualTo(1);
+        assertThat(approve(draft, key()).code()).isEqualTo("ALREADY_SENT");
+    }
+
+    /** 담당자의 입력과 달라도 ERP에서 확인된 결과를 저장한다. */
+    @Test
+    void theErpResultWinsOverTheInput() {
+        ADAPTER.send = "UNKNOWN";
+        String execution = unknown(draft());
+        var reply = resolve(execution, key(), NOT_SENT);
+        assertThat(reply.data().path("status").asString()).isEqualTo("SUCCEEDED");
+        assertThat(reply.data().path("messageId").asString()).isEqualTo("1");
+        assertThat(count("rfq_vendor WHERE status = 'REPLY_WAIT' AND erp_rfq_no = '7000000001'"))
+                .isEqualTo(1);
+        assertThat(count("approval WHERE effect_status = 'VALID'")).isEqualTo(1);
+    }
+
+    @Test
+    void theErpFailureWinsOverTheInput() {
+        ADAPTER.send = "UNKNOWN";
+        String execution = unknown(draft());
+        // 번호를 이미 아는 발송에서도 입력은 업무 기록에 남으므로 형식을 본다.
+        assertThat(resolve(execution, key(), sent("7\0008")).code()).isEqualTo("VALIDATION_FAILED");
+        ADAPTER.result = "FAILED";
+        var reply = resolve(execution, key(), sent(null));
+        assertThat(reply.data().path("status").asString()).isEqualTo("FAILED");
+        assertThat(count("mail_message")).isZero();
+    }
+
+    /** 닫은 문서도 ERP에서는 아직 보내지 않은 메일로 보인다. 이어서 보내지 않는다. */
+    @Test
+    void aQueuedMailIsNeverSentByResolving() {
+        ADAPTER.send = "QUEUED";
+        ADAPTER.result = "QUEUED";
+        String execution = unknown(draft());
+        ADAPTER.send = "SENT";
+        assertThat(resolve(execution, key(), sent(null)).code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(resolve(execution, key(), NOT_SENT).data().path("status").asString())
+                .isEqualTo("NOT_PROCESSED");
+        assertThat(ADAPTER.sends()).hasSize(1);
+    }
+
+    @Test
+    void withoutAMailNumberItStaysUnknownAndBlocked() {
+        Draft draft = draft();
+        String execution = lost(draft);
+        assertThat(resolve(execution, key(), sent(null)).code()).isEqualTo("VALIDATION_FAILED");
+        assertStillUnknown();
+        assertThat(approve(draft, key()).code()).isEqualTo("ALREADY_SENT");
+    }
+
+    @Test
+    void theNumberOfAnotherMailIsRefused() {
+        var vendors = request(1014L, 1001L);
+        assertThat(approve(draft(vendors.getFirst(), "견적 요청"), key()).status()).isEqualTo(202);
+        ADAPTER.send = "LOST";
+        String execution = unknown(draft(vendors.getLast(), "견적 요청"));
+        assertThat(resolve(execution, key(), sent("1")).code()).isEqualTo("VALIDATION_FAILED");
+        assertStillUnknown();
+    }
+
+    /** 조회되지 않을 때 풀면 두 번 보내거나 ERP의 견적요청 번호를 잃는다. */
+    @Test
+    void nothingIsResolvedWhileTheErpCannotTell() {
+        String execution = lost(draft());
+        for (var expected :
+                Map.of("DOWN", "MAIL_UNAVAILABLE", "403 ERP_FORBIDDEN", "ERP_FORBIDDEN")
+                        .entrySet()) {
+            ADAPTER.result = expected.getKey();
+            for (var body : List.of(NOT_SENT, sent("7"))) {
+                assertThat(resolve(execution, key(), body).code()).isEqualTo(expected.getValue());
+            }
+        }
+        ADAPTER.result = "SENT";
+        TempCommon.loginEnded = true;
+        try {
+            assertThat(resolve(execution, key(), NOT_SENT).code()).isEqualTo("AUTH_REQUIRED");
+        } finally {
+            TempCommon.loginEnded = false;
+        }
+        assertStillUnknown();
+    }
+
+    /** VDF처럼 보낸 시각을 주지 않으면 담당자가 확인한 시각을 쓴다. */
+    @Test
+    void theConfirmedTimeIsUsedWhenTheErpHasNone() {
+        String execution = lost(draft());
+        ADAPTER.noSentAt = true;
+        assertThat(resolve(execution, key(), sent("7")).data().path("status").asString())
+                .isEqualTo("SUCCEEDED");
+        assertThat(
+                        count(
+                                "rfq_vendor WHERE sent_at = '2026-12-26T05:00:00Z' AND erp_rfq_no = '7000000007'"))
+                .isEqualTo(1);
+    }
+
+    /** 우리 기록에 없는 번호라도 ERP가 준 요청 키가 다르거나 없으면 이 메일의 것으로 보지 않는다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"SENT", "FAILED", "UNKNOWN", "QUEUED"})
+    void anEnteredNumberNeedsTheRequestKeyOfThisMail(String result) {
+        String execution = lost(draft());
+        ADAPTER.result = result;
+        for (String owner : List.of(key(), "")) {
+            ADAPTER.mailKey = owner;
+            assertThat(resolve(execution, key(), sent("7")).code()).isEqualTo("VALIDATION_FAILED");
+        }
+        assertStillUnknown();
+        assertThat(count("rfq_vendor WHERE erp_rfq_no IS NOT NULL")).isZero();
+    }
+
+    @Test
+    void theFailureOfThisMailIsSavedByItsEnteredNumber() {
+        String execution = lost(draft());
+        ADAPTER.result = "FAILED";
+        assertThat(resolve(execution, key(), sent("7")).data().path("status").asString())
+                .isEqualTo("FAILED");
+        assertThat(count("mail_message")).isZero();
+    }
+
+    @Test
+    void theNumberOfAnotherUnknownMailIsRefused() {
+        var vendors = request(1014L, 1001L);
+        ADAPTER.send = "UNKNOWN";
+        unknown(draft(vendors.getFirst(), "견적 요청"));
+        String execution = lost(draft(vendors.getLast(), "견적 요청"));
+        assertThat(resolve(execution, key(), sent("1")).code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(count("execution WHERE status = 'UNKNOWN'")).isEqualTo(2);
+    }
+
+    /** 도담은 요청 키가 메일 번호라 다른 번호는 이 메일의 것이 아니다. */
+    @Test
+    void dodamAcceptsOnlyTheRequestKey() {
+        String execution = lost(draft());
+        ADAPTER.dodam = true;
+        assertThat(resolve(execution, key(), sent(key())).code()).isEqualTo("VALIDATION_FAILED");
+        assertStillUnknown();
+        String number = value("SELECT request_key FROM venfit.execution");
+        var reply = resolve(execution, key(), sent(number.toUpperCase(Locale.ROOT)));
+        assertThat(reply.data().path("status").asString()).isEqualTo("SUCCEEDED");
+        assertThat(reply.data().path("messageId").asString()).isEqualTo(number);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UNSENT", "SENT"})
+    void badInputChangesNothing(String kind) {
+        String execution = lost(draft());
+        ADAPTER.calls.clear();
+        Map<String, Object> good = kind.equals("SENT") ? sent("7") : NOT_SENT;
+        var bad =
+                kind.equals("SENT")
+                        ? List.of(
+                                with(good, "sentAt", null),
+                                with(good, "sentAt", "2999-01-01T00:00:00Z"),
+                                with(good, "messageId", "../7"))
+                        : List.of(
+                                with(good, "documentClosed", null),
+                                with(good, "documentClosed", false),
+                                with(good, "messageId", "7"),
+                                with(good, "sentAt", "2026-12-26T05:00:00Z"));
+        for (var body : bad) {
+            assertThat(resolve(execution, key(), body).code())
+                    .as(body.toString())
+                    .isEqualTo("VALIDATION_FAILED");
+        }
+        assertThat(resolve(execution, key(), with(good, "evidenceNote", "짧음")).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+        assertThat(resolve(execution, key(), with(good, "evidenceNote", "가".repeat(501))).code())
+                .isEqualTo("VALIDATION_FAILED");
+        assertThat(resolve(execution, key(), with(good, "resolution", null)).status())
+                .isEqualTo(422);
+        assertThat(ADAPTER.calls).isEmpty();
+        assertStillUnknown();
+    }
+
+    @Test
+    void onlyTheBuyerInChargeCanResolve() {
+        String execution = lost(draft());
+        ADAPTER.calls.clear();
+        for (Role role : List.of(Role.REQUESTER, Role.ADMIN, Role.OPERATOR)) {
+            login("A00001", role);
+            assertThat(resolve(execution, key(), NOT_SENT).code()).isEqualTo("FORBIDDEN");
+        }
+        login("P99999", Role.BUYER);
+        assertThat(resolve(execution, key(), NOT_SENT).status()).isEqualTo(404);
+        assertThat(ADAPTER.calls).isEmpty();
+        assertStillUnknown();
+    }
+
+    @Test
+    void simultaneousAnswersAreSavedOnce() {
+        String execution = lost(draft());
+        ADAPTER.result = "UNKNOWN";
+        var codes =
+                Stream.of(NOT_SENT, sent("7"))
+                        .map(body ->
+                                CompletableFuture.supplyAsync(
+                                        () -> resolve(execution, key(), body).status()))
+                        .toList()
+                        .stream()
+                        .map(CompletableFuture::join)
+                        .toList();
+        assertThat(codes).containsExactlyInAnyOrder(200, 409);
+        assertThat(count("work_record WHERE target_type = 'EXECUTION'")).isEqualTo(1);
+    }
+
+    private void assertStillUnknown() {
+        assertThat(count("execution WHERE status = 'UNKNOWN'")).isEqualTo(1);
+        assertThat(count("work_record WHERE target_type = 'EXECUTION'")).isZero();
+    }
+
+    /** VDF가 메일 번호를 돌려주지 못한 발송 */
+    private String lost(Draft draft) {
+        ADAPTER.send = "LOST";
+        return unknown(draft);
+    }
+
+    private String unknown(Draft draft) {
+        var data = approve(draft, key()).data();
+        assertThat(data.path("status").asString()).isEqualTo("UNKNOWN");
+        return data.path("executionId").asString();
+    }
+
+    private Reply resolve(String execution, String key, Map<String, Object> body) {
+        return write("/api/v1/mail-sends/" + execution + "/resolve", key, body);
+    }
+
+    private static Map<String, Object> sent(String messageId) {
+        return with(
+                Map.of(
+                        "resolution",
+                        "CONFIRMED_SENT",
+                        "sentAt",
+                        "2026-12-26T05:00:00Z",
+                        "evidenceNote",
+                        NOTE),
+                "messageId",
+                messageId);
+    }
+
+    private static Map<String, Object> with(Map<String, Object> body, String field, Object value) {
+        var changed = new HashMap<>(body);
+        changed.put(field, value);
+        return changed;
+    }
+}

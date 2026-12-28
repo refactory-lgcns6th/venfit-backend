@@ -1,9 +1,7 @@
 package com.venfit.backend.purchase;
 
-import com.venfit.backend.agentclient.AgentRuns;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.Tasks;
-import java.nio.file.Path;
 import java.time.Duration;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -43,18 +41,8 @@ class PrEventsConfiguration {
             JsonMapper json,
             SqsClient sqs,
             @Value("${PR_EVENTS_QUEUE_URL}") String queueUrl,
-            @Value("${AGENT_API_URL}") String agentUrl,
-            @Value("${AGENT_API_TOKEN_FILE}") Path agentToken,
             @Value("${venfit.auth.erp}") String erpSystem) {
         return new PrRegisteredWorkflow(
-                access,
-                jdbc,
-                tasks,
-                transactions,
-                json,
-                sqs,
-                queueUrl,
-                new AgentRuns(agentUrl, agentToken),
-                erpSystem);
+                access, jdbc, tasks, transactions, json, sqs, queueUrl, erpSystem);
     }
 }

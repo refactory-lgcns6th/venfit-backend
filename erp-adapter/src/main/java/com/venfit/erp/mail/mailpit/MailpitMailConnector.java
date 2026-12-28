@@ -112,7 +112,7 @@ class MailpitMailConnector implements MailConnector {
                     throw new ApiException(
                             409, "IDEMPOTENCY_CONFLICT", "같은 요청 키로 다른 내용이 등록되어 있습니다.");
                 }
-                return new MailResult(key, "SENT", null, null);
+                return new MailResult(key, "SENT", null, null, null);
             }
             MimeMessage mime;
             try {
@@ -120,13 +120,13 @@ class MailpitMailConnector implements MailConnector {
             } catch (AddressException e) {
                 throw ApiException.validation();
             } catch (MessagingException e) {
-                return new MailResult(key, "FAILED", null, null); // 아직 보내지 않았다
+                return new MailResult(key, "FAILED", null, null, null); // 아직 보내지 않았다
             }
             try {
                 mailSender.send(mime);
-                return new MailResult(key, "SENT", null, null);
+                return new MailResult(key, "SENT", null, null, null);
             } catch (MailException e) {
-                return new MailResult(key, classifySmtpFailure(e), null, null);
+                return new MailResult(key, classifySmtpFailure(e), null, null, null);
             }
         }
     }
@@ -139,10 +139,10 @@ class MailpitMailConnector implements MailConnector {
         }
         JsonNode found = findByMessageId(messageId + "@" + MAIL_DOMAIN);
         if (found == null) {
-            return new MailResult(messageId, "UNKNOWN", null, null);
+            return new MailResult(messageId, "UNKNOWN", null, null, null);
         }
         Instant sentAt = parseMailInstant(found.path("Created"));
-        return new MailResult(messageId, "SENT", null, sentAt);
+        return new MailResult(messageId, "SENT", null, sentAt, null);
     }
 
     @Override

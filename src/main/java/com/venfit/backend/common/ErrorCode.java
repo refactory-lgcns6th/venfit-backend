@@ -10,6 +10,7 @@ public enum ErrorCode {
     NOT_FOUND(404),
     VERSION_MISMATCH(409),
     IDEMPOTENCY_CONFLICT(409),
+    SESSION_READ_ONLY(409),
     ALREADY_SENT(409),
     RFQ_ALREADY_SENT(409),
     LINE_CLOSED(409),
@@ -45,7 +46,8 @@ public enum ErrorCode {
     SCAN_PENDING(423),
     SEND_LIMIT_REACHED(429),
     ERP_UNAVAILABLE(503),
-    MAIL_UNAVAILABLE(503);
+    MAIL_UNAVAILABLE(503),
+    POLICY_UNAVAILABLE(503);
 
     public final int status;
 

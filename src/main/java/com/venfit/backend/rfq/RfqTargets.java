@@ -113,8 +113,9 @@ public class RfqTargets {
             UUID purchaseRequestLineId, long vendorId, UUID evalCandidateId, String empNo) {
         lock(purchaseRequestLineId);
         UUID tenant = access.tenantId();
-        // 확정 기록의 시각과 견주므로 DB의 시계를 쓴다.
-        OffsetDateTime now = jdbc.sql("SELECT now()").query(OffsetDateTime.class).single();
+        // 확정 기록과 잠금 뒤의 앞뒤를 가리므로 트랜잭션 시작 시각(now) 대신 현재 시각을 쓴다.
+        OffsetDateTime now =
+                jdbc.sql("SELECT clock_timestamp()").query(OffsetDateTime.class).single();
         OffsetDateTime deadline = now.plusDays(defaultReplyDays);
         Rfq rfq =
                 rfqs.findByPurchaseRequestLineIdAndStatus(purchaseRequestLineId, "OPEN")

@@ -483,8 +483,8 @@ class PurchaseRequestDetails {
     }
 
     /**
-     * 상태로 보아 지금 할 수 있는 일. 보류한 행에는 없고, 끝난 행에는 통지 메일만 있다. 수신자, 대체 모델 재확인, 견적의 최신 여부, ERP 확인은 각 승인
-     * API가 한다.
+     * 상태로 보아 지금 할 수 있는 일. 보류한 행에는 없고, 끝난 행에는 보류와 관계없이 통지 메일만 있다. 수신자, 대체 모델 재확인, 견적의 최신 여부, ERP 확인은
+     * 각 승인 API가 한다.
      */
     private List<NextAction> nextActions(UUID purchaseRequestId) {
         return jdbc.sql(

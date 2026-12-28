@@ -61,6 +61,7 @@ class AgentTasks {
     private record Start(
             UUID taskRunId,
             String task,
+            UUID purchaseRequestId,
             UUID purchaseRequestLineId,
             String payload,
             int attemptCount) {}
@@ -74,7 +75,7 @@ class AgentTasks {
         return jdbc.sql(
                         """
                         WITH next AS (
-                            SELECT t.task_run_id FROM venfit.task_run t
+                            SELECT t.task_run_id, p.purchase_request_id FROM venfit.task_run t
                             JOIN venfit.purchase_request_line l USING (tenant_id, purchase_request_line_id)
                             JOIN venfit.purchase_request p ON p.tenant_id = t.tenant_id AND p.purchase_request_id = l.purchase_request_id
                             WHERE t.tenant_id = :tenant AND t.task IN (:tasks)
@@ -92,7 +93,7 @@ class AgentTasks {
                         )
                         UPDATE venfit.task_run t SET status = 'RUNNING', updated_at = now(), attempt_count = attempt_count + 1
                         FROM next WHERE t.task_run_id = next.task_run_id
-                        RETURNING t.task_run_id, t.task, t.purchase_request_line_id, t.payload::text AS payload, t.attempt_count
+                        RETURNING t.task_run_id, t.task, next.purchase_request_id, t.purchase_request_line_id, t.payload::text AS payload, t.attempt_count
                         """)
                 .param("tenant", access.tenantId())
                 .param("tasks", List.copyOf(INPUTS.keySet()))
@@ -117,6 +118,7 @@ class AgentTasks {
             agent.start(
                     start.taskRunId(),
                     start.task(),
+                    start.purchaseRequestId(),
                     start.purchaseRequestLineId(),
                     input.retain(names));
             // 답이 오기 전에 T-34로 끝났으면 그대로 둔다

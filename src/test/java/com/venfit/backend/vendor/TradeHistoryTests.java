@@ -95,6 +95,35 @@ class TradeHistoryTests extends RfqApiTest {
     }
 
     @Test
+    void usesTheLatestEvaluationThenTheOnlyRegistration() {
+        jdbc.sql(
+                        """
+                        WITH run AS (
+                          INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, request_key, status, criteria, result, completed_at, created_at)
+                          SELECT tenant_id, purchase_request_line_id, trigger, 'later', status, criteria, result, completed_at, created_at + interval '1 hour'
+                          FROM venfit.eval_run RETURNING eval_run_id, tenant_id)
+                        INSERT INTO venfit.eval_candidate (tenant_id, eval_run_id, vendor_id, business_reg_no, is_existing_supplier, spec_match, status)
+                        SELECT tenant_id, eval_run_id, 1014, '0000009014', true, 'VERIFIED', 'RECOMMENDABLE' FROM run\
+                        """)
+                .update();
+        screen(1014, "");
+        assertThat(ADAPTER.calls.getLast().path()).contains("/0000009014/");
+        jdbc.sql(
+                        "UPDATE venfit.eval_candidate SET business_reg_no = CASE WHEN business_reg_no = '0000001014' THEN '0000009014' END WHERE vendor_id = 1014")
+                .update();
+        screen(1014, "");
+        assertThat(ADAPTER.calls.getLast().path()).contains("/0000001014/");
+    }
+
+    @Test
+    void findsAnEvaluatedVendorRemovedFromTheMirror() {
+        jdbc.sql("UPDATE venfit.eval_candidate SET vendor_id = 9999999 WHERE vendor_id = 1014")
+                .update();
+        assertThat(screen(9999999, "").data().path("status").asString()).isEqualTo("NONE");
+        assertThat(ADAPTER.calls.getFirst().path()).contains("/0000001014/");
+    }
+
+    @Test
     void refusesWrongPeriods() {
         String reversed = "?from=2026-12-31&to=2026-01-01";
         assertThat(screen(1014, reversed).code()).isEqualTo("INVALID_QUERY");

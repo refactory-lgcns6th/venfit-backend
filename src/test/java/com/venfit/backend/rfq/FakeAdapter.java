@@ -69,9 +69,9 @@ public class FakeAdapter {
     /** VDF가 A-11에 주는 요청 키. 비어 있으면 마지막 A-10의 키, 빈 글자면 주지 않는다. */
     volatile String mailKey;
 
-    volatile boolean supplierDown;
-    volatile boolean registered;
-    volatile boolean tradable;
+    public volatile boolean supplierDown;
+    public volatile boolean registered;
+    public volatile boolean tradable;
     volatile String otherEmail;
     public volatile boolean contactDirectorySupported;
 

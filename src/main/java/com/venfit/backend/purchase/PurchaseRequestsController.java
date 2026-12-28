@@ -1,6 +1,7 @@
 package com.venfit.backend.purchase;
 
 import com.venfit.backend.common.Data;
+import com.venfit.backend.common.Page;
 import com.venfit.backend.rfq.RfqLines;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
@@ -23,10 +24,13 @@ class PurchaseRequestsController {
 
     private final PrSubmissions submissions;
     private final Recommendations recommendations;
+    private final Approvals approvals;
 
-    PurchaseRequestsController(PrSubmissions submissions, Recommendations recommendations) {
+    PurchaseRequestsController(
+            PrSubmissions submissions, Recommendations recommendations, Approvals approvals) {
         this.submissions = submissions;
         this.recommendations = recommendations;
+        this.approvals = approvals;
     }
 
     record Submit(@NotNull @Positive Integer confirmedVersionNo) {}
@@ -47,6 +51,15 @@ class PurchaseRequestsController {
     @GetMapping("/purchase-requests/{purchaseRequestId}/submission")
     Data<PrSubmissions.Submission> submission(@PathVariable UUID purchaseRequestId) {
         return new Data<>(submissions.submission(purchaseRequestId));
+    }
+
+    /** U-034 */
+    @GetMapping("/approvals")
+    Page<Approvals.Approval> approvals(
+            @RequestParam(required = false) Approvals.Type type,
+            @RequestParam(required = false) UUID cursor,
+            @RequestParam(required = false) Integer limit) {
+        return approvals.list(type, cursor, limit);
     }
 
     /** U-040 */

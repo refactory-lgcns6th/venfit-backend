@@ -25,7 +25,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * 회신 목록(U-059), 원문(U-060), 연결 안 된 회신 목록(U-135)과 연결(U-062), 질문 답변 완료(U-134), 도구의 회신 조회(T-15)와
+ * 회신 목록(U-059), 원문(U-060), 연결 안 된 회신 목록(U-135)과 연결(U-062), 후보 제외, 질문 답변 완료(U-134), 도구의 회신 조회(T-15)와
  * 분류(T-31).
  */
 @Service
@@ -101,6 +101,10 @@ public class Replies {
                     String replyType) {}
 
     record LinkedView(UUID mailMessageId, List<UUID> rfqVendorIds, String processStatus) {}
+
+    record Exclusion(@NotNull UUID rfqVendorId, String reason) {}
+
+    record Excluded(UUID mailMessageId, UUID rfqVendorId, String processStatus) {}
 
     record ReplyDone(UUID rfqVendorId, boolean needsBuyerReply, OffsetDateTime completedAt) {}
 
@@ -274,19 +278,101 @@ public class Replies {
         return new LinkedView(mailMessageId, ids, "LINKED");
     }
 
+    /** 그 업체의 회신이 아니라고 확인한 후보를 뺀다. 멈춘 독촉과 무응답 처리는 다음 회신 수집이 기한을 보고 다시 정한다. */
+    Excluded exclude(UUID mailMessageId, Exclusion request) {
+        String buyer = lines.buyer();
+        String reason = request.reason() == null ? "" : request.reason().strip();
+        if (reason.isEmpty()) {
+            throw new ApiException(ErrorCode.REASON_REQUIRED, "이 업체의 회신이 아니라고 판단한 근거를 입력해 주세요.");
+        }
+        if (reason.length() > 500 || reason.indexOf('\0') >= 0) {
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED,
+                    "근거는 500자 이하이고 제어 문자를 넣을 수 없습니다.",
+                    List.of("reason"));
+        }
+        UUID vendor = request.rfqVendorId();
+        UUID lineId = lineOf(vendor);
+        lines.owned(lineId);
+        boolean done =
+                Boolean.TRUE.equals(
+                        tx.execute(t -> {
+                            collector.lockMailbox();
+                            return removeCandidate(mailMessageId, vendor, lineId, buyer, reason)
+                                    || (collector.excluded(mailMessageId, vendor)
+                                            && !linked(mailMessageId, vendor));
+                        }));
+        if (!done) {
+            // 후보가 아닌 이유를 답하기 전에 볼 수 있는 회신인지 확인한다. ERP를 부를 수 있어 트랜잭션 밖이다.
+            if ("LINK_WAIT".equals(visible(mailMessageId).processStatus())) {
+                throw new ApiException(
+                        ErrorCode.VALIDATION_FAILED, "이 회신의 후보가 아닌 업체입니다.", List.of("rfqVendorId"));
+            }
+            throw new ApiException(ErrorCode.ALREADY_ATTRIBUTED, "이미 견적요청에 연결된 회신입니다.");
+        }
+        return new Excluded(mailMessageId, vendor, "LINK_WAIT");
+    }
+
+    /** 지금 후보일 때만 빼고 기록한다. */
+    private boolean removeCandidate(
+            UUID mailMessageId, UUID vendor, UUID lineId, String buyer, String reason) {
+        var clue =
+                jdbc.sql(
+                                """
+                                SELECT b ->> 'clue' FROM venfit.mail_message m CROSS JOIN LATERAL jsonb_array_elements(m.candidate_bindings) b
+                                WHERE m.mail_message_id = ? AND m.tenant_id = ? AND m.direction = 'IN' AND m.process_status = 'LINK_WAIT'
+                                  AND b ->> 'rfqVendorId' = CAST(? AS text)\
+                                """)
+                        .params(mailMessageId, access.tenantId(), vendor)
+                        .query(String.class)
+                        .optional();
+        if (clue.isEmpty()) {
+            return false;
+        }
+        jdbc.sql(
+                        """
+                        UPDATE venfit.mail_message SET updated_at = now(), candidate_bindings = (
+                            SELECT COALESCE(jsonb_agg(b), '[]') FROM jsonb_array_elements(candidate_bindings) b WHERE b ->> 'rfqVendorId' <> CAST(? AS text))
+                        WHERE mail_message_id = ?\
+                        """)
+                .params(vendor, mailMessageId)
+                .update();
+        records.add(
+                "STATUS_CHANGED",
+                "USER",
+                buyer,
+                lineId,
+                "MAIL_MESSAGE",
+                mailMessageId,
+                Map.of("excluded_rfq_vendor_id", vendor, "reason", reason, "clue", clue.get()));
+        return true;
+    }
+
+    /** 제외한 뒤에 담당자가 직접 연결했는지. */
+    private boolean linked(UUID mailMessageId, UUID rfqVendorId) {
+        return jdbc.sql(
+                        "SELECT EXISTS (SELECT 1 FROM venfit.mail_message_link WHERE mail_message_id = ? AND rfq_vendor_id = ?)")
+                .params(mailMessageId, rfqVendorId)
+                .query(Boolean.class)
+                .single();
+    }
+
+    private UUID lineOf(UUID rfqVendorId) {
+        return jdbc.sql(
+                        """
+                        SELECT r.purchase_request_line_id FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id WHERE v.rfq_vendor_id = ? AND v.tenant_id = ?\
+                        """)
+                .params(rfqVendorId, access.tenantId())
+                .query(UUID.class)
+                .optional()
+                .orElseThrow(RfqLines::notFound);
+    }
+
     /** U-134. 이미 꺼져 있으면 마지막으로 끈 시각을 준다. */
     @Transactional
     ReplyDone completeReply(UUID rfqVendorId) {
         String buyer = lines.buyer();
-        UUID lineId =
-                jdbc.sql(
-                                """
-                                SELECT r.purchase_request_line_id FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id WHERE v.rfq_vendor_id = ? AND v.tenant_id = ?\
-                                """)
-                        .params(rfqVendorId, access.tenantId())
-                        .query(UUID.class)
-                        .optional()
-                        .orElseThrow(RfqLines::notFound);
+        UUID lineId = lineOf(rfqVendorId);
         lines.owned(lineId);
         lines.lock(lineId);
         if (jdbc.sql(

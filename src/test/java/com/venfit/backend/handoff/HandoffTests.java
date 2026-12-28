@@ -3,6 +3,7 @@ package com.venfit.backend.handoff;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -427,6 +428,72 @@ class HandoffTests {
         prLines = LINE_1 + "," + LINE_2.replace("}", ",\"deleted\":true}");
         reapprove(draft.draftId(), reapprove).andExpect(status().isAccepted());
         assertThat(sendCalls.get()).isEqualTo(1);
+    }
+
+    /** U-142. 대체 모델이 쓴 비교 설명은 담당자가 재확인해야 선정할 수 있다. */
+    @Test
+    void fallbackReviewIsAcknowledgedOnceBeforeSelection() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        jdbc.sql(
+                        """
+                        WITH t AS (
+                            INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status) SELECT tenant_id, 'USER_ACTION', 'fallback', 'FINAL_REVIEW', 'DONE'
+                            FROM venfit.quote_comparison WHERE quote_comparison_id = :review RETURNING tenant_id, task_run_id),
+                        u AS (
+                            INSERT INTO venfit.llm_usage (tenant_id, task_run_id, judgment_name, agent, model_id, model_tier, model_policy_version, region, is_fallback_model, prompt_version,
+                                input_hash, status, estimated_cost_usd)
+                            SELECT tenant_id, task_run_id, 'comparison', '비교', 'fallback', 'MID', 1, 'local', true, '1', 'x', 'PASS', 0 FROM t RETURNING llm_usage_id)
+                        UPDATE venfit.quote_comparison SET llm_usage_id = u.llm_usage_id FROM u WHERE quote_comparison_id = :review\
+                        """)
+                .param("review", setup.finalReviewId())
+                .update();
+        var req =
+                new Handoffs.SelectRequest(
+                        setup.finalReviewId(),
+                        setup.rv14(),
+                        "최저가",
+                        draft.draftId(),
+                        draft.versionNo(),
+                        draft.payloadHash());
+
+        select(req).andExpect(jsonPath("$.error.code").value("FALLBACK_ACK_REQUIRED"));
+        review(setup.finalReviewId())
+                .andExpect(jsonPath("$.data.isFallbackModel").value(true))
+                .andExpect(jsonPath("$.data.fallbackAckAt").doesNotExist());
+        review(setup.comparisonId()).andExpect(status().isNotFound());
+
+        TempCommon.user = new CurrentUser("P99999", Set.of(Role.BUYER));
+        acknowledge(setup.finalReviewId()).andExpect(status().isNotFound());
+        TempCommon.user = new CurrentUser("P20101", Set.of(Role.OPERATOR));
+        acknowledge(setup.finalReviewId()).andExpect(status().isForbidden());
+        TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
+        assertThat(count("quote_comparison WHERE fallback_ack_at IS NOT NULL")).isZero();
+
+        String first =
+                acknowledge(setup.finalReviewId())
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.fallbackAckBy").value("P20101"))
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        assertThat(
+                        acknowledge(setup.finalReviewId())
+                                .andReturn()
+                                .getResponse()
+                                .getContentAsString())
+                .isEqualTo(first);
+        assertThat(count("quote_comparison WHERE fallback_ack_at IS NOT NULL")).isEqualTo(1);
+        select(req).andExpect(status().isAccepted());
+    }
+
+    private ResultActions acknowledge(UUID quoteComparisonId) throws Exception {
+        return mvc.perform(
+                post("/api/v1/comparisons/{id}/fallback-review/acknowledge", quoteComparisonId));
+    }
+
+    private ResultActions review(UUID quoteComparisonId) throws Exception {
+        return mvc.perform(get("/api/v1/final-reviews/{id}", quoteComparisonId));
     }
 
     private ResultActions select(Handoffs.SelectRequest req) throws Exception {

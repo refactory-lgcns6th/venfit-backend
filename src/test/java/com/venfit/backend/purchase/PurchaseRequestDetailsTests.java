@@ -9,11 +9,14 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.purchase.Approvals.Approval;
 import com.venfit.backend.purchase.PurchaseRequestDetails.Line;
 import com.venfit.backend.purchase.PurchaseRequestDetails.NextAction;
 import com.venfit.backend.purchase.PurchaseRequestDetails.Stage;
 import com.venfit.backend.purchase.PurchaseRequestDetails.Viewer;
 import com.venfit.backend.temp.TempCommon;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -32,6 +35,7 @@ class PurchaseRequestDetailsTests {
 
     @Autowired PurchaseRequestDetails details;
     @Autowired PrSubmissions submissions;
+    @Autowired Approvals approvals;
     @Autowired JdbcClient jdbc;
     @Autowired JsonMapper json;
 
@@ -444,6 +448,52 @@ class PurchaseRequestDetailsTests {
         assertThat(actions()).containsExactly(action("APPROVE_MAIL", notice));
         record("HOLD", null);
         assertThat(actions()).containsExactly(action("APPROVE_MAIL", notice));
+        assertThat(waiting()).extracting(Approval::draftId).containsExactly(notice);
+    }
+
+    @Test
+    void approvalsComeByDueDateAndPageWithoutGaps() {
+        UUID rfq = rfq();
+        UUID later = rfqVendor(rfq, 1014, "SELECTED");
+        UUID sooner = rfqVendor(rfq, 1001, "SELECTED");
+        jdbc.sql(
+                        "UPDATE venfit.rfq_vendor SET reply_deadline = now() - interval '1 day' WHERE rfq_vendor_id = ?")
+                .param(sooner)
+                .update();
+        UUID reinquiry = draft("REINQUIRY_MAIL", later, "APPROVAL_WAIT");
+        UUID second = draft("RFQ_MAIL", later, "APPROVAL_WAIT");
+        UUID first = draft("RFQ_MAIL", sooner, "APPROVAL_WAIT");
+        UUID notice = draft("NOTICE_MAIL", sooner, "APPROVAL_WAIT");
+        List<UUID> order = List.of(first, second, reinquiry, notice);
+        assertThat(waiting()).extracting(Approval::draftId).containsExactlyElementsOf(order);
+
+        var paged = new ArrayList<UUID>();
+        String cursor = null;
+        do {
+            var page = approvals.list(null, cursor == null ? null : UUID.fromString(cursor), 1);
+            paged.add(page.data().getFirst().draftId());
+            cursor = page.meta().nextCursor();
+        } while (cursor != null);
+        assertThat(paged).containsExactlyElementsOf(order);
+
+        var mail = waiting().getFirst();
+        assertThat(mail.vendorId()).isEqualTo(1001);
+        assertThat(mail.vendorName()).isNotBlank();
+        assertThat(mail.versionNo()).isEqualTo(1);
+        assertThat(mail.payloadHash()).isEqualTo("h");
+        assertThat(mail.dueAt()).isBefore(Instant.now());
+        assertThat(waiting().getLast().dueAt()).isNull();
+        assertThat(approvals.list(Approvals.Type.NOTICE_MAIL, null, null).data())
+                .extracting(Approval::draftId)
+                .containsExactly(notice);
+
+        login("P99999", Role.BUYER);
+        assertThat(waiting()).isEmpty();
+        login("P20101", Role.OPERATOR);
+        assertThatThrownBy(this::waiting)
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        e -> assertThat(e.code()).isEqualTo(ErrorCode.FORBIDDEN));
     }
 
     @Test
@@ -522,8 +572,25 @@ class PurchaseRequestDetailsTests {
                 .single();
     }
 
+    /** U-034는 언제나 같은 승인 항목을 준다. */
     private List<NextAction> actions() {
-        return details.buyerDetail(PR, null).nextActions();
+        var actions = details.buyerDetail(PR, null).nextActions();
+        assertThat(waiting().stream().map(this::action).toList())
+                .containsExactlyInAnyOrderElementsOf(
+                        actions.stream().filter(a -> a.type().startsWith("APPROVE_")).toList());
+        return actions;
+    }
+
+    private List<Approval> waiting() {
+        return approvals.list(null, null, null).data();
+    }
+
+    private NextAction action(Approval approval) {
+        return switch (approval.type()) {
+            case NEGO_TARGET -> action("APPROVE_NEGOTIATION_TARGET", version(approval.draftId()));
+            case ERP_TRANSFER -> action("APPROVE_ERP_TRANSFER", approval.draftId());
+            default -> action("APPROVE_MAIL", approval.draftId());
+        };
     }
 
     private static NextAction action(String type, UUID target) {

@@ -1,0 +1,104 @@
+package com.venfit.backend.vendor;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.rfq.RfqApiTest;
+import com.venfit.backend.temp.TempCommon;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+
+/** 과거 거래 실적 조회(U-042). */
+@ExtendWith(OutputCaptureExtension.class)
+class TradeHistoryTests extends RfqApiTest {
+
+    private static final String TRADE =
+            """
+            {"date":"2026-10-02","itemCode":"MAT-100110","itemName":"글라스 리프트 핀","qty":"2.000","unitPrice":"98765.00","leadTimeDays":10,"appliedAt":"2026-10-02"}\
+            """;
+
+    private Reply screen(long vendorId, String query) {
+        return read(
+                "/api/v1/purchase-request-lines/"
+                        + LINE
+                        + "/vendors/"
+                        + vendorId
+                        + "/trade-history"
+                        + query);
+    }
+
+    @AfterEach
+    void restoreLogin() {
+        TempCommon.loginEnded = false;
+        jdbc.sql(
+                        "DELETE FROM common_mirror.business_registration WHERE registration_no = '0000009014'")
+                .update();
+    }
+
+    @Test
+    void buyerSeesTradesWithTheirOwnToken(CapturedOutput output) {
+        ADAPTER.trades = TRADE;
+        var reply = screen(1014, "?from=2026-01-01&to=2026-12-31");
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(reply.data().path("status").asString()).isEqualTo("FOUND");
+        assertThat(reply.data().path("records").path(0)).isEqualTo(json.readTree(TRADE));
+        assertThat(ADAPTER.calls)
+                .singleElement()
+                .satisfies(c -> {
+                    assertThat(c.path()).isEqualTo("/erp/v1/suppliers/0000001014/transactions");
+                    assertThat(c.token()).isEqualTo("token-P20101");
+                });
+        assertThat(ADAPTER.tradeQuery).isEqualTo("from=2026-01-01&to=2026-12-31");
+        assertThat(output).doesNotContain("98765");
+    }
+
+    @Test
+    void screenSeparatesNoTradeRestrictionAndFailure() {
+        assertThat(screen(1014, "").data().path("status").asString()).isEqualTo("NONE");
+        ADAPTER.trades = "RESTRICTED";
+        assertThat(screen(1014, "").data().path("status").asString()).isEqualTo("RESTRICTED");
+        ADAPTER.trades = "DOWN";
+        assertThat(screen(1014, "").code()).isEqualTo("ERP_UNAVAILABLE");
+        ADAPTER.trades = "404";
+        assertThat(screen(1014, "").code()).isEqualTo("ERP_UNAVAILABLE");
+        ADAPTER.forbidden.add("P20101");
+        assertThat(screen(1014, "").code()).isEqualTo("ERP_FORBIDDEN");
+        TempCommon.loginEnded = true;
+        assertThat(screen(1014, "").code()).isEqualTo("AUTH_REQUIRED");
+    }
+
+    @Test
+    void onlyTheBuyerOfTheLineSeesKnownVendors() {
+        assertThat(screen(9999999, "").status()).isEqualTo(404);
+        login("P99999", Role.BUYER);
+        assertThat(screen(1014, "").status()).isEqualTo(404);
+        login("M20101", Role.REQUESTER);
+        assertThat(screen(1014, "").status()).isEqualTo(403);
+        assertThat(ADAPTER.calls).isEmpty();
+    }
+
+    @Test
+    void usesTheEvaluatedNumberAndNeverGuesses() {
+        jdbc.sql(
+                        "INSERT INTO common_mirror.business_registration VALUES ('0000009014', 1014, 900000001)")
+                .update();
+        assertThat(screen(1014, "").data().path("status").asString()).isEqualTo("NONE");
+        assertThat(ADAPTER.calls.getFirst().path()).contains("/0000001014/");
+        ADAPTER.calls.clear();
+        jdbc.sql("UPDATE venfit.eval_candidate SET business_reg_no = NULL WHERE vendor_id = 1014")
+                .update();
+        assertThat(screen(1014, "").data().path("status").asString()).isEqualTo("LOOKUP_FAILED");
+        assertThat(ADAPTER.calls).isEmpty();
+    }
+
+    @Test
+    void refusesWrongPeriods() {
+        String reversed = "?from=2026-12-31&to=2026-01-01";
+        assertThat(screen(1014, reversed).code()).isEqualTo("INVALID_QUERY");
+        assertThat(screen(1014, "?from=20260101").code()).isEqualTo("INVALID_QUERY");
+        assertThat(ADAPTER.calls).isEmpty();
+    }
+}

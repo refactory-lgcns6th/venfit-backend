@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.temp.TempCommon;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -132,6 +133,49 @@ class PurchaseRequestDetailApiTests extends RfqApiTest {
         var wrong = read("/api/v1/approvals?type=ALL");
         assertThat(wrong.status()).isEqualTo(400);
         assertThat(wrong.code()).isEqualTo("INVALID_QUERY");
+    }
+
+    /** U-020. 거르기와 쪽 나누기는 PurchaseRequestDetailsTests가 확인한다. */
+    @Test
+    void listReadsSavedValuesOnly() {
+        String list = "/api/v1/purchase-requests";
+        String before = saved();
+        var reply = read(list + "?prNo=0010001046&from=2020-01-01&mine=false");
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(reply.body().path("meta").path("nextCursor").isNull()).isTrue();
+        assertThat(reply.data().size()).isEqualTo(1);
+        assertThat(reply.data().path(0).propertyNames())
+                .containsExactlyInAnyOrder(
+                        "purchaseRequestId",
+                        "erpPrNo",
+                        "status",
+                        "registeredAt",
+                        "itemNames",
+                        "lineCount",
+                        "stage",
+                        "onHold",
+                        "asOf");
+        assertThat(read(list + "?prNo=none").data().size()).isZero();
+        assertThat(saved()).isEqualTo(before);
+        assertThat(ADAPTER.calls).isEmpty();
+
+        for (String wrong :
+                List.of(
+                        "stage=DONE",
+                        "from=2026-02-30",
+                        "to=20261201",
+                        "from=+999999999-12-31",
+                        "to=+999999999-12-31",
+                        "cursor=x",
+                        "cursor=x_y",
+                        "limit=0",
+                        "limit=101")) {
+            var refused = read(list + "?" + wrong);
+            assertThat(refused.status()).as(wrong).isEqualTo(400);
+            assertThat(refused.code()).as(wrong).isEqualTo("INVALID_QUERY");
+        }
+        login("P20101", Role.ADMIN);
+        assertThat(read(list).status()).isEqualTo(403);
     }
 
     private String saved() {

@@ -6,11 +6,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqApiTest;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,12 +63,14 @@ class EvaluationTests extends RfqApiTest {
     void clearMirror() {
         jdbc.sql(
                         """
+                        DELETE FROM common_mirror.product_spec WHERE product_spec_id = 900000001;
+                        DELETE FROM common_mirror.graph_schema_version WHERE graph_schema_version_id = 900000001;
                         DELETE FROM common_mirror.supply_relation WHERE source_id = 900000001;
                         DELETE FROM common_mirror.source_vendor WHERE source_id = 900000001;
                         DELETE FROM common_mirror.business_status WHERE evidence_id = 900000001;
                         DELETE FROM common_mirror.business_registration WHERE evidence_id = 900000001 AND vendor_id BETWEEN 7201 AND 7207 OR registration_no = '0000009014';
                         DELETE FROM common_mirror.vendor WHERE vendor_id BETWEEN 7201 AND 7207;
-                        DELETE FROM common_mirror.evidence WHERE evidence_id BETWEEN 7200 AND 7207;
+                        DELETE FROM common_mirror.evidence WHERE evidence_id BETWEEN 7200 AND 7208;
                         DELETE FROM common_mirror.listing_item WHERE listing_id = 900000001;
                         DELETE FROM common_mirror.listing WHERE listing_id = 900000001;
                         DELETE FROM venfit.vendor_meta; DELETE FROM venfit.local_evidence;
@@ -367,6 +371,28 @@ class EvaluationTests extends RfqApiTest {
         assertThat(local(UUID.randomUUID().toString(), 1014, "2999-01-01")).isEqualTo(422);
     }
 
+    @Test
+    void sharedListingItemDoesNotShareTheOtherVendorsSupplyEvidence() {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.supply_relation (supply_relation_id, evidence_id, source_id, listing_id, listing_item_id, source_vendor_id, role_code, vendor_id)
+                            VALUES (7208, 7201, 900000001, 900000001, 7201, 1014, 'SELLER', 1014);
+                        INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', 7201);
+                        UPDATE common_mirror.supply_relation SET evidence_id = 7208 WHERE supply_relation_id = 7201;
+                        """)
+                .update();
+        assertThat(save(1014, with("reasonEvidenceIds", List.of("7208"))).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+        assertThat(save(7201, with("reasonEvidenceIds", List.of("7208"))).status()).isEqualTo(200);
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.graph_schema_version VALUES (900000001, 'T-13');
+                        INSERT INTO common_mirror.product_spec VALUES (900000001, 7201, 900000001, '규격', '값', '범주', '{}', 7208);
+                        """)
+                .update();
+        assertThat(save(1014, with("reasonEvidenceIds", List.of("7208"))).status()).isEqualTo(200);
+    }
+
     private int local(String tenant, long vendorId, String validUntil) {
         String id =
                 jdbc.sql(
@@ -399,6 +425,39 @@ class EvaluationTests extends RfqApiTest {
         assertThat(save(1014, body(6)).status()).isEqualTo(200);
         assertThat(count("eval_candidate WHERE status = 'RECOMMENDABLE' AND shown_round IS NULL"))
                 .isEqualTo(1);
+    }
+
+    private String shownVendors() {
+        return value(
+                "SELECT string_agg(vendor_id::text, ',' ORDER BY rank, vendor_id) FROM venfit.eval_candidate WHERE shown_round = 1");
+    }
+
+    @Test
+    void lowerRankIsShownWhenTheTopFiveAreExcluded() {
+        for (int rank = 1; rank <= 5; rank++) {
+            var restricted = body(rank);
+            restricted.put("erpTradingStatus", "RESTRICTED");
+            assertThat(saved(7200 + rank, restricted)).startsWith("EXCLUDED/ERP_RESTRICTED");
+        }
+        saved(7206, body(6));
+        assertThat(shownVendors()).isEqualTo("7206");
+        assertThat(finish().status()).isEqualTo(200);
+        assertThat(value("SELECT concat_ws('/', result, shown_rounds) FROM venfit.eval_run"))
+                .isEqualTo("RECOMMENDED/1");
+    }
+
+    @Test
+    void nextRankMovesUpWhenAShownVendorIsExcludedLater() {
+        saved(7207, body(6)); // 순위가 같으면 업체 번호순이다
+        saved(7206, body(6));
+        for (int rank = 1; rank <= 5; rank++) {
+            saved(7200 + rank, body(rank));
+        }
+        assertThat(shownVendors()).isEqualTo("7201,7202,7203,7204,7205");
+        saved(7202, with("erpTradingStatus", "RESTRICTED"));
+        assertThat(shownVendors()).isEqualTo("7201,7203,7204,7205,7206");
+        saved(7202, body(2));
+        assertThat(shownVendors()).isEqualTo("7201,7202,7203,7204,7205");
     }
 
     @Test
@@ -442,16 +501,19 @@ class EvaluationTests extends RfqApiTest {
                 tx.execute(status -> {
                     assertThat(finish().status()).isEqualTo(200);
                     var saving = CompletableFuture.supplyAsync(() -> save(1014, body(1)));
-                    while (jdbc.sql("SELECT count(*) FROM pg_locks WHERE NOT granted")
-                                    .query(Integer.class)
-                                    .single()
-                            == 0) {
+                    // 이 트랜잭션이 막고 있는 연결은 위의 저장뿐이다
+                    Instant deadline = Instant.now().plusSeconds(10);
+                    while (!jdbc.sql(
+                                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid)))")
+                            .query(Boolean.class)
+                            .single()) {
                         assertThat(saving).isNotDone();
+                        assertThat(Instant.now()).isBefore(deadline);
                         Thread.onSpinWait();
                     }
                     return saving;
                 });
-        assertThat(late.get().code()).isEqualTo("ACTION_NOT_ALLOWED");
+        assertThat(late.get(10, TimeUnit.SECONDS).code()).isEqualTo("ACTION_NOT_ALLOWED");
         assertThat(count("eval_candidate")).isZero();
     }
 }

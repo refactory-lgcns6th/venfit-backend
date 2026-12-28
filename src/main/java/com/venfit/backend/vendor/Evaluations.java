@@ -145,24 +145,22 @@ class Evaluations {
         }
         Status status = exclusion == null ? input.status() : Status.EXCLUDED;
         boolean recommended = status == Status.RECOMMENDABLE;
-        // shortcut: 회차는 최초 제시(1)만 정한다. 추가 후보(U-043)를 만들 때 그 실행의 회차를 받는다
-        Integer shownRound = recommended && input.rank() <= SHOWN_PER_ROUND ? 1 : null;
         UUID candidateId =
                 jdbc.sql(
                                 """
                                 INSERT INTO venfit.eval_candidate (tenant_id, eval_run_id, vendor_id, biz_status, biz_status_as_of, business_reg_no, spec_match,
-                                    is_existing_supplier, erp_trading_status, item_match, status, exclusion_reason, rank, shown_round, reason, reason_evidence_ids)
+                                    is_existing_supplier, erp_trading_status, item_match, status, exclusion_reason, rank, reason, reason_evidence_ids)
                                 VALUES (:tenant, :run, :vendor, :bizStatus, :asOf, :regNo, :specMatch,
                                     CASE :trading WHEN 'UNREGISTERED' THEN false
                                         -- ERP가 답하지 않으면 전에 확인한 거래처 대응으로 정한다
                                         WHEN 'LOOKUP_FAILED' THEN EXISTS (SELECT 1 FROM venfit.tenant_code_map m WHERE m.tenant_id = :tenant AND m.vendor_id = :vendor
                                             AND m.map_kind = 'ERP_VENDOR_CODE' AND m.status = 'CONFIRMED' AND m.deleted_at IS NULL)
                                         ELSE true END,
-                                    :trading, :itemMatch::jsonb, :status, :exclusion, :rank, :shownRound, :reason, :evidence)
+                                    :trading, :itemMatch::jsonb, :status, :exclusion, :rank, :reason, :evidence)
                                 ON CONFLICT (eval_run_id, vendor_id) DO UPDATE SET biz_status = EXCLUDED.biz_status, biz_status_as_of = EXCLUDED.biz_status_as_of,
                                     business_reg_no = EXCLUDED.business_reg_no, spec_match = EXCLUDED.spec_match, is_existing_supplier = EXCLUDED.is_existing_supplier,
                                     erp_trading_status = EXCLUDED.erp_trading_status, item_match = EXCLUDED.item_match, status = EXCLUDED.status,
-                                    exclusion_reason = EXCLUDED.exclusion_reason, rank = EXCLUDED.rank, shown_round = EXCLUDED.shown_round, reason = EXCLUDED.reason,
+                                    exclusion_reason = EXCLUDED.exclusion_reason, rank = EXCLUDED.rank, reason = EXCLUDED.reason,
                                     reason_evidence_ids = EXCLUDED.reason_evidence_ids, updated_at = now()
                                 RETURNING eval_candidate_id
                                 """)
@@ -178,16 +176,18 @@ class Evaluations {
                         .param("status", status.name())
                         .param("exclusion", exclusion == null ? null : exclusion.name())
                         .param("rank", recommended ? input.rank() : null)
-                        .param("shownRound", shownRound)
                         .param("reason", input.reason())
                         .param("evidence", input.reasonEvidenceIds().toArray(String[]::new))
                         .query(UUID.class)
                         .single();
         replaceJudgments(candidateId, input.judgments(), finals);
         // 평가를 잠근 채로 세므로 동시에 저장해도 넘지 않는다
-        if (shownRound != null && shown(evalRunId) > SHOWN_PER_ROUND) {
+        if (recommended
+                && input.rank() <= SHOWN_PER_ROUND
+                && topRanked(evalRunId) > SHOWN_PER_ROUND) {
             throw invalid("한 번에 최대 5곳까지 추천할 수 있습니다.", "rank");
         }
+        showTopRanked(evalRunId);
         jdbc.sql(
                         """
                         UPDATE venfit.eval_run SET fallback_ack_by = NULL, fallback_ack_at = NULL, updated_at = now(),
@@ -305,8 +305,10 @@ class Evaluations {
                                                            WHERE s.vendor_id = :vendor AND x.evidence_id = e.evidence_id)
                                                 OR EXISTS (SELECT 1 FROM common_mirror.certification x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id)
                                                 OR EXISTS (SELECT 1 FROM common_mirror.financial_record x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id)
-                                                OR EXISTS (SELECT 1 FROM common_mirror.supply_relation x WHERE x.vendor_id = :vendor
-                                                           AND (x.evidence_id = e.evidence_id OR x.listing_item_id = e.listing_item_id)))
+                                                OR EXISTS (SELECT 1 FROM common_mirror.supply_relation x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id)
+                                                -- 같은 게시 품목을 여러 업체가 공급할 수 있어 품목 근거는 규격에 쓰인 것만 함께 쓴다
+                                                OR EXISTS (SELECT 1 FROM common_mirror.product_spec x JOIN common_mirror.supply_relation r USING (listing_item_id)
+                                                           WHERE r.vendor_id = :vendor AND x.evidence_id = e.evidence_id))
                                             UNION
                                             SELECT l.evidence_id::text FROM venfit.local_evidence l JOIN venfit.vendor_meta m USING (tenant_id, evidence_id)
                                             WHERE l.tenant_id = :tenant AND m.vendor_id = :vendor AND l.evidence_id::text IN (:ids)
@@ -473,12 +475,27 @@ class Evaluations {
         }
     }
 
-    private int shown(UUID evalRunId) {
+    private int topRanked(UUID evalRunId) {
         return jdbc.sql(
-                        "SELECT count(*) FROM venfit.eval_candidate WHERE eval_run_id = ? AND shown_round = 1")
-                .param(evalRunId)
+                        "SELECT count(*) FROM venfit.eval_candidate WHERE eval_run_id = ? AND status = 'RECOMMENDABLE' AND rank <= ?")
+                .params(evalRunId, SHOWN_PER_ROUND)
                 .query(Integer.class)
                 .single();
+    }
+
+    /** 상위 업체가 제외되면 다음 순위가 올라오도록 저장할 때마다 다시 정한다. 순위가 같으면 업체 번호순이다. */
+    private void showTopRanked(UUID evalRunId) {
+        // shortcut: 회차는 최초 제시(1)만 정한다. 추가 후보(U-043)를 만들 때 그 실행의 회차를 받는다
+        jdbc.sql(
+                        """
+                        UPDATE venfit.eval_candidate c SET shown_round = n.shown_round, updated_at = now()
+                        FROM (SELECT eval_candidate_id, CASE WHEN status = 'RECOMMENDABLE'
+                                  AND row_number() OVER (PARTITION BY status = 'RECOMMENDABLE' ORDER BY rank, vendor_id) <= ? THEN 1 END AS shown_round
+                              FROM venfit.eval_candidate WHERE eval_run_id = ?) n
+                        WHERE c.eval_candidate_id = n.eval_candidate_id AND c.shown_round IS DISTINCT FROM n.shown_round
+                        """)
+                .params(SHOWN_PER_ROUND, evalRunId)
+                .update();
     }
 
     private static void require(Object value, String field) {

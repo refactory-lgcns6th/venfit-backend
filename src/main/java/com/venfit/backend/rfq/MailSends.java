@@ -28,6 +28,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -39,6 +41,8 @@ import tools.jackson.databind.json.JsonMapper;
 /** 메일 승인·발송(U-054), 결과 조회(U-057), 확인·복구(U-058), 수동 해소. 어댑터는 트랜잭션 밖에서 부른다. */
 @Service
 class MailSends {
+
+    private static final Logger log = LoggerFactory.getLogger(MailSends.class);
 
     private static final String REMINDER = "REMINDER_MAIL";
 
@@ -750,6 +754,12 @@ class MailSends {
         try {
             mail = erp.mail(readToken, send.externalRef()).data();
         } catch (ApiException | RestClientException e) {
+            log.warn(
+                    "견적요청 번호를 확인하지 못했다. executionId={} 원인={}",
+                    send.executionId(),
+                    e instanceof ApiException failure
+                            ? failure.code()
+                            : e.getClass().getSimpleName());
             return;
         }
         if (status(mail) == ExecutionStatus.SUCCEEDED

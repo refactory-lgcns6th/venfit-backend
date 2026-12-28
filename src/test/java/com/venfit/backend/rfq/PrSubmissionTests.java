@@ -146,6 +146,27 @@ class PrSubmissionTests extends RfqApiTest {
         assertThat(count("task_run WHERE task = 'PUBLISH'")).isEqualTo(1);
     }
 
+    @ParameterizedTest
+    @CsvSource({"AUTH_REQUIRED,401,AUTH_REQUIRED", "FORBIDDEN,403,ERP_FORBIDDEN", "DOWN,200,"})
+    void recoveryKeepsTheRegistrationAndReportsAuthErrors(String pr, int status, String code) {
+        ADAPTER.losePrResponse = true;
+        submit(key(), 1);
+        ADAPTER.pr = pr;
+        var reply = read(PR + "/submission");
+        assertThat(count("purchase_request WHERE status = 'REGISTERED' AND buyer_emp_no IS NULL"))
+                .isEqualTo(1);
+        assertThat(count("task_run WHERE task = 'PUBLISH'")).isEqualTo(1);
+        assertThat(reply.status()).isEqualTo(status);
+        if (code != null) {
+            assertThat(reply.code()).isEqualTo(code);
+            return;
+        }
+        assertThat(reply.data().path("status").asString()).isEqualTo("REGISTERED");
+        assertThat(reply.data().path("erpPrNo").asString()).isEqualTo("0010001046");
+        assertThat(reply.data().path("lines").size()).isEqualTo(1);
+        assertThat(reply.data().path("erpDocStatus").isNull()).isTrue();
+    }
+
     @Test
     void submissionFillsOnlyAMissingBuyerAndOpensTheConversationOnce() {
         ADAPTER.pr = "DOWN";

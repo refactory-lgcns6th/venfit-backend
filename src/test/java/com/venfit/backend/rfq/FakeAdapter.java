@@ -299,6 +299,8 @@ public class FakeAdapter {
                                 "{\"lineNo\":\"00001\",\"status\":\"Approved\"},{\"lineNo\":\"00002\",\"status\":\"Awaiting Approval\",\"deleted\":true}",
                                 "{\"ready\":true}");
                 case "FORBIDDEN" -> error(ex, 403, "ERP_FORBIDDEN");
+                // 상태가 401이면 토큰을 새로 받아 다시 부르므로 코드로만 알린다.
+                case "AUTH_REQUIRED" -> error(ex, 403, "AUTH_REQUIRED");
                 case "DOWN" -> error(ex, 503, "ERP_UNAVAILABLE");
                 default -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}");
             }

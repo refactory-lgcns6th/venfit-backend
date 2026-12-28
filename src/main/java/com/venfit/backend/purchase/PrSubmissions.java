@@ -345,7 +345,9 @@ class PrSubmissions {
                 detail = verifyLostResponse(request, requester, check.executionId()).detail();
             }
             request = owned(id, requester, false);
-        } else if ("REGISTERED".equals(request.status())) {
+        }
+        // 등록을 확정하며 조회하지 못했으면 다시 불러 인증 오류를 알린다.
+        if ("REGISTERED".equals(request.status()) && detail == null) {
             try {
                 detail = erp.pr(access.erpToken(false), request.erpPrNo()).data();
             } catch (ApiException e) {

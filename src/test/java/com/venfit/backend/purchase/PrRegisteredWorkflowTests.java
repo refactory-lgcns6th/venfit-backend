@@ -130,6 +130,35 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
         }
     }
 
+    @Test
+    void opensConversationsOnlyForOpenLinesOfAnExistingRequest() {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text,
+                            erp_item_code, line_status, erp_line_ref, closed_at)
+                        SELECT tenant_id, purchase_request_id, n, raw_text, erp_item_code, 'REGISTERED', '0000' || n,
+                            CASE WHEN n = 3 THEN now() END
+                        FROM venfit.purchase_request_line, generate_series(2, 3) n WHERE purchase_request_line_id = ?::uuid
+                        """)
+                .param(LINE)
+                .update();
+        UUID request = UUID.fromString("10000000-0000-4000-8000-000000000001");
+        jdbc.sql("UPDATE venfit.purchase_request SET deleted_at = now()").update();
+        PrRegisteredWorkflow.openBuyerConversations(jdbc, access.tenantId(), request);
+        assertThat(count("conversation WHERE channel = 'BUYER'")).isZero();
+
+        jdbc.sql("UPDATE venfit.purchase_request SET deleted_at = NULL").update();
+        for (int i = 0; i < 2; i++) {
+            PrRegisteredWorkflow.openBuyerConversations(jdbc, access.tenantId(), request);
+            assertThat(
+                            jdbc.sql(
+                                            "SELECT session_key FROM venfit.conversation WHERE channel = 'BUYER' ORDER BY 1")
+                                    .query(String.class)
+                                    .list())
+                    .containsExactly("0010001046-00001", "0010001046-00002");
+        }
+    }
+
     /** 구매요청 행을 잡아 두고 둘 다 그 잠금을 기다리는 것을 확인한 뒤 놓는다. */
     private void together(Runnable first, Runnable second) {
         List<CompletableFuture<Void>> calls =

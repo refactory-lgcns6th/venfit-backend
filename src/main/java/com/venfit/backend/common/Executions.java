@@ -16,6 +16,13 @@ public interface Executions {
             String externalRef,
             Map<String, Object> result);
 
+    /** 끝난 실행도 바꾼다. 담당자가 먼저 확정한 결과까지 외부의 답으로 다시 정할 때 쓰고, 그 밖에는 finish를 쓴다. */
+    ExecutionResult correct(
+            UUID executionId,
+            ExecutionStatus status,
+            String externalRef,
+            Map<String, Object> result);
+
     enum ExecutionAction {
         ERP_PR_CREATE,
         MAIL_SEND,

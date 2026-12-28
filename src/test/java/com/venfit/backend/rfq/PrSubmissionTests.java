@@ -1,0 +1,311 @@
+package com.venfit.backend.rfq;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.venfit.backend.common.CurrentUser.Role;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class PrSubmissionTests extends RfqApiTest {
+
+    private static final String PR =
+            "/api/v1/purchase-requests/10000000-0000-4000-8000-000000000001";
+    private static final String RECOMMENDATION =
+            "/api/v1/purchase-request-lines/" + LINE + "/recommendation";
+
+    @BeforeEach
+    void confirmedDemoDraft() {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.purchase_request SET status = 'CONFIRM_WAIT', request_key = NULL,
+                            erp_pr_no = NULL, registered_at = NULL
+                        """)
+                .update();
+        jdbc.sql(
+                        """
+                        UPDATE venfit.purchase_request_line SET line_status = 'READY', erp_line_ref = NULL, recommended_at = NULL
+                        """)
+                .update();
+        jdbc.sql(
+                        "UPDATE venfit.eval_run SET status = 'CANDIDATE_LOOKUP', result = NULL, completed_at = NULL")
+                .update();
+        jdbc.sql("UPDATE venfit.eval_candidate SET shown_round = NULL").update();
+        login("M20101", Role.REQUESTER);
+    }
+
+    @Test
+    void registersVdfDraftAndReadsMockAgentRecommendationForReturnedLine() {
+        String key = key();
+        var submitted = submit(key, 1);
+        assertThat(submitted.status()).isEqualTo(202);
+        assertThat(submitted.data().path("status").asString()).isEqualTo("STARTED");
+        assertThat(submitted.data().path("executionId").asString()).isNotBlank();
+        assertThat(submit(key, 1).data()).isEqualTo(submitted.data());
+        assertThat(submit(key, 2).code()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
+        assertThat(ADAPTER.calls.getFirst().token()).isEqualTo("token-M20101-write");
+
+        var result = read(PR + "/submission");
+        assertThat(result.status()).isEqualTo(200);
+        assertThat(result.data().path("status").asString()).isEqualTo("REGISTERED");
+        assertThat(result.data().path("erpPrNo").asString()).isEqualTo("0010001046");
+        assertThat(result.data().path("erpDocStatus").asString()).isEqualTo("Approved");
+        var line = result.data().path("lines").get(0);
+        assertThat(line.path("erpLineRef").asString()).isEqualTo("00001");
+        String lineId = line.path("purchaseRequestLineId").asString();
+        assertThat(lineId).isEqualTo(LINE);
+        assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isEqualTo(1);
+        assertThat(
+                        count(
+                                "task_run WHERE task = 'PUBLISH' AND payload ->> 'type' = 'pr.registered'"))
+                .isEqualTo(1);
+
+        login("P20101", Role.BUYER);
+        String recommendation = "/api/v1/purchase-request-lines/" + lineId + "/recommendation";
+        assertThat(read(recommendation).data().path("runs").get(0).path("vendors").size()).isZero();
+        completeMockRecommendation();
+        var resultAfterAgent = read(recommendation);
+        assertThat(resultAfterAgent.status()).isEqualTo(200);
+        var run = resultAfterAgent.data().path("runs").get(0);
+        assertThat(run.path("shownRounds").asInt()).isEqualTo(1);
+        assertThat(run.path("vendors").get(0).path("vendorName").asString()).isEqualTo("유니진공");
+        assertThat(run.path("vendors").get(0).path("evalCandidateId").asString())
+                .isEqualTo("10000000-0000-4000-8000-000000000031");
+        assertThat(run.path("vendors").get(0).path("matchedSpecCount").asInt()).isEqualTo(1);
+        assertThat(run.path("vendors").get(0).path("judgments").get(0).path("verdict").asString())
+                .isEqualTo("MET");
+        assertThat(read(recommendation + "?evalRunId=" + run.path("evalRunId").asString()).data())
+                .isEqualTo(resultAfterAgent.data());
+        assertThat(read(recommendation + "?evalRunId=" + UUID.randomUUID()).status())
+                .isEqualTo(404);
+
+        var vendor = run.path("vendors").get(0);
+        var chosen =
+                write(
+                        "/api/v1/purchase-request-lines/" + lineId + "/rfq-target-choices",
+                        null,
+                        Map.of(
+                                "vendorId",
+                                1014,
+                                "action",
+                                "SELECTED",
+                                "evalCandidateId",
+                                vendor.path("evalCandidateId").asString()));
+        assertThat(chosen.status()).isEqualTo(200);
+        assertThat(chosen.data().path("selectedVendorIds").toString()).isEqualTo("[1014]");
+
+        jdbc.sql(
+                        "UPDATE venfit.eval_run SET fallback_ack_at = '2026-12-27T10:02:03+09:00', fallback_ack_by = 'P20101'")
+                .update();
+        assertThat(read(recommendation).data().path("runs").get(0).path("fallbackAckAt").asString())
+                .isEqualTo("2026-12-27T01:02:03.000000Z");
+    }
+
+    @Test
+    void acceptsNewKeyAfterErpRefusedTheTokenBeforeProcessing() {
+        ADAPTER.refusePrToken = true;
+        String refusedKey = key();
+        assertThat(submit(refusedKey, 1).status()).isEqualTo(202);
+        var refused = read(PR + "/submission");
+        assertThat(refused.data().path("status").asString()).isEqualTo("CORRECTION_WAIT");
+        assertThat(refused.data().path("rejectReason").asString()).isNotBlank();
+        assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isZero();
+        assertThat(value("SELECT wait_kind FROM venfit.purchase_request")).isEqualTo("RETRY");
+        assertThat(count("execution WHERE status = 'NOT_PROCESSED'")).isEqualTo(1);
+
+        ADAPTER.refusePrToken = false;
+        long sent = ADAPTER.count("POST", "/erp/v1/purchase-requests");
+        assertThat(submit(refusedKey, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(sent);
+        assertThat(submit(key(), 2).code()).isEqualTo("VERSION_MISMATCH");
+        assertThat(submit(key(), 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(sent + 1);
+        var registered = read(PR + "/submission").data();
+        assertThat(registered.path("status").asString()).isEqualTo("REGISTERED");
+        assertThat(registered.path("rejectReason").isNull()).isTrue();
+    }
+
+    @Test
+    void recoversWhenErpRegisteredButTheResponseIsUnreadable() {
+        ADAPTER.brokenPrResponse = true;
+        assertThat(submit(key(), 1).status()).isEqualTo(202);
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("RESULT_WAIT");
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("REGISTERED");
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
+    }
+
+    @Test
+    void checksOriginalKeyAfterLostResponseWithoutSendingTwice() {
+        ADAPTER.losePrResponse = true;
+        ADAPTER.partialPrLookup = true;
+        String originalKey = key();
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("RESULT_WAIT");
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isZero();
+        assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isEqualTo(2);
+
+        ADAPTER.partialPrLookup = false;
+        var recovered = read(PR + "/submission");
+        assertThat(recovered.data().path("status").asString()).isEqualTo("REGISTERED");
+        assertThat(recovered.data().path("lines").get(0).path("purchaseRequestLineId").asString())
+                .isEqualTo(LINE);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
+        assertThat(
+                        ADAPTER.calls.stream()
+                                .filter(call -> call.method().equals("GET"))
+                                .findFirst()
+                                .orElseThrow()
+                                .token())
+                .isEqualTo("token-M20101");
+    }
+
+    @Test
+    void sendsTheOriginalKeyAgainWhenErpHasNoRecord() {
+        String posts = "/erp/v1/purchase-requests";
+        ADAPTER.losePrRequest = true;
+        String originalKey = key();
+        var first = submit(originalKey, 1);
+        assertThat(first.status()).isEqualTo(202);
+        ADAPTER.losePrRequest = false;
+        // U-018은 조회만 한다.
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("RESULT_WAIT");
+        assertThat(ADAPTER.count("POST", posts)).isEqualTo(1);
+        assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
+
+        ADAPTER.prLookupDown = true;
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", posts)).isEqualTo(1);
+        ADAPTER.prLookupDown = false;
+
+        // 다시 보낸 요청이 거절돼도 처음 요청의 결과는 모른다. 새 키를 받지 않는다.
+        ADAPTER.refusePrToken = true;
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("RESULT_WAIT");
+        ADAPTER.refusePrToken = false;
+        ADAPTER.rejectPr = true;
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("RESULT_WAIT");
+        ADAPTER.rejectPr = false;
+        assertThat(count("execution WHERE status = 'UNKNOWN'")).isEqualTo(1);
+        assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
+
+        assertThat(submit(originalKey, 1).data()).isEqualTo(first.data());
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("REGISTERED");
+        assertThat(ADAPTER.registeredPrKey).isEqualTo(originalKey);
+        long sent = ADAPTER.count("POST", posts);
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", posts)).isEqualTo(sent);
+        assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isEqualTo(1);
+        assertThat(count("task_run WHERE task = 'PUBLISH'")).isEqualTo(1);
+    }
+
+    @Test
+    void sendsAgainOnlyAfterTheFirstCallMustHaveEnded() {
+        ADAPTER.losePrRequest = true;
+        String originalKey = key();
+        submit(originalKey, 1);
+        // 호출 중에 서버가 꺼진 상태
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET status = 'SUBMITTING', confirmed_at = now() - interval '4 minutes'")
+                .update();
+        jdbc.sql("UPDATE venfit.execution SET status = 'STARTED'").update();
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("SUBMITTING");
+
+        jdbc.sql("UPDATE venfit.purchase_request SET confirmed_at = now() - interval '6 minutes'")
+                .update();
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("SUBMITTING");
+        assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
+
+        ADAPTER.prLookupDown = true;
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
+        ADAPTER.prLookupDown = false;
+
+        // 다시 보낸 요청도 실패하면 결과를 모르는 등록으로 남는다.
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(2);
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("RESULT_WAIT");
+        assertThat(count("execution WHERE status = 'UNKNOWN'")).isEqualTo(1);
+
+        ADAPTER.losePrRequest = false;
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("REGISTERED");
+        assertThat(ADAPTER.registeredPrKey).isEqualTo(originalKey);
+        assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isEqualTo(1);
+    }
+
+    @Test
+    void tellsTheCallerWhenErpForbidsTheFirstSubmission() {
+        ADAPTER.forbidden.add("M20101-write");
+        var refused = submit(key(), 1);
+        assertThat(refused.status()).isEqualTo(403);
+        assertThat(refused.code()).isEqualTo("ERP_FORBIDDEN");
+        var saved = read(PR + "/submission").data();
+        assertThat(saved.path("status").asString()).isEqualTo("CORRECTION_WAIT");
+        assertThat(saved.path("rejectReason").asString()).isNotBlank();
+        assertThat(count("execution WHERE status = 'REJECTED'")).isEqualTo(1);
+    }
+
+    @Test
+    void preservesRejectedDraftAndChecksOwnerAndRequiredValues() {
+        login("M99999", Role.REQUESTER);
+        assertThat(submit(key(), 1).status()).isEqualTo(404);
+        login("P99999", Role.BUYER);
+        assertThat(read(RECOMMENDATION).status()).isEqualTo(404);
+
+        login("M20101", Role.REQUESTER);
+        assertThat(submit(key(), 2).code()).isEqualTo("VERSION_MISMATCH");
+        jdbc.sql("UPDATE venfit.purchase_request_line SET erp_qty = NULL").update();
+        assertThat(submit(key(), 1).code()).isEqualTo("MISSING_REQUIRED");
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isZero();
+
+        jdbc.sql("UPDATE venfit.purchase_request_line SET erp_qty = 2").update();
+        ADAPTER.rejectPr = true;
+        assertThat(submit(key(), 1).status()).isEqualTo(202);
+        var rejected = read(PR + "/submission");
+        assertThat(rejected.data().path("status").asString()).isEqualTo("CORRECTION_WAIT");
+        assertThat(rejected.data().path("rejectReason").asString()).isNotBlank();
+        assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
+        assertThat(rejected.data().path("lines").size()).isZero();
+        assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isZero();
+    }
+
+    private Reply submit(String key, int version) {
+        return write(PR + "/submit", key, Map.of("confirmedVersionNo", version));
+    }
+
+    private void completeMockRecommendation() {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.eval_run SET status = 'DONE', result = 'RECOMMENDED', completed_at = now(), shown_rounds = 1,
+                            criteria = '[{"criterionKey":"spec","criterionSource":"PR_EXTRA","isRequired":true}]'
+                        """)
+                .update();
+        jdbc.sql(
+                        """
+                        UPDATE venfit.eval_candidate SET shown_round = 1, item_match = '{"matchedSpecCount":1,"totalSpecCount":1}'
+                        WHERE vendor_id = 1014
+                        """)
+                .update();
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.eval_judgment (tenant_id, eval_candidate_id, criterion_key, round, verdict, judged_by,
+                            reason, is_final)
+                        SELECT tenant_id, eval_candidate_id, 'spec', 'CODE', 'MET', 'CODE', '가상 규격 확인', true
+                        FROM venfit.eval_candidate WHERE vendor_id = 1014
+                        """)
+                .update();
+    }
+}

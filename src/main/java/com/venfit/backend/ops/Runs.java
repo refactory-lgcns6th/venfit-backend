@@ -56,23 +56,22 @@ class Runs {
         this.traceUrl = traceUrl;
     }
 
-    @JsonInclude(JsonInclude.Include.NON_NULL)
     record Run(
             UUID taskRunId,
             String startKind,
             String eventId,
-            UUID purchaseRequestId,
-            UUID purchaseRequestLineId,
-            UUID mailMessageId,
-            UUID chatMessageId,
-            UUID conversationId,
-            UUID turnId,
+            @JsonInclude(JsonInclude.Include.NON_NULL) UUID purchaseRequestId,
+            @JsonInclude(JsonInclude.Include.NON_NULL) UUID purchaseRequestLineId,
+            @JsonInclude(JsonInclude.Include.NON_NULL) UUID mailMessageId,
+            @JsonInclude(JsonInclude.Include.NON_NULL) UUID chatMessageId,
+            @JsonInclude(JsonInclude.Include.NON_NULL) UUID conversationId,
+            @JsonInclude(JsonInclude.Include.NON_NULL) UUID turnId,
             String task,
             String status,
-            String stopReason,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String stopReason,
             String traceId,
             OffsetDateTime startedAt,
-            OffsetDateTime endedAt) {}
+            @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime endedAt) {}
 
     record Usage(
             String agent,

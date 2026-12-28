@@ -52,6 +52,13 @@ class RunTests extends RfqApiTest {
         } while (cursor != null);
         assertThat(seen).containsExactly(night, morning, old);
         assertThat(read(PATH).body().toString()).doesNotContain("비밀본문");
+        // 시작 전이라 값이 없어도 명세의 필수 항목은 null로 나온다
+        jdbc.sql("UPDATE venfit.task_run SET trace_id = NULL").update();
+        var waiting = read(PATH).data().get(0);
+        assertThat(waiting.path("startedAt").isNull()).isTrue();
+        assertThat(waiting.path("traceId").isNull()).isTrue();
+        assertThat(waiting.has("endedAt")).isFalse();
+        assertThat(waiting.has("stopReason")).isFalse();
         for (String query :
                 List.of("status=X", "startKind=X", "from=x", "to=%2B999999999-12-31", "limit=0")) {
             assertThat(read(PATH + "?" + query).code()).as(query).isEqualTo("INVALID_QUERY");

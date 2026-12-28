@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -61,6 +62,9 @@ public class FakeAdapter {
 
     /** VDF의 A-11은 보낸 시각을 주지 않는다. */
     volatile boolean noSentAt;
+
+    /** VDF가 A-11에 주는 요청 키. 비어 있으면 마지막 A-10의 키, 빈 글자면 주지 않는다. */
+    volatile String mailKey;
 
     volatile boolean supplierDown;
     volatile boolean registered;
@@ -127,6 +131,7 @@ public class FakeAdapter {
         send = "SENT";
         result = "SENT";
         noSentAt = false;
+        mailKey = null;
         supplierDown = false;
         registered = true;
         tradable = true;
@@ -302,6 +307,10 @@ public class FakeAdapter {
         } else {
             String rfqNoField =
                     "SENT".equals(result) && !dodam ? ",\"rfqNo\":\"700000000" + last + "\"" : "";
+            String owner =
+                    mailKey != null || sends().isEmpty()
+                            ? Objects.toString(mailKey, "")
+                            : sends().getLast().key();
             data(
                     ex,
                     "{\"messageId\":\""
@@ -310,6 +319,7 @@ public class FakeAdapter {
                             + result
                             + "\""
                             + rfqNoField
+                            + (dodam || owner.isEmpty() ? "" : ",\"requestKey\":\"" + owner + "\"")
                             + (noSentAt ? "}" : ",\"sentAt\":\"2026-12-26T01:02:03Z\"}"));
         }
     }

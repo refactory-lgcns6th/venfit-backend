@@ -775,16 +775,19 @@ class MailSends {
 
         ExecutionStatus status = status(found);
         MailResult mail = found;
-        if (entered != null) {
-            requireSameMail(send, found, status);
+        // 담당자가 적은 번호는 다른 메일의 것일 수 있어, ERP가 준 요청 키가 이 발송의 것일 때만 믿는다.
+        if (entered != null
+                && !entered.equals(send.requestKey())
+                && (found == null || !send.requestKey().equals(found.requestKey()))) {
+            throw invalid("입력한 번호의 메일이 이 발송과 맞지 않습니다. 번호를 다시 확인해 주세요.");
         }
         if (status == ExecutionStatus.SUCCEEDED && found.sentAt() == null) {
-            mail = new MailResult(found.messageId(), "SENT", found.rfqNo(), request.sentAt());
+            mail = new MailResult(found.messageId(), "SENT", found.rfqNo(), request.sentAt(), null);
         } else if (status == ExecutionStatus.UNKNOWN) {
             if (request.resolution() == Resolution.CONFIRMED_SENT) {
                 requireSentNumber(send, knownId, lookup);
                 status = ExecutionStatus.SUCCEEDED;
-                mail = new MailResult(knownId, "SENT", null, request.sentAt());
+                mail = new MailResult(knownId, "SENT", null, request.sentAt(), null);
             } else {
                 status = ExecutionStatus.NOT_PROCESSED;
                 mail = null;
@@ -825,18 +828,6 @@ class MailSends {
     private static ApiException lookupFailed() {
         return new ApiException(
                 ErrorCode.MAIL_UNAVAILABLE, "ERP에서 발송 결과를 확인하지 못했습니다. 조회가 되면 다시 시도해 주세요.");
-    }
-
-    /** 담당자가 적은 번호는 다른 메일의 것일 수 있다. 실패한 메일의 번호를 받으면 나간 메일을 다시 승인할 수 있게 된다. */
-    private static void requireSameMail(Send send, MailResult found, ExecutionStatus status) {
-        boolean otherRfq =
-                found != null
-                        && found.rfqNo() != null
-                        && send.erpRfqNo() != null
-                        && !found.rfqNo().equals(send.erpRfqNo());
-        if (status == ExecutionStatus.FAILED || otherRfq) {
-            throw invalid("입력한 번호의 메일이 이 발송과 맞지 않습니다. 번호를 다시 확인해 주세요.");
-        }
     }
 
     private static ApiException invalid(String message) {

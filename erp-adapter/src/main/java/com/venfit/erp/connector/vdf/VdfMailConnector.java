@@ -427,7 +427,12 @@ class VdfMailConnector implements MailConnector {
                 includeSentAt && "SENT".equals(status)
                         ? document.path("sent_at").stringValue(null)
                         : null;
-        return new MailResult(id, status, rfq, sent == null ? null : VdfValues.instant(sent));
+        return new MailResult(
+                id,
+                status,
+                rfq,
+                sent == null ? null : VdfValues.instant(sent),
+                document.path("external_ref").stringValue(null));
     }
 
     private static void checkDocumentId(String id) {
@@ -437,7 +442,7 @@ class VdfMailConnector implements MailConnector {
     }
 
     private static MailResult unknown(String id) {
-        return new MailResult(id, "UNKNOWN", null, null);
+        return new MailResult(id, "UNKNOWN", null, null, null);
     }
 
     private static String number(String value, int width) {

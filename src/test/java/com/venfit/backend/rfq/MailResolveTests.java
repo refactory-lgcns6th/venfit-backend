@@ -165,13 +165,27 @@ class MailResolveTests extends RfqApiTest {
                 .isEqualTo(1);
     }
 
-    /** 잘못 적은 번호의 실패를 이 메일의 실패로 보면 나간 메일을 다시 승인할 수 있게 된다. */
+    /** 우리 기록에 없는 번호라도 ERP가 준 요청 키가 다르거나 없으면 이 메일의 것으로 보지 않는다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"SENT", "FAILED", "UNKNOWN", "QUEUED"})
+    void anEnteredNumberNeedsTheRequestKeyOfThisMail(String result) {
+        String execution = lost(draft());
+        ADAPTER.result = result;
+        for (String owner : List.of(key(), "")) {
+            ADAPTER.mailKey = owner;
+            assertThat(resolve(execution, key(), sent("7")).code()).isEqualTo("VALIDATION_FAILED");
+        }
+        assertStillUnknown();
+        assertThat(count("rfq_vendor WHERE erp_rfq_no IS NOT NULL")).isZero();
+    }
+
     @Test
-    void theFailureOfAnEnteredNumberIsNotTrusted() {
+    void theFailureOfThisMailIsSavedByItsEnteredNumber() {
         String execution = lost(draft());
         ADAPTER.result = "FAILED";
-        assertThat(resolve(execution, key(), sent("7")).code()).isEqualTo("VALIDATION_FAILED");
-        assertStillUnknown();
+        assertThat(resolve(execution, key(), sent("7")).data().path("status").asString())
+                .isEqualTo("FAILED");
+        assertThat(count("mail_message")).isZero();
     }
 
     @Test

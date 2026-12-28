@@ -7,9 +7,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.jayway.jsonpath.JsonPath;
 import com.sun.net.httpserver.HttpServer;
 import com.venfit.backend.common.ToolCallers;
 import com.venfit.backend.common.ToolRun;
+import jakarta.servlet.http.Cookie;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -465,6 +467,60 @@ class ToolAccessTests {
                 .containsEntry("status", state)
                 .containsEntry("result", result)
                 .containsEntry("none_reason", noneReason);
+    }
+
+    /** T-28은 담당자가 화면(U-040)에서 보는 것과 같은 추천을 준다. */
+    @ParameterizedTest
+    @CsvSource({
+        "CHAT_TURN, CHAT, buyer",
+        "USER_ACTION, RECOMMEND_MORE, recommendation",
+        "USER_ACTION, FINAL_REVIEW, handoff"
+    })
+    void savedRecommendationIsTheSameAsOnTheScreen(String kind, String task, String agent)
+            throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, kind, task);
+        var tokens = idp.refresh(new LoginSessions.Tokens("old", "refresh"));
+        var session = new Cookie(Cookies.SESSION, sessions.create("P20101", tokens));
+        String screen =
+                body(
+                        mvc.perform(
+                                get("/api/v1/purchase-request-lines/" + LINE + "/recommendation")
+                                        .cookie(session)));
+        assertThat(screen).contains("\"vendors\":[{");
+        assertThat(body(recommendation(run, agent, LINE, ""))).isEqualTo(screen);
+        String evalRun = JsonPath.read(screen, "$.data.runs[0].evalRunId");
+        assertThat(body(recommendation(run, agent, LINE, "?evalRunId=" + evalRun)))
+                .isEqualTo(screen);
+    }
+
+    @Test
+    void savedRecommendationIsRefusedOutsideTheEmployeesRun() throws Exception {
+        UUID chat = run("RUNNING", "P20101", LINE);
+        rejected(recommendation(chat, "quotation", LINE, ""), 403, "ACTION_NOT_ALLOWED");
+        rejected(recommendation(chat, "buyer", UUID.randomUUID().toString(), ""), 404, "NOT_FOUND");
+        rejected(
+                recommendation(chat, "buyer", LINE, "?evalRunId=" + UUID.randomUUID()),
+                404,
+                "NOT_FOUND");
+        UUID automatic = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        rejected(recommendation(automatic, "recommendation", LINE, ""), 403, "ACTION_NOT_ALLOWED");
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P99999'").update();
+        rejected(recommendation(chat, "buyer", LINE, ""), 404, "NOT_FOUND");
+    }
+
+    private ResultActions recommendation(UUID run, String agent, String line, String query)
+            throws Exception {
+        return mvc.perform(
+                onToolPort(
+                        get("/tools/v1/purchase-request-lines/" + line + "/recommendation" + query)
+                                .header("Authorization", "Bearer agent-token")
+                                .header("X-Run-Id", run)
+                                .header("X-Agent-Id", agent)
+                                .header("X-Pr-Line-Id", LINE)));
+    }
+
+    private static String body(ResultActions result) throws Exception {
+        return result.andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
     }
 
     @Test

@@ -164,6 +164,34 @@ class PrDraftsTests {
     }
 
     @Test
+    void reversedRangeIsRejected() {
+        String line =
+                "{\"lineNo\":%d,\"rawText\":\"x\",\"missingFields\":[],\"specs\":{\"specList\":[{\"specName\":\"압력\",%s}]}}";
+        save(1, line.formatted(1, "\"minValue\":10,\"maxValue\":20"));
+        String before = all();
+        for (String bad :
+                List.of(
+                        line.formatted(1, "\"minValue\":25"),
+                        line.formatted(1, "\"maxValue\":\"9.5\""),
+                        line.formatted(2, "\"minValue\":3,\"maxValue\":2"))) {
+            assertThat(save(2, bad)).as(bad).isEqualTo("422 VALIDATION_FAILED");
+        }
+        assertThat(all()).isEqualTo(before);
+        assertThat(save(2, line.formatted(1, "\"minValue\":20"))).isEqualTo("200 3");
+    }
+
+    @Test
+    void resendingTheSameSpecsDoesNotFillTheMissingOnes() {
+        String line =
+                "{\"lineNo\":1,\"rawText\":\"x\",\"missingFields\":[%s],\"specs\":{\"specList\":[{\"specName\":\"구경\",\"value\":%d}]}}";
+        save(1, line.formatted("\"specs\"", 30));
+        save(2, line.formatted("", 30));
+        assertThat(line(1)).contains("{itemName,specs,");
+        save(3, line.formatted("", 40));
+        assertThat(line(1)).doesNotContain("specs");
+    }
+
+    @Test
     void missingSpecsStayMissingUntilAnswered() {
         save(1, VALVE);
         String rest =

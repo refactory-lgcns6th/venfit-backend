@@ -86,13 +86,26 @@ public class PrDrafts {
             String newUnit = kept(text(unit), old == null ? null : old.unit());
             boolean sameRange =
                     old != null && range() && old.range() && Objects.equals(newUnit, old.unit());
-            return new Spec(
-                    specName,
-                    newUnit,
-                    orNull(value),
-                    kept(orNull(minValue), sameRange ? old.minValue() : null),
-                    kept(orNull(maxValue), sameRange ? old.maxValue() : null),
-                    orNull(categorical));
+            JsonNode min = kept(orNull(minValue), sameRange ? old.minValue() : null);
+            JsonNode max = kept(orNull(maxValue), sameRange ? old.maxValue() : null);
+            BigDecimal low = number(min);
+            BigDecimal high = number(max);
+            if (low != null && high != null && low.compareTo(high) > 0) {
+                throw invalid("specs");
+            }
+            return new Spec(specName, newUnit, orNull(value), min, max, orNull(categorical));
+        }
+
+        /** 문자열로 온 숫자도 읽는다. 숫자가 아니면 null이다. */
+        private static BigDecimal number(JsonNode node) {
+            if (!filled(node) || !node.isValueNode()) {
+                return null;
+            }
+            try {
+                return new BigDecimal(node.asString().strip());
+            } catch (NumberFormatException e) {
+                return null;
+            }
         }
 
         private boolean range() {
@@ -281,16 +294,13 @@ public class PrDrafts {
             requireTerm(termId);
         }
 
-        // 규격을 답하지 않고 다른 항목만 보완하면 규격은 여전히 누락이다
+        // 규격이 달라지지 않았으면 다른 항목을 보완해도 규격은 여전히 누락이다
         boolean specsMissing =
                 sent.missingFields().contains("specs")
                         || old != null
                                 && old.specsMissing()
                                 && !renamed
-                                && (sent.specs() == null
-                                        || sent.specs().specList() == null
-                                        || sent.specs().specList().stream()
-                                                .noneMatch(Spec::answered));
+                                && Objects.equals(specs, oldSpecs);
         List<String> missing = missing(sent, itemName, specsMissing, qty, uom, date, code);
         String status;
         if (sameItem && "ITEM_UNREGISTERED".equals(old.lineStatus())) {

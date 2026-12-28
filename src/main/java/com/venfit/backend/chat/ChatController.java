@@ -1,0 +1,64 @@
+package com.venfit.backend.chat;
+
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.Data;
+import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.rfq.RfqLines;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import java.io.IOException;
+import java.util.UUID;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/v1/chat/sessions")
+class ChatController {
+
+    private final ChatTurns turns;
+    private final ChatStreams streams;
+
+    ChatController(ChatTurns turns, ChatStreams streams) {
+        this.turns = turns;
+        this.streams = streams;
+    }
+
+    record Open(@NotNull ChatTurns.Channel channel) {}
+
+    record Message(@NotBlank String clientMessageId, @NotBlank String text) {}
+
+    /** U-001 */
+    @PostMapping
+    Data<ChatTurns.Session> open(@Valid @RequestBody Open request) {
+        return new Data<>(turns.open(request.channel()));
+    }
+
+    /**
+     * U-002. 답변이 끝날 때까지 요청 스레드에서 바로 쓴다. shortcut: 동시에 답하는 대화가 Tomcat 스레드 수(200)까지다, 넘으면 비동기로 바꾼다.
+     */
+    @PostMapping("/{conversationId}/messages")
+    void send(
+            @PathVariable UUID conversationId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody Message message,
+            HttpServletResponse response)
+            throws IOException {
+        String key = RfqLines.key(idempotencyKey);
+        if (!key.equals(RfqLines.key(message.clientMessageId()))) {
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "Idempotency-Key가 clientMessageId와 다릅니다.");
+        }
+        response.setContentType(MediaType.TEXT_EVENT_STREAM_VALUE);
+        response.setCharacterEncoding("UTF-8");
+        response.setHeader("Cache-Control", "no-store");
+        response.setHeader("X-Accel-Buffering", "no");
+        streams.answer(conversationId, key, message.text(), response.getOutputStream());
+    }
+}

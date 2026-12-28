@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.venfit.backend.common.CurrentUser.Role;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 class RfqTargetChoiceTests extends RfqApiTest {
@@ -136,6 +137,26 @@ class RfqTargetChoiceTests extends RfqApiTest {
         assertThat(ADAPTER.sends()).isEmpty();
         assertThat(approve(renewed, key()).data().path("status").asString()).isEqualTo("SUCCEEDED");
         assertThat(ADAPTER.sends()).hasSize(1);
+    }
+
+    /** 재추천 결과에 없는 업체는 화면이 추천 결과의 번호를 모르므로 업체 번호만으로 해제한다. */
+    @Test
+    void releasesVendorThatIsNoLongerRecommended() {
+        choose(1014, "SELECTED", CANDIDATE);
+        jdbc.sql("UPDATE venfit.eval_candidate SET status = 'EXCLUDED', shown_round = NULL")
+                .update();
+        var released = write(PATH, null, Map.of("vendorId", 1014, "action", "REMOVED"));
+        assertThat(released.status()).isEqualTo(200);
+        assertThat(released.data().path("selectedVendorIds").size()).isZero();
+        assertThat(count("rfq_vendor WHERE status = 'REMOVED'")).isEqualTo(1);
+        assertThat(choose(1014, "REMOVED", UUID.randomUUID().toString()).status()).isEqualTo(200);
+
+        var missing = write(PATH, null, Map.of("vendorId", 1014, "action", "SELECTED"));
+        assertThat(missing.status()).isEqualTo(422);
+        assertThat(missing.code()).isEqualTo("VALIDATION_FAILED");
+        login("P99999", Role.BUYER);
+        assertThat(write(PATH, null, Map.of("vendorId", 1014, "action", "REMOVED")).status())
+                .isEqualTo(404);
     }
 
     @Test

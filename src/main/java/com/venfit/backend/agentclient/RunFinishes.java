@@ -73,8 +73,8 @@ class RunFinishes {
                                     result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END,
                                     started_at = COALESCE(started_at, now()), ended_at = now(), updated_at = now()
                                 WHERE tenant_id = :tenant AND task_run_id = :id AND start_kind <> 'CHAT_TURN' -- 채팅은 R-01의 응답으로 끝난다
-                                  -- 보류와 엇갈려 끝난 실행은 재개해도 에이전트가 다시 알리지 않으므로 여기서 끝낸다
-                                  AND (status = 'RUNNING' OR (status = 'STOPPED' AND stop_reason = 'BUYER_HOLD') OR (status = 'PENDING' AND payload -> 'resume' = 'true'))
+                                  -- 보류와 엇갈려 완료한 실행은 여기서 끝낸다. 실패는 보류로 도구가 막혀 난 것일 수 있어 받지 않고 재개를 기다린다
+                                  AND (status = 'RUNNING' OR (:status = 'DONE' AND ((status = 'STOPPED' AND stop_reason = 'BUYER_HOLD') OR (status = 'PENDING' AND payload -> 'resume' = 'true'))))
                                 """)
                         .param("status", status.name())
                         .param("reason", reason)
@@ -102,7 +102,7 @@ class RunFinishes {
                                         + AgentTasks.HELD
                                         + """
                                          AS held FROM venfit.purchase_request_line l JOIN venfit.purchase_request p USING (purchase_request_id)) h
-                                        WHERE t.tenant_id = :tenant AND t.task_run_id = :id AND t.status = 'RUNNING' AND t.task IN (:tasks)
+                                        WHERE t.tenant_id = :tenant AND t.task_run_id = :id AND (t.status = 'RUNNING' OR (t.status = 'PENDING' AND t.payload -> 'resume' = 'true')) AND t.task IN (:tasks)
                                           AND h.purchase_request_line_id = t.purchase_request_line_id
                                         """)
                         .param("tenant", access.tenantId())

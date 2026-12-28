@@ -16,6 +16,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.sun.net.httpserver.HttpServer;
 import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.net.InetSocketAddress;
@@ -33,6 +34,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -103,8 +105,10 @@ class HoldTests extends RfqApiTest {
         verify(agent, times(2)).start(run, "VENDOR_RECOMMEND", UUID.fromString(LINE), input, true);
 
         // 재개한 뒤에 멈췄다는 알림이 늦게 와도 다시 이어 간다
-        finishes.finish(run, RunFinishes.Status.STOPPED, "BUYER_HOLD");
-        assertThat(state()).isEqualTo("PENDING/null");
+        for (int i = 0; i < 2; i++) { // 응답을 잃고 다시 알려도 같다
+            finishes.finish(run, RunFinishes.Status.STOPPED, "BUYER_HOLD");
+            assertThat(state()).isEqualTo("PENDING/null");
+        }
         tasks.startNext();
         verify(agent, times(3)).start(run, "VENDOR_RECOMMEND", UUID.fromString(LINE), input, true);
         finishes.finish(run, RunFinishes.Status.DONE, null);
@@ -124,6 +128,23 @@ class HoldTests extends RfqApiTest {
         finishes.finish(run, RunFinishes.Status.DONE, null);
         assertThat(state()).isEqualTo("DONE/null");
         assertThat(count("eval_run WHERE status = 'DONE'")).isEqualTo(1);
+    }
+
+    /** 보류로 도구가 막혀 실패했다고 알려도 재개할 수 있게 남긴다. */
+    @ParameterizedTest
+    @CsvSource({"FAILED,TOOL_ERROR", "STOPPED,TOOL_NOT_ALLOWED"})
+    void keepsTheRunResumableWhenTheHoldMadeItFail(RunFinishes.Status status, String reason) {
+        UUID run = recommendation();
+        tasks.startNext();
+        write(LINE_PATH + "/hold", key(), Map.of("reason", "x"));
+        assertThatThrownBy(() -> finishes.finish(run, status, reason))
+                .isInstanceOf(ApiException.class);
+        assertThat(state()).isEqualTo("STOPPED/BUYER_HOLD");
+        write(LINE_PATH + "/resume", key(), Map.of("reason", "x"));
+        assertThatThrownBy(() -> finishes.finish(run, status, reason))
+                .isInstanceOf(ApiException.class);
+        assertThat(state()).isEqualTo("PENDING/null");
+        assertThat(count("eval_run WHERE status = 'CANDIDATE_LOOKUP'")).isEqualTo(1);
     }
 
     @Test

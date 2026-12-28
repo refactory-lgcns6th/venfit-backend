@@ -241,7 +241,7 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                         assertThat(count("conversation WHERE channel = 'BUYER'")).isZero();
                         assertThat(
                                         count(
-                                                "task_run WHERE task = 'VENDOR_RECOMMEND' AND actor = 'M20101' AND started_at IS NOT NULL"))
+                                                "task_run WHERE task = 'VENDOR_RECOMMEND' AND actor = 'SYSTEM' AND started_at IS NOT NULL"))
                                 .isEqualTo(2);
                     });
         }

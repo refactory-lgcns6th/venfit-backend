@@ -74,7 +74,7 @@ class PrRegisteredWorkflow {
             String erpSystem,
             List<UUID> purchaseRequestLineIds) {}
 
-    private record Request(String buyerEmpNo, String requesterEmpNo, boolean deleted) {}
+    private record Request(String buyerEmpNo, boolean deleted) {}
 
     private record Line(UUID id, String erpLineRef, boolean closed) {}
 
@@ -178,7 +178,7 @@ class PrRegisteredWorkflow {
         Request request =
                 jdbc.sql(
                                 """
-                                SELECT buyer_emp_no, requester_emp_no, deleted_at IS NOT NULL AS deleted
+                                SELECT buyer_emp_no, deleted_at IS NOT NULL AS deleted
                                 FROM venfit.purchase_request WHERE tenant_id = ? AND purchase_request_id = ? AND erp_pr_no = ?
                                   AND status IN ('REGISTERED', 'DELETED') FOR UPDATE
                                 """)
@@ -256,9 +256,7 @@ class PrRegisteredWorkflow {
                             lineEvent,
                             "VENDOR_RECOMMEND",
                             line.id(),
-                            request.buyerEmpNo() == null
-                                    ? request.requesterEmpNo()
-                                    : request.buyerEmpNo(),
+                            "SYSTEM",
                             Map.of("evalRunId", evaluation.id())));
         }
     }

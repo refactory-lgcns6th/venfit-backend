@@ -12,6 +12,7 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.erpclient.ErpClient;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
@@ -19,6 +20,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -269,6 +271,63 @@ class ErpTokenTests {
         String token = access.erpToken(true);
         assertCode(() -> erp.pr(token, "1"), ErrorCode.ERP_UNAVAILABLE);
         CALLS.forEach(c -> assertThat(output.getAll()).doesNotContain(c.get(0)));
+    }
+
+    /** 도구 요청에는 화면 로그인이 없다. */
+    private static ToolRun run(String actor) {
+        SecurityContextHolder.clearContext();
+        return new ToolRun(UUID.randomUUID(), "CHAT", actor);
+    }
+
+    @Test
+    void toolUsesTheEmployeeWhoStartedTheRunAndNeverExtendsTheSession() throws Exception {
+        jdbc.sql(
+                        "UPDATE venfit_auth.login_session SET created_at = now() - interval '1 hour', last_activity_at = now() - interval '20 minutes'")
+                .update();
+        var token = claims(access.erpToken(run("P20101")));
+        assertThat(token.getStringClaim("empNo")).isEqualTo("P20101");
+        assertThat(token.getStringClaim("scope")).doesNotContain("erp.write");
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT last_activity_at < now() - interval '19 minutes' FROM venfit_auth.login_session")
+                                .query(Boolean.class)
+                                .single())
+                .isTrue();
+        assertThat(claims(access.erpToken(run("SYSTEM"))).getStringClaim("empNo"))
+                .isEqualTo("VENFIT_COMM");
+    }
+
+    @Test
+    void toolGetsANewTokenOfTheSameEmployeeWhenTheErpRefuses(CapturedOutput output)
+            throws Exception {
+        String token = access.erpToken(run("P20101"));
+        refusals = 1;
+        erp.pr(token, "1");
+        assertThat(CALLS).hasSize(2);
+        assertThat(CALLS.get(1).get(0)).isNotEqualTo(token);
+        assertThat(claims(CALLS.get(1).get(0)).getStringClaim("empNo")).isEqualTo("P20101");
+        assertThat(output.getAll()).doesNotContain(token, CALLS.get(1).get(0));
+    }
+
+    @Test
+    void toolRenewsALoginTheIdpSeesAsExpired() {
+        IDP.refusedLogin = loginToken();
+        assertThat(access.erpToken(run("P20101"))).isNotBlank();
+        assertThat(IDP.tokenCalls)
+                .extracting(c -> c.get("grant_type"))
+                .filteredOn("refresh_token"::equals)
+                .hasSize(1);
+    }
+
+    @Test
+    void toolDoesNotFallBackToTheReadOnlyAccountWhenTheLoginEnded() {
+        String token = access.erpToken(run("P20101"));
+        assertCode(() -> access.erpToken(run("P99999")), ErrorCode.AUTH_REQUIRED);
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        assertCode(() -> access.erpToken(run("P20101")), ErrorCode.AUTH_REQUIRED);
+        refusals = 1;
+        assertCode(() -> erp.pr(token, "1"), ErrorCode.AUTH_REQUIRED);
+        assertThat(IDP.tokenCalls).noneMatch(c -> c.get("grant_type").equals("client_credentials"));
     }
 
     private static AuthProperties properties(String erp, Map<String, String> secrets) {

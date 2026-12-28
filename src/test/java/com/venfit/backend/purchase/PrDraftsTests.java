@@ -192,6 +192,19 @@ class PrDraftsTests {
     }
 
     @Test
+    void addingOnlyACategoryDoesNotFillTheMissingSpecs() {
+        save(1, VALVE);
+        String category =
+                "{\"lineNo\":2,\"rawText\":\"x\",\"missingFields\":[],\"specs\":{\"category\":[\"%s\"]}}";
+        for (int version : List.of(2, 3)) {
+            assertThat(save(version, category.formatted("배관" + version)))
+                    .isEqualTo("200 " + (version + 1));
+            assertThat(line(2)).contains("|{specs,");
+            assertThat(specs(2)).contains("배관" + version);
+        }
+    }
+
+    @Test
     void missingSpecsStayMissingUntilAnswered() {
         save(1, VALVE);
         String rest =

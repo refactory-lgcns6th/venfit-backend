@@ -294,13 +294,13 @@ public class PrDrafts {
             requireTerm(termId);
         }
 
-        // 규격이 달라지지 않았으면 다른 항목을 보완해도 규격은 여전히 누락이다
+        // 규격 값이 달라지지 않았으면 분류나 다른 항목을 보완해도 규격은 여전히 누락이다
         boolean specsMissing =
                 sent.missingFields().contains("specs")
                         || old != null
                                 && old.specsMissing()
                                 && !renamed
-                                && Objects.equals(specs, oldSpecs);
+                                && Objects.equals(specList(specs), specList(oldSpecs));
         List<String> missing = missing(sent, itemName, specsMissing, qty, uom, date, code);
         String status;
         if (sameItem && "ITEM_UNREGISTERED".equals(old.lineStatus())) {
@@ -393,6 +393,12 @@ public class PrDrafts {
                         merged);
         // 저장된 값과 비교할 수 있게 같은 모양으로 읽는다
         return json.readTree(json.writeValueAsString(specs));
+    }
+
+    /** 분류를 뺀 규격 값. 비었으면 null이다. */
+    private static JsonNode specList(JsonNode specs) {
+        JsonNode list = specs == null ? null : specs.get("specList");
+        return list == null || list.isEmpty() ? null : list;
     }
 
     private static List<Spec> named(List<Spec> specs, String name) {

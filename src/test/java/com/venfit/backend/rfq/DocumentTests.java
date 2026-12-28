@@ -175,9 +175,9 @@ class DocumentTests extends RfqApiTest {
         assertThat(new MailText(raw, false).files()).isEmpty();
     }
 
-    /** S3를 쓰면 권한과 검사 상태를 본 뒤에만 서명 URL을 준다(U-061). */
+    /** S3를 쓰면 권한과 검사 상태를 본 뒤에만 서명 URL을 준다(U-061, U-071). */
     @Test
-    void redirectsToTheBucketOnlyForAllowedFiles() {
+    void redirectsToTheBucketOnlyForAllowedFiles() throws Exception {
         var documents =
                 new Documents(
                         lines, replies, S3AttachmentStoreTests.store(null), access, jdbc, json);
@@ -187,6 +187,10 @@ class DocumentTests extends RfqApiTest {
                 .isEqualTo("docs.s3.ap-northeast-2.amazonaws.com");
         assertThat(opened.getHeaders().getCacheControl()).isEqualTo("no-store");
         assertThat(opened.getBody()).isNull();
+        write("/tools/v1/received-messages/" + mail + "/classify", null, Map.of());
+        pickSecondPdf();
+        UUID quote = UUID.fromString(value("SELECT quote_id FROM venfit.quote"));
+        assertThat(documents.quote(quote, "pdf").getStatusCode().value()).isEqualTo(302);
         login("P99999", Role.BUYER);
         assertThatThrownBy(() -> documents.attachment(UUID.fromString(mail), 1))
                 .isInstanceOf(ApiException.class);

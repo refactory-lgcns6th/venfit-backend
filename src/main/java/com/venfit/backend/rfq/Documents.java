@@ -17,7 +17,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /** 회신 첨부(U-061)와 견적 원본·변환본(U-071) 내려받기. 담당과 검사 상태는 열 때마다 다시 확인한다. */
-// shortcut: 파일 내용을 바로 준다. 고객사 전용 S3가 생기면 302와 5분짜리 서명 주소로 바꾼다.
 @Service
 public class Documents {
 

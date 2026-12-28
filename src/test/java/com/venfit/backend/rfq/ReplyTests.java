@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.rfq.FakeAdapter.Mail;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.UUID;
@@ -170,6 +173,30 @@ class ReplyTests extends RfqApiTest {
         collector.collect();
         assertThat(cursor()).isEqualTo("8");
         assertThat(count("mail_message WHERE direction = 'IN'")).isEqualTo(2);
+    }
+
+    /** 원문은 저장되고 첨부 저장만 실패해도 메일을 처리한 것으로 넘기지 않는다. */
+    @Test
+    void aMailIsReceivedAgainWhenItsAttachmentCannotBeStored() throws IOException {
+        String mail =
+                "Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: application/pdf\n"
+                        + "Content-Disposition: attachment; filename=\"a.pdf\"\n\n%PDF-1.7\n--b--\n";
+        reply("7", "sales@v14.example", null, mail.getBytes(StandardCharsets.UTF_8));
+        Path blocked =
+                Path.of("build/test-files").resolve(AttachmentStore.key("purchase", "7") + "-0");
+        Files.deleteIfExists(blocked);
+        Files.createDirectories(blocked);
+        try {
+            assertThat(collector.collect()).isFalse();
+            assertThat(cursor()).isEqualTo("null");
+            assertThat(count("mail_message") + count("raw_doc")).isZero();
+        } finally {
+            Files.delete(blocked);
+        }
+        assertThat(collector.collect()).isTrue();
+        assertThat(cursor()).isEqualTo("7");
+        assertThat(count("mail_message")).isEqualTo(1);
+        assertThat(count("raw_doc")).isEqualTo(2);
     }
 
     @Test

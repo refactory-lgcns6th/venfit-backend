@@ -232,18 +232,21 @@ public class ReplyCollector {
         }
         byte[] raw = erp.rawMail(token, mail.messageId());
         MailText text = new MailText(raw, true);
+        // 저장소가 느려도 메일함 잠금을 쥐고 기다리지 않게 먼저 저장한다. 뒤에서 실패하면 다음 주기에 같은 키로 덮어쓴다.
+        String key = AttachmentStore.key(mailboxId, mail.messageId());
+        files.save(key, raw);
+        text.files().forEach((i, file) -> files.save(key + "-" + i, file));
         return tx.execute(status -> {
             lockMailbox();
             if (!advance(from, mail.messageId(), null)) {
                 return false;
             }
-            String key = AttachmentStore.key(mailboxId, mail.messageId());
-            UUID rawDocId = store(key, raw);
+            UUID rawDocId = rawDoc(key, raw);
             ArrayNode attachments = json.valueToTree(text.attachments());
             text.files()
                     .forEach((i, file) ->
                             ((ObjectNode) attachments.get(i))
-                                    .put("rawDocId", store(key + "-" + i, file).toString()));
+                                    .put("rawDocId", rawDoc(key + "-" + i, file).toString()));
             UUID id =
                     jdbc.sql(
                                     """
@@ -269,8 +272,7 @@ public class ReplyCollector {
         });
     }
 
-    private UUID store(String key, byte[] content) {
-        files.save(key, content);
+    private UUID rawDoc(String key, byte[] content) {
         return jdbc.sql(
                         """
                         INSERT INTO venfit.raw_doc (tenant_id, document_key, storage_ref, sha256, captured_at) VALUES (?, ?, ?, ?, now()) RETURNING raw_doc_id\

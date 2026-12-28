@@ -6,7 +6,12 @@
 
 업무 서비스(Spring Boot). 인증·권한, 업무 API·승인 게이트, 에이전트 도구 API, 이벤트 처리, 동기화, 웹 탐색을 맡음. 에이전트와 DB·ERP·메일 사이의 유일한 문이며, ERP는 직접 부르지 않고 ERP 어댑터(현재 `erp-adapter/`, 별도 배포 단위)의 내부 규격 API만 부름.
 
-- 검사: 고친 Gradle 프로젝트 폴더에서 `./gradlew build`. PR에서는 `check`가 모든 Gradle 프로젝트에 같은 명령을 돌림. 서식은 셀프 리뷰 전에 `./gradlew spotlessApply`로 맞춤(CI는 확인만 함). 컴파일 경고는 오류로 처리함. 루트와 `erp-adapter`의 금지 import는 `ArchitectureTests`와 `AdapterArchitectureTests`가 확인함. 테스트용 DB는 CI에서 자동으로 뜨고, 공개하지 않는 DB 설계 SQL은 시크릿 `TEST_DB_SQL`에서 풀어 씀. 로컬에서는 `bash .github/scripts/db-sql.sh <DB 설계 폴더>`로 넣음. 이 SQL은 커밋하지 않음.
+- 검사: 고친 Gradle 프로젝트 폴더에서 `./gradlew build`. PR에서는 `check`가 모든 Gradle 프로젝트에 같은 명령을 돌림. 서식은 셀프 리뷰 전에 `./gradlew spotlessApply`로 맞춤(CI는 확인만 함). 컴파일 경고는 오류로 처리함. 루트와 `erp-adapter`의 금지 import는 `ArchitectureTests`와 `AdapterArchitectureTests`가 확인함. 테스트용 DB는 CI에서 자동으로 뜨고, 공개하지 않는 DB 설계 SQL은 시크릿 `TEST_DB_SQL`에서 풀어 씀. 로컬에서는 `bash .github/scripts/db-sql.sh ../venfit-docs/db`로 넣음. 이 SQL은 커밋하지 않음.
+- 기준 문서: 요구사항·기능·API 명세, DB 설계, 개발 가이드라인은 비공개 레포 `venfit-docs`에 있음. 문서 내용과 SQL을 코드·이슈·PR·댓글·로그에 옮기지 않음. 리뷰 근거도 항목 ID로만 적음. 아래 명령은 레포 루트에서 실행함.
+  - 작업을 시작할 때 최신으로 받음. 처음에는 `git clone https://github.com/refactory-lgcns6th/venfit-docs ../venfit-docs`, 그다음부터는 `git -C ../venfit-docs pull --ff-only`.
+  - 받은 직후 `git -C ../venfit-docs rev-parse HEAD`로 SHA를 적어 두고, 이슈와 관련된 문서를 읽음. PR 본문의 "관련 이슈"에 `기준 문서: <적어 둔 전체 SHA>` 줄을 넣음.
+  - 그 뒤 문서가 바뀌었으면 `pr-rules`가 돌 때 비교 링크를 경고로 표시함. 시험 중이라 검사는 통과로 나오므로 Ready for review로 바꾸기 전과 머지하기 전에 실행 로그의 경고를 확인함. 바뀐 부분을 읽고 코드를 맞춘 다음 SHA를 고침. 관계없는 변경이면 SHA만 고침.
+  - API나 오류 코드를 더할 때는 계약 변경 이슈에서 담당자 OK를 받은 뒤, 구현 전에 구글 시트(주소는 `venfit-docs`의 README)를 고침. 약 10분 안에 `venfit-docs`로 옮겨짐.
 
 ## 작업 순서
 

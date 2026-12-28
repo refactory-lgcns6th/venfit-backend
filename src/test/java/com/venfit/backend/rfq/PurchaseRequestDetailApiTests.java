@@ -164,6 +164,8 @@ class PurchaseRequestDetailApiTests extends RfqApiTest {
                         "stage=DONE",
                         "from=2026-02-30",
                         "to=20261201",
+                        "from=+999999999-12-31",
+                        "to=+999999999-12-31",
                         "cursor=x",
                         "cursor=x_y",
                         "limit=0",

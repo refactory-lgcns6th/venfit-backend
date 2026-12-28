@@ -20,6 +20,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -48,7 +49,7 @@ class PurchaseRequestDetails {
         this.json = json;
     }
 
-    /** 등록 뒤 진행 단계. 순서는 STAGE가 정한다. */
+    /** 등록 뒤 진행 단계. 순서는 SLOWEST_FIRST가 정한다. */
     enum Stage {
         RECOMMEND,
         RFQ,
@@ -142,12 +143,13 @@ class PurchaseRequestDetails {
         static Cursor parse(String value) {
             try {
                 String[] parts = value.split("_", 2);
-                return new Cursor(Instant.parse(parts[0]), UUID.fromString(parts[1]));
+                Instant createdAt = Instant.parse(parts[0]);
+                timestamp("cursor", createdAt);
+                return new Cursor(createdAt, UUID.fromString(parts[1]));
             } catch (DateTimeParseException
                     | IllegalArgumentException
                     | ArrayIndexOutOfBoundsException e) {
-                throw new ApiException(
-                        ErrorCode.INVALID_QUERY, "검색 조건을 확인해 주세요.", List.of("cursor"));
+                throw invalid("cursor");
             }
         }
 
@@ -156,6 +158,9 @@ class PurchaseRequestDetails {
             return createdAt + "_" + id;
         }
     }
+
+    /** 단계는 품목행과 어긋나지 않게 같은 SQL 문에서 읽은 것이다. */
+    record Lines(Stage stage, List<BuyerLine> lines) {}
 
     private record Row(Cursor cursor, Summary summary) {}
 
@@ -203,13 +208,13 @@ class PurchaseRequestDetails {
         }
         Instant asOf = Instant.now();
         Header header = header(purchaseRequestId);
-        List<Line> lines = lines(purchaseRequestId).stream().map(BuyerLine::line).toList();
+        Lines lines = lines(purchaseRequestId);
         return new RequesterDetail(
                 header.erpPrNo(),
                 header.status(),
                 erpDocStatus,
-                stage(purchaseRequestId),
-                lines,
+                lines.stage(),
+                lines.lines().stream().map(BuyerLine::line).toList(),
                 asOf);
     }
 
@@ -226,7 +231,7 @@ class PurchaseRequestDetails {
                 header.status(),
                 header.erpScope(),
                 erpDocStatus,
-                lines(purchaseRequestId),
+                lines(purchaseRequestId).lines(),
                 nextActions(purchaseRequestId),
                 asOf);
     }
@@ -307,20 +312,28 @@ class PurchaseRequestDetails {
                             WHEN w.recommended THEN 'RECOMMEND' END AS stage) s\
             """;
 
-    /** 구매요청 p의 단계인 가장 늦은 품목행의 단계. 삭제로 끝난 행은 더 나아가지 않으므로 빼고, 모두 끝났으면 전체로 본다. */
+    /** 첫 품목행의 단계가 구매요청의 단계인 순서. 삭제로 끝난 행은 더 나아가지 않으므로 뒤에 두고, 열린 행은 늦은 단계부터 둔다. */
+    private static final String SLOWEST_FIRST =
+            " ORDER BY l.closed_at IS NOT NULL, array_position(ARRAY['RECOMMEND', 'RFQ', 'REPLY', 'COMPARE', 'ERP_TRANSFER'], s.stage) NULLS FIRST";
+
+    /** 구매요청 p의 단계. */
     private static final String STAGE =
             "(SELECT s.stage FROM "
                     + LINES
-                    + """
-                    \sWHERE l.purchase_request_id = p.purchase_request_id AND l.tenant_id = p.tenant_id
-                    ORDER BY l.closed_at IS NOT NULL, array_position(ARRAY['RECOMMEND', 'RFQ', 'REPLY', 'COMPARE', 'ERP_TRANSFER'], s.stage) NULLS FIRST LIMIT 1)\
-                    """;
+                    + " WHERE l.purchase_request_id = p.purchase_request_id AND l.tenant_id = p.tenant_id"
+                    + SLOWEST_FIRST
+                    + " LIMIT 1)";
 
     /** U-020. 등록된 적이 있는 구매요청을 최근에 만든 순서로 준다. 볼 수 없는 것은 조건에서 빠진다. */
     Page<Summary> list(Filter filter, String cursor, Integer limit) {
         var user = reader();
         int size = Page.limit(limit);
         Cursor after = StringUtils.hasText(cursor) ? Cursor.parse(cursor) : null;
+        String until = null;
+        if (filter.to() != null) {
+            startOfDay("to", filter.to()); // 다음 날을 계산할 수 있는 날짜인지 먼저 본다
+            until = startOfDay("to", filter.to().plusDays(1));
+        }
         Instant asOf = Instant.now();
         var rows =
                 jdbc.sql(
@@ -360,10 +373,8 @@ class PurchaseRequestDetails {
                         .param("buyer", user.roles().contains(Role.BUYER) && !filter.mine())
                         .param("prNo", text(filter.prNo()))
                         .param("q", text(filter.q()))
-                        .param("from", startOfDay(filter.from()))
-                        .param(
-                                "until",
-                                startOfDay(filter.to() == null ? null : filter.to().plusDays(1)))
+                        .param("from", startOfDay("from", filter.from()))
+                        .param("until", until)
                         .param("afterTime", after == null ? null : after.createdAt().toString())
                         .param("afterId", after == null ? null : after.id())
                         .param("stage", filter.stage() == null ? null : filter.stage().name())
@@ -385,7 +396,7 @@ class PurchaseRequestDetails {
                         instant(rs, "registered_at"),
                         List.of((String[]) rs.getArray("item_names").getArray()),
                         rs.getInt("line_count"),
-                        stage(rs),
+                        stage(rs, "stage"),
                         rs.getBoolean("on_hold"),
                         instant(rs, "deleted_at"),
                         asOf));
@@ -395,10 +406,23 @@ class PurchaseRequestDetails {
         return StringUtils.hasText(value) ? value.strip() : null;
     }
 
-    private static String startOfDay(LocalDate date) {
+    private static String startOfDay(String field, LocalDate date) {
         return date == null
                 ? null
-                : date.atStartOfDay(ZoneId.of("Asia/Seoul")).toInstant().toString();
+                : timestamp(field, date.atStartOfDay(ZoneId.of("Asia/Seoul")).toInstant());
+    }
+
+    /** SQL에 넘길 시각. 1~9999년 밖은 PostgreSQL이 읽지 못한다. */
+    private static String timestamp(String field, Instant at) {
+        if (at.isBefore(Instant.parse("0001-01-01T00:00:00Z"))
+                || !at.isBefore(Instant.parse("+10000-01-01T00:00:00Z"))) {
+            throw invalid(field);
+        }
+        return at.toString();
+    }
+
+    private static ApiException invalid(String field) {
+        return new ApiException(ErrorCode.INVALID_QUERY, "검색 조건을 확인해 주세요.", List.of(field));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {
@@ -406,24 +430,12 @@ class PurchaseRequestDetails {
         return value == null ? null : value.toInstant();
     }
 
-    private static Stage stage(ResultSet rs) throws SQLException {
-        String stage = rs.getString("stage");
+    private static Stage stage(ResultSet rs, String column) throws SQLException {
+        String stage = rs.getString(column);
         return stage == null ? null : Stage.valueOf(stage);
     }
 
-    /** 구매요청 전체의 단계. */
-    Stage stage(UUID purchaseRequestId) {
-        return jdbc.sql(
-                        "SELECT "
-                                + STAGE
-                                + " AS stage FROM venfit.purchase_request p WHERE p.purchase_request_id = ? AND p.tenant_id = ?")
-                .params(purchaseRequestId, access.tenantId())
-                .query((rs, i) -> stage(rs))
-                .list()
-                .getFirst();
-    }
-
-    List<BuyerLine> lines(UUID purchaseRequestId) {
+    Lines lines(UUID purchaseRequestId) {
         return jdbc.sql(
                         """
                         SELECT l.line_no, l.item_name, l.specs, l.requested_qty, l.requested_uom, l.erp_qty, l.erp_uom, l.conversion_evidence,
@@ -450,16 +462,24 @@ class PurchaseRequestDetails {
                         """
                                 + ON_HOLD
                                 + """
-                                       AS on_hold, s.stage
-                                FROM\s\
+                                       AS on_hold, s.stage, first_value(s.stage) OVER (\
                                 """
+                                + SLOWEST_FIRST
+                                + ") AS request_stage FROM "
                                 + LINES
                                 + """
                                 \sWHERE l.purchase_request_id = ? AND l.tenant_id = ? ORDER BY l.line_no\
                                 """)
                 .params(purchaseRequestId, access.tenantId())
-                .query(this::buyerLine)
-                .list();
+                .query(rs -> {
+                    Stage stage = null;
+                    var lines = new ArrayList<BuyerLine>();
+                    while (rs.next()) {
+                        stage = stage(rs, "request_stage");
+                        lines.add(buyerLine(rs));
+                    }
+                    return new Lines(stage, lines);
+                });
     }
 
     /**
@@ -515,7 +535,7 @@ class PurchaseRequestDetails {
                 .list();
     }
 
-    private BuyerLine buyerLine(ResultSet rs, int row) throws SQLException {
+    private BuyerLine buyerLine(ResultSet rs) throws SQLException {
         String selection = rs.getString("selection");
         return new BuyerLine(
                 rs.getObject("purchase_request_line_id", UUID.class),
@@ -543,7 +563,7 @@ class PurchaseRequestDetails {
                 rs.getString("erp_uom"),
                 tree(rs.getString("conversion_evidence")),
                 rs.getObject("requested_delivery_date", LocalDate.class),
-                stage(rs),
+                stage(rs, "stage"),
                 rs.getBoolean("on_hold"),
                 rs.getString("closed_reason"),
                 instant(rs, "closed_at"));

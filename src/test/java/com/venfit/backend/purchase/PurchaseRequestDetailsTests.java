@@ -139,13 +139,13 @@ class PurchaseRequestDetailsTests {
                         .single();
         record("MAIL_SENT");
         assertThat(lines()).extracting(Line::stage).containsExactly(Stage.RFQ, null);
-        assertThat(details.stage(PR)).isNull();
+        assertThat(details.lines(PR).stage()).isNull();
 
         jdbc.sql(
                         "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED' WHERE purchase_request_line_id = ?")
                 .param(second)
                 .update();
-        assertThat(details.stage(PR)).isEqualTo(Stage.RFQ);
+        assertThat(details.lines(PR).stage()).isEqualTo(Stage.RFQ);
     }
 
     @Test
@@ -154,9 +154,9 @@ class PurchaseRequestDetailsTests {
         jdbc.sql(
                         "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'PR_DELETED'")
                 .update();
-        assertThat(details.stage(PR)).isEqualTo(Stage.RFQ);
+        assertThat(details.lines(PR).stage()).isEqualTo(Stage.RFQ);
         UUID empty = request("M20101", "P20101", "PR-EMPTY", "2026-12-01T00:00:00Z");
-        assertThat(details.stage(empty)).isNull();
+        assertThat(details.lines(empty).stage()).isNull();
     }
 
     @Test
@@ -188,6 +188,7 @@ class PurchaseRequestDetailsTests {
         assertThat(body.path("status").asString()).isEqualTo("REGISTERED");
         assertThat(body.path("erpDocStatus").asString()).isEqualTo("APPROVED");
         assertThat(body.path("stage").asString()).isEqualTo("RECOMMEND");
+        assertThat(body.path("lines").path(0).path("stage")).isEqualTo(body.path("stage"));
         assertThat(body.path("asOf").asString()).endsWith("Z");
         var line = body.path("lines").path(0);
         assertThat(line.propertyNames())
@@ -307,7 +308,8 @@ class PurchaseRequestDetailsTests {
         assertThat(second.has("erpTransferStatus")).isFalse();
 
         transfer("APPROVAL_WAIT");
-        assertThat(details.lines(PR).getFirst().erpTransferStatus()).isEqualTo("APPROVAL_WAIT");
+        assertThat(details.lines(PR).lines().getFirst().erpTransferStatus())
+                .isEqualTo("APPROVAL_WAIT");
     }
 
     @Test
@@ -398,7 +400,7 @@ class PurchaseRequestDetailsTests {
         assertThat(actions()).isEmpty();
         jdbc.sql("UPDATE venfit.draft SET quote_comparison_id = ?").param(review).update();
         assertThat(actions()).containsExactly(action("SELECT_VENDOR", LINE));
-        assertThat(details.lines(PR).getFirst().selection()).isNull();
+        assertThat(details.lines(PR).lines().getFirst().selection()).isNull();
 
         jdbc.sql("UPDATE venfit.quote_comparison_row SET meets_required = false").update();
         assertThat(actions()).isEmpty();
@@ -414,7 +416,7 @@ class PurchaseRequestDetailsTests {
         // 선정한 뒤에는 업체를 고르기 위한 메일을 더 보내지 않는다.
         draft("REINQUIRY_MAIL", vendor, "APPROVAL_WAIT");
         assertThat(actions()).isEmpty();
-        assertThat(details.lines(PR).getFirst().selection())
+        assertThat(details.lines(PR).lines().getFirst().selection())
                 .isEqualTo(new PurchaseRequestDetails.Selection(vendor, 1014, "유니진공"));
 
         status(bundle, "CORRECTION_WAIT");
@@ -597,7 +599,9 @@ class PurchaseRequestDetailsTests {
         UUID second = line(PR, 2, "둘째 100% 품목");
         record("MAIL_SENT");
         record("RECOMMEND_DONE", second);
-        assertThat(only(ALL).stage()).isEqualTo(Stage.RECOMMEND).isEqualTo(details.stage(PR));
+        assertThat(only(ALL).stage())
+                .isEqualTo(Stage.RECOMMEND)
+                .isEqualTo(details.lines(PR).stage());
         assertThat(ids(stage(Stage.RECOMMEND))).containsExactly(PR);
         assertThat(ids(stage(Stage.RFQ))).isEmpty();
         assertThat(only(ALL).onHold()).isFalse();
@@ -668,6 +672,52 @@ class PurchaseRequestDetailsTests {
                 .containsExactly(last, first);
     }
 
+    @Test
+    void listRefusesTimesTheDatabaseCannotRead() {
+        // 한국 0001-01-01의 시작은 UTC로 0년이다.
+        for (LocalDate date :
+                List.of(
+                        LocalDate.MIN,
+                        LocalDate.of(1, 1, 1),
+                        LocalDate.of(10000, 1, 1),
+                        LocalDate.of(10000, 1, 2),
+                        LocalDate.MAX)) {
+            refusedQuery("to", period(null, date), null);
+            if (!date.equals(LocalDate.of(10000, 1, 1))) { // 한국 자정이 아직 UTC 9999년이다
+                refusedQuery("from", period(date, null), null);
+            }
+        }
+        for (String time :
+                List.of(
+                        Instant.MIN.toString(),
+                        "0000-12-31T23:59:59Z",
+                        "+10000-01-01T00:00:00Z",
+                        Instant.MAX.toString())) {
+            refusedQuery("cursor", ALL, time + "_" + PR);
+        }
+
+        assertThat(ids(period(LocalDate.of(1, 1, 2), LocalDate.of(9999, 12, 31))))
+                .containsExactly(PR);
+        assertThat(ids(period(LocalDate.of(10000, 1, 1), null))).isEmpty();
+        assertThat(page("9999-12-31T23:59:59.999999999Z_" + PR, null).data()).hasSize(1);
+        assertThat(page("0001-01-01T00:00:00Z_" + PR, null).data()).isEmpty();
+    }
+
+    private void refusedQuery(String field, Filter filter, String cursor) {
+        assertThatThrownBy(() -> details.list(filter, cursor, null))
+                .as(field + " " + filter + " " + cursor)
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        e -> {
+                            assertThat(e.code()).isEqualTo(ErrorCode.INVALID_QUERY);
+                            assertThat(e.details()).isEqualTo(List.of(field));
+                        });
+    }
+
+    private static Filter period(LocalDate from, LocalDate to) {
+        return new Filter(false, null, null, null, from, to);
+    }
+
     private static final Filter ALL = new Filter(false, null, null, null, null, null);
 
     private static Filter q(String q) {
@@ -734,7 +784,9 @@ class PurchaseRequestDetailsTests {
     }
 
     private List<Line> lines() {
-        return details.lines(PR).stream().map(PurchaseRequestDetails.BuyerLine::line).toList();
+        return details.lines(PR).lines().stream()
+                .map(PurchaseRequestDetails.BuyerLine::line)
+                .toList();
     }
 
     private boolean onHold() {

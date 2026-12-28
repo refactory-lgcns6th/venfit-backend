@@ -284,6 +284,18 @@ public class FakeAdapter {
                                 last,
                                 LINES.replace("\"00001\"", "\"00001\",\"deleted\":true"),
                                 "{\"ready\":false,\"reason\":\"DELETED\"}");
+                case "ALL_DELETED" ->
+                        pr(
+                                ex,
+                                last,
+                                LINES.replace("}", ",\"deleted\":true}"),
+                                "{\"ready\":false,\"reason\":\"DELETED\"}");
+                case "ONLY_FIRST_DELETED" ->
+                        pr(
+                                ex,
+                                last,
+                                "{\"lineNo\":\"00001\",\"deleted\":true}",
+                                "{\"ready\":false,\"reason\":\"DELETED\"}");
                 case "OTHER_PR" -> pr(ex, "0010009999", LINES, "{\"ready\":true}");
                 case "NO_LINE" -> pr(ex, last, "", "{\"ready\":true}");
                 case "VDF_MIXED" ->

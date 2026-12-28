@@ -95,6 +95,19 @@
 | `ALLOWED_CLIENT_CIDRS` | 업무 API를 쓸 수 있는 사내망 대역. 밖이면 403 |
 | `TRUSTED_PROXY_CIDRS` | 앞단 ALB의 대역(VPC). 여기서 온 요청만 `X-Forwarded-For`를 믿는다. 비면 아무것도 믿지 않는다 |
 
+## 채팅
+
+화면의 메시지(U-002)를 에이전트의 R-01로 넘기고, 받은 SSE 이벤트를 그대로 화면에 보낸다. 질문과 답변은 `chat_message`, 실행은 `task_run`(`CHAT_TURN`)에 남긴다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `AGENT_API_URL` | 에이전트 주소(`/agent/v1` 없이). 없으면 앱은 뜨고 채팅만 503이다 |
+| `AGENT_API_TOKEN_FILE` | 마운트된 서비스 계정 토큰 경로. 부를 때마다 다시 읽는다 |
+
+- `bootTestRun`에서는 `AGENT_API_URL`이 없으면 시험 코드의 `MockAgent`가 답한다. 운영 이미지에는 들어가지 않는다.
+- 같은 `clientMessageId`를 다시 받으면 저장한 답변을 보낸다. 실패한 실행만 같은 `taskRunId`로 다시 시작한다.
+- 화면이 연결을 끊어도 답변은 끝까지 받아 저장한다. 답변 도중 에이전트가 실패하면 `turn.completed` 없이 끝난다.
+
 ## DB 스키마
 
 스키마는 Flyway만 바꾼다. `src/main/resources/db/migration/`에 `V2__내용.sql`처럼 번호를 이어 새 파일을 더하면 앱이 뜰 때 한 번 적용된다. 이미 병합된 파일은 고치지 않는다(내용이 달라지면 앱이 뜨지 않는다). Hibernate는 엔티티와 테이블이 맞는지 확인만 한다(`ddl-auto=validate`).

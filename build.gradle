@@ -30,6 +30,15 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-client'
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	implementation platform('software.amazon.awssdk:bom:2.49.3')
+	// SDK의 Apache 클라이언트가 Spring의 ERP HTTP 전송을 바꾸지 않도록 한다.
+	implementation('software.amazon.awssdk:sqs') {
+		exclude group: 'software.amazon.awssdk', module: 'apache5-client'
+	}
+	implementation 'software.amazon.awssdk:url-connection-client'
+	runtimeOnly('software.amazon.awssdk:sts') {
+		exclude group: 'software.amazon.awssdk', module: 'apache5-client'
+	}
 	runtimeOnly 'org.flywaydb:flyway-database-postgresql'
 	runtimeOnly 'org.postgresql:postgresql'
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'

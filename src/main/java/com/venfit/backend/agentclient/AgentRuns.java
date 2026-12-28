@@ -31,7 +31,7 @@ class AgentRuns {
         this.tokenFile = tokenFile;
     }
 
-    void start(UUID taskRunId, String task, UUID lineId, JsonNode input) {
+    void start(UUID taskRunId, String task, UUID requestId, UUID lineId, JsonNode input) {
         String token;
         try {
             token = Files.readString(tokenFile).strip();
@@ -46,7 +46,7 @@ class AgentRuns {
                         .uri("/agent/v1/runs")
                         .headers(headers -> headers.setBearerAuth(token))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .body(new Start(taskRunId, task, lineId, input, false))
+                        .body(new Start(taskRunId, task, requestId, lineId, input, false))
                         .retrieve()
                         .toEntity(Accepted.class);
         if (response.getStatusCode() != HttpStatus.ACCEPTED
@@ -59,6 +59,7 @@ class AgentRuns {
     private record Start(
             UUID taskRunId,
             String task,
+            UUID purchaseRequestId,
             UUID purchaseRequestLineId,
             JsonNode input,
             boolean resume) {}

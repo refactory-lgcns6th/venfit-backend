@@ -299,7 +299,8 @@ public class Replies {
                         tx.execute(t -> {
                             collector.lockMailbox();
                             return removeCandidate(mailMessageId, vendor, lineId, buyer, reason)
-                                    || collector.excluded(mailMessageId, vendor);
+                                    || (collector.excluded(mailMessageId, vendor)
+                                            && !linked(mailMessageId, vendor));
                         }));
         if (!done) {
             // 후보가 아닌 이유를 답하기 전에 볼 수 있는 회신인지 확인한다. ERP를 부를 수 있어 트랜잭션 밖이다.
@@ -345,6 +346,15 @@ public class Replies {
                 mailMessageId,
                 Map.of("excluded_rfq_vendor_id", vendor, "reason", reason, "clue", clue.get()));
         return true;
+    }
+
+    /** 제외한 뒤에 담당자가 직접 연결했는지. */
+    private boolean linked(UUID mailMessageId, UUID rfqVendorId) {
+        return jdbc.sql(
+                        "SELECT EXISTS (SELECT 1 FROM venfit.mail_message_link WHERE mail_message_id = ? AND rfq_vendor_id = ?)")
+                .params(mailMessageId, rfqVendorId)
+                .query(Boolean.class)
+                .single();
     }
 
     private UUID lineOf(UUID rfqVendorId) {

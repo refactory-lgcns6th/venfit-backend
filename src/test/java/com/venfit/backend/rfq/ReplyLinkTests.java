@@ -245,6 +245,7 @@ class ReplyLinkTests extends RfqApiTest {
         collector.collect();
         assertThat(value(status)).isEqualTo("NO_REPLY");
         assertThat(link(mail, "ACK", vendors.get(0)).status()).isEqualTo(200);
+        assertThat(exclude(mail, vendors.get(0), "연결한 뒤").code()).isEqualTo("ALREADY_ATTRIBUTED");
     }
 
     @Test

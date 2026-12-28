@@ -18,7 +18,12 @@ public final class AgentRuns {
     private final Path tokenFile;
 
     public AgentRuns(String baseUrl, Path tokenFile) {
-        var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+        // 기본값(HTTP/2 전환 요청)이면 uvicorn 설정에 따라 POST 본문이 사라진다.
+        var http =
+                HttpClient.newBuilder()
+                        .version(HttpClient.Version.HTTP_1_1)
+                        .connectTimeout(Duration.ofSeconds(3))
+                        .build();
         var factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(Duration.ofSeconds(8));
         this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();

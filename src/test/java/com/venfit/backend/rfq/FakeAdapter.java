@@ -79,6 +79,10 @@ public class FakeAdapter {
     public volatile boolean dodam;
 
     volatile String pr;
+
+    /** A-03의 담당 구매자. null이면 주지 않는다. */
+    public volatile String buyerEmpNo;
+
     volatile boolean losePrRequest;
     volatile boolean prLookupDown;
     volatile boolean losePrResponse;
@@ -146,6 +150,7 @@ public class FakeAdapter {
         contactDirectorySupported = true;
         dodam = false;
         pr = "APPROVED";
+        buyerEmpNo = "P20101";
         losePrRequest = false;
         prLookupDown = false;
         losePrResponse = false;
@@ -279,6 +284,7 @@ public class FakeAdapter {
                                 last,
                                 LINES.replace("\"00001\"", "\"00001\",\"deleted\":true"),
                                 "{\"ready\":false,\"reason\":\"DELETED\"}");
+                case "OTHER_PR" -> pr(ex, "0010009999", LINES, "{\"ready\":true}");
                 case "NO_LINE" -> pr(ex, last, "", "{\"ready\":true}");
                 case "VDF_MIXED" ->
                         pr(
@@ -293,6 +299,8 @@ public class FakeAdapter {
                                 "{\"lineNo\":\"00001\",\"status\":\"Approved\"},{\"lineNo\":\"00002\",\"status\":\"Awaiting Approval\",\"deleted\":true}",
                                 "{\"ready\":true}");
                 case "FORBIDDEN" -> error(ex, 403, "ERP_FORBIDDEN");
+                // 상태가 401이면 토큰을 새로 받아 다시 부르므로 코드로만 알린다.
+                case "AUTH_REQUIRED" -> error(ex, 403, "AUTH_REQUIRED");
                 case "DOWN" -> error(ex, 503, "ERP_UNAVAILABLE");
                 default -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}");
             }
@@ -344,12 +352,13 @@ public class FakeAdapter {
         }
     }
 
-    private static void pr(HttpExchange ex, String prNo, String lines, String condition)
+    private void pr(HttpExchange ex, String prNo, String lines, String condition)
             throws IOException {
         data(
                 ex,
                 "{\"prNo\":\""
                         + prNo
+                        + (buyerEmpNo == null ? "" : "\",\"buyerEmpNo\":\"" + buyerEmpNo)
                         + "\",\"lines\":["
                         + lines
                         + "],\"erpCondition\":"

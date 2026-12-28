@@ -13,7 +13,7 @@ import org.springframework.context.annotation.Bean;
 /**
  * 임시: 로그인 없이 로컬에서 띄운다. gradle bootTestRun. TEMP_ROLE 기본값은 BUYER. ERP 토큰은
  * --venfit.temp.token-url=http://127.0.0.1:8189/token 에서 받는다. 도담은 환경 변수 TEMP_BUYER=E2001과
- * --venfit.temp.reader=E0900을 준다.
+ * --venfit.temp.reader=E0900을 준다. 채팅은 AGENT_API_URL이 없으면 MockAgent가 답한다.
  */
 class LocalBackend {
 
@@ -21,6 +21,10 @@ class LocalBackend {
         Role role = Role.valueOf(System.getenv().getOrDefault("TEMP_ROLE", "BUYER"));
         TempCommon.user =
                 new CurrentUser(System.getenv().getOrDefault("TEMP_BUYER", "P20101"), Set.of(role));
+        if (System.getenv("AGENT_API_URL") == null) {
+            System.setProperty("AGENT_API_URL", new MockAgent().url());
+            System.setProperty("AGENT_API_TOKEN_FILE", MockAgent.tokenFile().toString());
+        }
         SpringApplication.from(BackendApplication::main)
                 .with(TempCommon.class, Extractor.class)
                 .run(args);

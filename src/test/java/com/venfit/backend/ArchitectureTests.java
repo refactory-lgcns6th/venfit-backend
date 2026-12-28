@@ -34,7 +34,7 @@ class ArchitectureTests {
     void onlyKnownPackagesCallOut() {
         noClasses()
                 .that()
-                .resideOutsideOfPackages("..erpclient..", "..auth..")
+                .resideOutsideOfPackages("..erpclient..", "..auth..", "..agentclient..")
                 .should()
                 .dependOnClassesThat()
                 .haveNameMatching(

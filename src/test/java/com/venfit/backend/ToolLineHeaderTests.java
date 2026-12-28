@@ -30,6 +30,7 @@ class ToolLineHeaderTests {
         "POST, purchase-request-lines/{id}/final-reviews",
         "POST, purchase-request-lines/{id}/erp-transfer-drafts",
         "POST, rfq-vendors/{id}/negotiation-target-range",
+        "GET, purchase-request-lines/{id}/work-records",
         "GET, erp/suppliers/{id}/transactions"
     })
     void lineHeaderIsRequired(String method, String path) throws Exception {

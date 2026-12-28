@@ -186,7 +186,7 @@ class QuoteSupport {
                 && jdbc.sql(
                                 """
                                 SELECT EXISTS (SELECT 1 FROM venfit.draft d
-                                    WHERE d.purchase_request_line_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER' AND d.status IN ('APPROVAL_WAIT', 'CORRECTION_WAIT')
+                                    WHERE d.purchase_request_line_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER' AND d.status IN ('APPROVAL_WAIT', 'CORRECTION_WAIT', 'REPLY_REVIEW_WAIT')
                                       AND NOT (SELECT r.matched FROM venfit.handoff_receipt r JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
                                                JOIN venfit.draft p ON p.draft_id = dv.draft_id
                                                WHERE p.purchase_request_line_id = d.purchase_request_line_id AND p.kind = 'ERP_TRANSFER' AND r.rfq_vendor_id = ? AND r.status = 'RECEIVED'

@@ -589,7 +589,7 @@ public class TransferDrafts {
                                 FROM venfit.draft d
                                 JOIN venfit.draft_version dv ON dv.draft_id = d.draft_id AND dv.version_no = d.current_version_no
                                 WHERE d.purchase_request_line_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'
-                                ORDER BY (d.status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT')) DESC,
+                                ORDER BY (d.status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT', 'REPLY_REVIEW_WAIT')) DESC,
                                          d.created_at DESC, d.draft_id DESC
                                 LIMIT 1\
                                 """)
@@ -935,8 +935,8 @@ public class TransferDrafts {
                                 """
                                 SELECT draft_id, current_version_no, status, context::text AS context FROM venfit.draft
                                 WHERE purchase_request_line_id = ? AND tenant_id = ? AND kind = 'ERP_TRANSFER'
-                                  AND status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT', 'DONE', 'CLOSED')
-                                ORDER BY (status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT')) DESC,
+                                  AND status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT', 'REPLY_REVIEW_WAIT', 'DONE', 'CLOSED')
+                                ORDER BY (status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT', 'REPLY_REVIEW_WAIT')) DESC,
                                          created_at DESC
                                 LIMIT 1\
                                 """)
@@ -1111,7 +1111,8 @@ public class TransferDrafts {
         if ("HOLD".equals(draft.status())) {
             throw new ApiException(ErrorCode.BUYER_HOLD, "보류 중인 전송 묶음입니다.");
         }
-        if (!"APPROVAL_WAIT".equals(draft.status()) && !"CORRECTION_WAIT".equals(draft.status())) {
+        if (!Set.of("APPROVAL_WAIT", "CORRECTION_WAIT", "REPLY_REVIEW_WAIT")
+                .contains(draft.status())) {
             throw new ApiException(ErrorCode.TRANSFER_IN_PROGRESS, "수정할 수 없는 전송 묶음 상태입니다.");
         }
         if (!Objects.equals(draft.payloadHash(), expectedHash)) {
@@ -1181,14 +1182,15 @@ public class TransferDrafts {
         List<ReceiptState> counted =
                 targetsEmpty ? receiptsToSettle(jdbc, draftId, updatedContext) : List.of();
         // 접수된 업체라도 새 회신을 확인하는 중이면 그 견적으로 정정할 수 있으므로 끝내지 않는다. 기다리지 않으려면 담당자가 그 업체를 뺀다.
-        boolean completeNow =
+        boolean received =
                 !counted.isEmpty()
                         && counted.stream()
                                 .allMatch(r ->
                                         "RECEIVED".equals(r.status())
                                                 && Boolean.TRUE.equals(r.matched()))
-                        && settled(jdbc, counted, parseBuyerExcluded(updatedContext).keySet())
                         && !wrongInErp(jdbc, draftId, updatedContext);
+        boolean completeNow =
+                received && settled(jdbc, counted, parseBuyerExcluded(updatedContext).keySet());
         // 추가 묶음의 업체가 새 회신 확인 때문에 잠깐 빠진 것이면 닫지 않고 기다린다. 앞 묶음에서 늦게 접수된 업체는 더 보낼 것이 없다.
         Set<UUID> scope = parseScopeVendorIds(updatedContext);
         Set<UUID> buyerExcluded = parseBuyerExcluded(updatedContext).keySet();
@@ -1261,7 +1263,7 @@ public class TransferDrafts {
                             """)
                     .params(
                             nextVersion,
-                            closeNow ? "CLOSED" : "APPROVAL_WAIT",
+                            closeNow ? "CLOSED" : received ? "REPLY_REVIEW_WAIT" : "APPROVAL_WAIT",
                             contextJson,
                             draftId)
                     .update();
@@ -1312,7 +1314,7 @@ public class TransferDrafts {
                                 """
                                 SELECT count(*) FROM venfit.draft
                                 WHERE purchase_request_line_id = ? AND tenant_id = ? AND kind = 'ERP_TRANSFER'
-                                  AND status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT')\
+                                  AND status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT', 'REPLY_REVIEW_WAIT')\
                                 """)
                         .params(lineId, tenantId)
                         .query(Integer.class)
@@ -1544,8 +1546,8 @@ public class TransferDrafts {
                                 FROM venfit.draft d
                                 JOIN venfit.draft_version dv ON dv.draft_id = d.draft_id AND dv.version_no = d.current_version_no
                                 WHERE d.purchase_request_line_id = ? AND d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'
-                                  AND d.status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT', 'DONE', 'CLOSED')
-                                ORDER BY (d.status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT')) DESC,
+                                  AND d.status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT', 'REPLY_REVIEW_WAIT', 'DONE', 'CLOSED')
+                                ORDER BY (d.status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT', 'REPLY_REVIEW_WAIT')) DESC,
                                          d.created_at DESC
                                 LIMIT 1
                                 FOR UPDATE OF d\

@@ -100,6 +100,11 @@ class QuoteController {
         return new Data<>(comparisons.detailForBuyer(quoteComparisonId));
     }
 
+    @PostMapping("/comparisons/{quoteComparisonId}/fallback-review/acknowledge")
+    Data<FinalReviews.FallbackAcked> acknowledgeFallback(@PathVariable UUID quoteComparisonId) {
+        return new Data<>(finalReviews.acknowledgeFallback(quoteComparisonId));
+    }
+
     @PostMapping("/purchase-request-lines/{purchaseRequestLineId}/final-reviews")
     Data<FinalReviews.FinalReviewResponse> createFinalReview(
             @PathVariable UUID purchaseRequestLineId,

@@ -588,6 +588,35 @@ class FinalReviewTests {
         }
     }
 
+    /** U-142. 재확인은 담당자가 본 설명에만 남는다. */
+    @Test
+    void changedExplanationNeedsANewAcknowledgement() throws Exception {
+        var setup =
+                QuoteFixtures.insertRfqAndThreeVendors(
+                        jdbc, OffsetDateTime.now(ZoneOffset.UTC).minusDays(1));
+        extractFromResource(
+                setup.v14(), "reply_V14.json", OffsetDateTime.now(ZoneOffset.UTC).minusDays(2));
+        var basis =
+                comparisons
+                        .compareForBuyer(
+                                QuoteFixtures.LINE,
+                                new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null))
+                        .quoteComparisonId();
+        assertThat(prepare(basis, setup.v14(), "납기 10일 만족")).isEqualTo("OK");
+        UUID review =
+                finalReviews
+                        .listForBuyer(QuoteFixtures.LINE, true, null, null)
+                        .data()
+                        .getFirst()
+                        .quoteComparisonId();
+        finalReviews.acknowledgeFallback(review);
+
+        assertThat(prepare(basis, setup.v14(), "납기 10일 만족")).isEqualTo("OK");
+        assertThat(finalReviews.detailForBuyer(review).fallbackAckAt()).isNotNull();
+        assertThat(prepare(basis, setup.v14(), "최종 금액 1위")).isEqualTo("OK");
+        assertThat(finalReviews.detailForBuyer(review).fallbackAckAt()).isNull();
+    }
+
     @Test
     void confirmedReviewIsReturnedInsteadOfANewOne() throws Exception {
         var setup =

@@ -199,6 +199,23 @@ public class FinalReviews {
         return loadDetailById(found, tenantId);
     }
 
+    /** U-142: 대체 모델이 쓴 비교 설명의 재확인. 승인이 아니며 처음 확인한 사람과 시각을 유지한다. */
+    @Transactional
+    public FallbackAcked acknowledgeFallback(UUID quoteComparisonId) {
+        String buyer = support.requireBuyer().empNo();
+        return jdbc.sql(
+                        """
+                        UPDATE venfit.quote_comparison qc SET fallback_ack_by = COALESCE(qc.fallback_ack_by, ?), fallback_ack_at = COALESCE(qc.fallback_ack_at, now()), updated_at = now()
+                        FROM venfit.purchase_request_line l JOIN venfit.purchase_request pr ON pr.purchase_request_id = l.purchase_request_id
+                        WHERE l.purchase_request_line_id = qc.purchase_request_line_id AND qc.quote_comparison_id = ? AND qc.tenant_id = ? AND pr.buyer_emp_no = ?
+                        RETURNING qc.quote_comparison_id, qc.fallback_ack_by, qc.fallback_ack_at\
+                        """)
+                .params(buyer, quoteComparisonId, support.tenantId(), buyer)
+                .query(FallbackAcked.class)
+                .optional()
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "비교 결과를 찾을 수 없습니다."));
+    }
+
     /** T-21: 최종 검토판 추천 사유 반영. 순위와 기준은 코드가 정하고, 글의 수치·날짜는 비교표와 대조한다. */
     @Transactional
     public PrepareResponse prepareForTool(UUID lineId, PrepareRequest req, UUID headerLineId) {
@@ -258,19 +275,28 @@ public class FinalReviews {
                         latestReady.quoteComparisonId(), latestReady.versionNo());
             }
             support.requireUnselected(lineId, null);
+            int changed = 0;
             for (Map.Entry<UUID, ExplanationPayload> e : explanationMap.entrySet()) {
                 List<String> ev = e.getValue().evidenceIds();
+                changed +=
+                        jdbc.sql(
+                                        """
+                                        UPDATE venfit.quote_comparison_row
+                                        SET reason = :reason, reason_evidence_ids = CAST(:evidence AS text[]), updated_at = clock_timestamp()
+                                        WHERE quote_comparison_id = :review AND rfq_vendor_id = :vendor
+                                          AND (reason IS DISTINCT FROM :reason OR reason_evidence_ids IS DISTINCT FROM CAST(:evidence AS text[]))\
+                                        """)
+                                .param("reason", e.getValue().text())
+                                .param("evidence", ev.isEmpty() ? null : ev.toArray(String[]::new))
+                                .param("review", latestReady.quoteComparisonId())
+                                .param("vendor", e.getKey())
+                                .update();
+            }
+            if (changed > 0) {
+                // 담당자가 재확인한 것은 바뀌기 전의 설명이다.
                 jdbc.sql(
-                                """
-                                UPDATE venfit.quote_comparison_row
-                                SET reason = ?, reason_evidence_ids = ?, updated_at = clock_timestamp()
-                                WHERE quote_comparison_id = ? AND rfq_vendor_id = ?\
-                                """)
-                        .params(
-                                e.getValue().text(),
-                                ev.isEmpty() ? null : ev.toArray(String[]::new),
-                                latestReady.quoteComparisonId(),
-                                e.getKey())
+                                "UPDATE venfit.quote_comparison SET fallback_ack_by = NULL, fallback_ack_at = NULL, updated_at = now() WHERE quote_comparison_id = ?")
+                        .param(latestReady.quoteComparisonId())
                         .update();
             }
             return new PrepareResponse(latestReady.quoteComparisonId(), latestReady.versionNo());
@@ -807,6 +833,7 @@ public class FinalReviews {
                                 SELECT quote_comparison_id, version_no, status,
                                        ranking_basis::text AS ranking_basis,
                                        fallback_ack_at,
+                                       (SELECT u.is_fallback_model FROM venfit.llm_usage u WHERE u.llm_usage_id = quote_comparison.llm_usage_id) AS llm_fallback,
                                        early_decision::text AS early_decision,
                                        basis_qty, basis_uom,
                                        selected_rfq_vendor_id, selected_quote_id, selection_reason, selected_by, selected_at
@@ -834,6 +861,8 @@ public class FinalReviews {
                                     rs.getString("status"),
                                     rb.get("basis") == null ? "BASE" : rb.get("basis").toString(),
                                     rb.get("reason") == null ? null : rb.get("reason").toString(),
+                                    rs.getBoolean("llm_fallback")
+                                            || Boolean.TRUE.equals(rb.get("isFallbackModel")),
                                     rs.getObject("fallback_ack_at", OffsetDateTime.class),
                                     support.parseAny(rs.getString("early_decision")),
                                     rs.getBigDecimal("basis_qty"),
@@ -885,7 +914,7 @@ public class FinalReviews {
                 header.status(),
                 header.rankingBasis(),
                 header.rankingBasisReason(),
-                false,
+                header.isFallbackModel(),
                 header.fallbackAckAt(),
                 header.earlyDecision(),
                 QuoteSupport.qty(header.basisQty()),
@@ -978,6 +1007,9 @@ public class FinalReviews {
             String status,
             OffsetDateTime createdAt) {}
 
+    public record FallbackAcked(
+            UUID quoteComparisonId, String fallbackAckBy, OffsetDateTime fallbackAckAt) {}
+
     public record FinalReviewResponse(
             UUID quoteComparisonId,
             int versionNo,
@@ -1068,6 +1100,7 @@ public class FinalReviews {
             String status,
             String rankingBasis,
             String rankingBasisReason,
+            boolean isFallbackModel,
             OffsetDateTime fallbackAckAt,
             Object earlyDecision,
             BigDecimal basisQty,

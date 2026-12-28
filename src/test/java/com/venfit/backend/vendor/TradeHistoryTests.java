@@ -1,17 +1,20 @@
 package com.venfit.backend.vendor;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqApiTest;
 import com.venfit.backend.temp.TempCommon;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
-/** 과거 거래 실적 조회(U-042). */
+/** 과거 거래 실적 조회(U-042, T-08). */
 @ExtendWith(OutputCaptureExtension.class)
 class TradeHistoryTests extends RfqApiTest {
 
@@ -28,6 +31,28 @@ class TradeHistoryTests extends RfqApiTest {
                         + vendorId
                         + "/trade-history"
                         + query);
+    }
+
+    private Reply tool(String query) {
+        return read("/tools/v1/erp/suppliers/0000001014/transactions" + query);
+    }
+
+    private Reply toolAs(ToolRun run, String query) {
+        return call(
+                get("/tools/v1/erp/suppliers/0000001014/transactions" + query)
+                        .header("X-Pr-Line-Id", toolLine)
+                        .requestAttr(ToolRun.NAME, run));
+    }
+
+    /** "거래 상태/실적 상태/건수" */
+    private String toolResult() {
+        var reply = tool("");
+        assertThat(reply.status()).isEqualTo(200);
+        return reply.data().path("tradingStatus").asString()
+                + "/"
+                + reply.data().path("status").asString()
+                + "/"
+                + reply.data().path("records").size();
     }
 
     @AfterEach
@@ -124,10 +149,55 @@ class TradeHistoryTests extends RfqApiTest {
     }
 
     @Test
-    void refusesWrongPeriods() {
+    void agentUsesTheRunActorsTokenAndReadOnlyAccountForSystem(CapturedOutput output) {
+        ADAPTER.trades = TRADE;
+        TempCommon.user = null;
+        assertThat(toolResult()).isEqualTo("TRADABLE/FOUND/1");
+        assertThat(ADAPTER.calls).allMatch(c -> c.token().equals("token-P20101"));
+        tool("?itemCode=MAT-100110&from=2026-01-01");
+        assertThat(ADAPTER.tradeQuery).isEqualTo("itemCode=MAT-100110&from=2026-01-01");
+
+        ADAPTER.calls.clear();
+        TempCommon.loginEnded = true;
+        var automatic = new ToolRun(UUID.randomUUID(), "VENDOR_RECOMMEND", "SYSTEM");
+        assertThat(toolAs(automatic, "").status()).isEqualTo(200);
+        assertThat(ADAPTER.calls).allMatch(c -> c.token().equals("token-VENFIT_COMM"));
+        assertThat(tool("").code()).isEqualTo("AUTH_REQUIRED");
+        TempCommon.loginEnded = false;
+
+        ADAPTER.tradable = false;
+        ADAPTER.trades = "RESTRICTED";
+        assertThat(toolResult()).isEqualTo("RESTRICTED/RESTRICTED/0");
+        assertThat(output).doesNotContain("98765");
+    }
+
+    @Test
+    void agentGetsFailuresAsValues() {
+        ADAPTER.trades = "DOWN";
+        assertThat(toolResult()).isEqualTo("TRADABLE/LOOKUP_FAILED/0");
+        ADAPTER.supplierDown = true;
+        assertThat(toolResult()).isEqualTo("LOOKUP_FAILED/LOOKUP_FAILED/0");
+        ADAPTER.supplierDown = false;
+        ADAPTER.registered = false;
+        ADAPTER.calls.clear();
+        assertThat(toolResult()).isEqualTo("UNREGISTERED/NONE/0");
+        assertThat(ADAPTER.count("GET", "/transactions")).isZero();
+        ADAPTER.registered = true;
+        ADAPTER.forbidden.add("P20101");
+        assertThat(tool("").code()).isEqualTo("ERP_FORBIDDEN");
+    }
+
+    @Test
+    void refusesWrongInputAndUnknownLines() {
         String reversed = "?from=2026-12-31&to=2026-01-01";
         assertThat(screen(1014, reversed).code()).isEqualTo("INVALID_QUERY");
         assertThat(screen(1014, "?from=20260101").code()).isEqualTo("INVALID_QUERY");
+        assertThat(tool(reversed).code()).isEqualTo("INVALID_QUERY");
+        assertThat(tool("?itemCode=").code()).isEqualTo("INVALID_QUERY");
+        assertThat(read("/tools/v1/erp/suppliers/1014/transactions").code())
+                .isEqualTo("INVALID_QUERY");
+        toolLine = UUID.randomUUID().toString();
+        assertThat(tool("").status()).isEqualTo(404);
         assertThat(ADAPTER.calls).isEmpty();
     }
 }

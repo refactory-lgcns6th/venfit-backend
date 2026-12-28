@@ -156,6 +156,40 @@ class MailSends {
             return before.get();
         }
         List<String> to = version.mail(json).to();
+        try {
+            return approve(version, key, buyer, request, to);
+        } catch (ApiException e) {
+            // 검사하던 트랜잭션이 끝난 뒤라 기록이 되돌려지지 않는다.
+            if (e.code() == ErrorCode.RECIPIENT_NOT_ALLOWED) {
+                blocked(version, buyer, to);
+            }
+            throw e;
+        }
+    }
+
+    private void blocked(Version version, String buyer, List<String> to) {
+        records.add(
+                "STATUS_CHANGED",
+                "USER",
+                buyer,
+                version.purchaseRequestLineId(),
+                "DRAFT",
+                version.draftId(),
+                Map.of(
+                        "draft_version_id",
+                        version.draftVersionId(),
+                        "code",
+                        ErrorCode.RECIPIENT_NOT_ALLOWED,
+                        "reason",
+                        to.isEmpty()
+                                ? "NO_RECIPIENT"
+                                : to.stream().anyMatch(drafts::internal)
+                                        ? "INTERNAL_ADDRESS"
+                                        : "NOT_IN_ERP"));
+    }
+
+    private Approved approve(
+            Version version, String key, String buyer, Approve request, List<String> to) {
         requireSendable(
                 lines.get(version.purchaseRequestLineId()),
                 version.kind(),
@@ -180,10 +214,10 @@ class MailSends {
                     lines.serialize("MAIL_SEND/" + key);
                     Line line = lines.lock(version.purchaseRequestLineId());
                     jdbc.sql("SELECT 1 FROM venfit.draft WHERE draft_id = ? FOR UPDATE")
-                            .param(draftId)
+                            .param(version.draftId())
                             .query(Integer.class)
                             .single();
-                    var raced = previous(drafts.version(draftId, null), key, request);
+                    var raced = previous(drafts.version(version.draftId(), null), key, request);
                     if (raced.isPresent()) {
                         return new Start(raced.get(), false);
                     }

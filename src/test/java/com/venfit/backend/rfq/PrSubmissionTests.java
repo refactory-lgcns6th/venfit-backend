@@ -20,7 +20,7 @@ class PrSubmissionTests extends RfqApiTest {
         jdbc.sql(
                         """
                         UPDATE venfit.purchase_request SET status = 'CONFIRM_WAIT', request_key = NULL,
-                            erp_pr_no = NULL, registered_at = NULL
+                            erp_pr_no = NULL, erp_scope = NULL, registered_at = NULL
                         """)
                 .update();
         jdbc.sql(
@@ -63,6 +63,7 @@ class PrSubmissionTests extends RfqApiTest {
                 .isEqualTo(1);
 
         login("P20101", Role.BUYER);
+        assertThat(read(PR).data().path("erpScope").asString()).isEqualTo("IC");
         String recommendation = "/api/v1/purchase-request-lines/" + lineId + "/recommendation";
         assertThat(read(recommendation).data().path("runs").get(0).path("vendors").size()).isZero();
         completeMockRecommendation();
@@ -125,6 +126,24 @@ class PrSubmissionTests extends RfqApiTest {
         var registered = read(PR + "/submission").data();
         assertThat(registered.path("status").asString()).isEqualTo("REGISTERED");
         assertThat(registered.path("rejectReason").isNull()).isTrue();
+    }
+
+    @Test
+    void keepsWaitingWhenErpReturnsThePrNumberOfAnotherRequest() {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request (tenant_id, conversation_id, requester_emp_no, status, request_key, erp_pr_no, erp_scope)
+                        SELECT tenant_id, conversation_id, requester_emp_no, 'REGISTERED', 'other', '0010001046', 'IC' FROM venfit.purchase_request
+                        """)
+                .update();
+        String key = key();
+        assertThat(submit(key, 1).status()).isEqualTo(202);
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("RESULT_WAIT");
+        assertThat(submit(key, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
+        assertThat(count("purchase_request WHERE erp_pr_no = '0010001046'")).isEqualTo(1);
+        assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isZero();
     }
 
     @Test

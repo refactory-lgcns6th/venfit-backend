@@ -31,6 +31,7 @@ class PurchaseRequestDetailsTests {
     static final UUID LINE = UUID.fromString("10000000-0000-4000-8000-000000000011");
 
     @Autowired PurchaseRequestDetails details;
+    @Autowired PrSubmissions submissions;
     @Autowired JdbcClient jdbc;
     @Autowired JsonMapper json;
 
@@ -441,6 +442,23 @@ class PurchaseRequestDetailsTests {
                         "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED'")
                 .update();
         assertThat(actions()).containsExactly(action("APPROVE_MAIL", notice));
+    }
+
+    @Test
+    void registeredRequestsWithoutAScopeAreFilled() {
+        submissions.fillErpScope();
+        assertThat(details.buyerDetail(PR, null).erpScope()).isEqualTo("IC");
+
+        // 이미 겹친 번호는 어느 쪽이 맞는지 모르므로 채우지 않는다.
+        jdbc.sql("UPDATE venfit.purchase_request SET erp_scope = NULL").update();
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request (tenant_id, conversation_id, requester_emp_no, status, request_key, erp_pr_no)
+                        SELECT tenant_id, conversation_id, requester_emp_no, status, 'other', erp_pr_no FROM venfit.purchase_request
+                        """)
+                .update();
+        submissions.fillErpScope();
+        assertThat(details.buyerDetail(PR, null).erpScope()).isNull();
     }
 
     @Test

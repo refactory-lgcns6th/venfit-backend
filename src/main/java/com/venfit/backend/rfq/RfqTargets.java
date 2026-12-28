@@ -53,18 +53,37 @@ public class RfqTargets {
     record Choice(
             @NotNull @Positive Long vendorId,
             @NotNull @Pattern(regexp = "SELECTED|REMOVED") String action,
-            @NotNull UUID evalCandidateId) {}
+            UUID evalCandidateId) {}
 
     record ChoiceResult(UUID rfqVendorId, List<Long> selectedVendorIds) {}
 
     @Transactional
     ChoiceResult choose(UUID lineId, Choice choice) {
+        boolean selecting = "SELECTED".equals(choice.action());
+        if (selecting && choice.evalCandidateId() == null) {
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "선택할 추천 결과가 필요합니다.", List.of("evalCandidateId"));
+        }
         String buyer = lines.buyer();
         var line = lines.lock(lineId);
         if (!buyer.equals(line.buyerEmpNo())) {
             throw RfqLines.notFound();
         }
         line.requireOpen();
+        // 다시 추천한 뒤에는 고른 업체가 결과에 없을 수 있다. 해제는 추천 결과를 보지 않는다.
+        if (selecting) {
+            requireRecommended(lineId, choice);
+        }
+        RfqTarget target =
+                selecting
+                        ? select(lineId, choice.vendorId(), choice.evalCandidateId(), buyer)
+                        : remove(lineId, choice.vendorId(), buyer);
+        return new ChoiceResult(
+                target == null ? null : target.rfqVendorId(),
+                selected(lineId).stream().map(RfqTarget::vendorId).toList());
+    }
+
+    private void requireRecommended(UUID lineId, Choice choice) {
         boolean fallbackNeedsAck =
                 jdbc.sql(
                                 """
@@ -94,17 +113,9 @@ public class RfqTargets {
                                 new ApiException(
                                         ErrorCode.VENDOR_NOT_ELIGIBLE,
                                         "추천 결과에 표시된 업체만 선택할 수 있습니다."));
-        boolean selecting = "SELECTED".equals(choice.action());
-        if (selecting && fallbackNeedsAck) {
+        if (fallbackNeedsAck) {
             throw new ApiException(ErrorCode.FALLBACK_ACK_REQUIRED, "대체 모델의 추천입니다. 먼저 재확인해 주세요.");
         }
-        RfqTarget target =
-                selecting
-                        ? select(lineId, choice.vendorId(), choice.evalCandidateId(), buyer)
-                        : remove(lineId, choice.vendorId(), buyer);
-        return new ChoiceResult(
-                target == null ? null : target.rfqVendorId(),
-                selected(lineId).stream().map(RfqTarget::vendorId).toList());
     }
 
     /** 첫 업체를 고를 때 견적요청이 생긴다. 해제했던 업체를 다시 고르면 같은 행을 되돌린다. 회신 기한은 기본값으로 두고 U-050이 바꾼다. */

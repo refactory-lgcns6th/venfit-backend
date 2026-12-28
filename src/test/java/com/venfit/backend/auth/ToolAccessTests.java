@@ -160,7 +160,13 @@ class ToolAccessTests {
     @Test
     void callerMustBeTheAgentService(CapturedOutput output) throws Exception {
         UUID run = run("RUNNING", "P20101", LINE);
-        refused(mvc.perform(tool(run).header("Authorization", "")), 403, "ACTION_NOT_ALLOWED");
+        for (String header : List.of("", "Bearer ", "Bearer   ")) {
+            refused(
+                    mvc.perform(tool(run).header("Authorization", header)),
+                    403,
+                    "ACTION_NOT_ALLOWED");
+        }
+        assertThat(asked).isNull();
         for (String answer :
                 List.of(
                         reviewed(false, AGENT, "venfit-backend-tools"),

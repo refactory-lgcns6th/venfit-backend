@@ -40,39 +40,11 @@ jobs:
         if: ${{ !cancelled() }}
         uses: refactory-lgcns6th/.github/.github/actions/writing@main # nosemgrep: github-actions-mutable-action-tag
 
-      # 시험 기간이라 경고만 한다. 막으려면 MODE를 error로 바꾸고 continue-on-error 세 줄을 지운다.
-      - name: 코드 받기
+      - name: 기준 문서와 API 명세 확인
         if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: refactory-lgcns6th/.github/.github/actions/docs@main # nosemgrep: github-actions-mutable-action-tag
         with:
-          path: code
-          fetch-depth: 2
-          persist-credentials: false
-      - name: 비공개 문서 레포 받기
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: refactory-lgcns6th/venfit-docs
           token: ${{ secrets.DOCS_READ_TOKEN }} # venfit-docs 읽기 전용
-          path: docs
-          fetch-depth: 0
-          persist-credentials: false
-      - name: API 명세와 기준 문서 확인
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MODE: warning
-          PR: ${{ github.event.pull_request.number }}
-          REPO: ${{ github.event.repository.name }}
-        run: |
-          git -C code worktree add -q ../base HEAD^1
-          # 다시 돌릴 때 이벤트에는 옛 본문이 들어 있어 지금 본문을 새로 읽는다.
-          BODY=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.body // ""')
-          export BODY
-          python3 docs/scripts/check_pr.py code base
 
   # draft에서는 건너뛰고, Ready for review가 되면 본문의 셀프 리뷰 기록을 확인한다. 시험: .github/tests/self-review.sh
   self-review:

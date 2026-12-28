@@ -100,6 +100,9 @@ public class TempCommon {
 
             @Override
             public String erpToken(ToolRun run) {
+                if (!run.automatic() && loginEnded) {
+                    throw new ApiException(ErrorCode.AUTH_REQUIRED, "작업을 시작한 직원의 로그인이 끝났습니다.");
+                }
                 return run.automatic() ? erpReadToken() : token(run.actor(), false);
             }
 

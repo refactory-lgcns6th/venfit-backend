@@ -19,6 +19,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import org.apache.catalina.connector.Connector;
 import org.junit.jupiter.api.BeforeEach;
@@ -300,6 +302,89 @@ class ToolAccessTests {
                                 .query(Boolean.class)
                                 .single())
                 .isTrue();
+    }
+
+    /** 도구가 허용한 에이전트(negotiation, handoff)라도 그 작업을 맡지 않았으면 쓸 수 없다. */
+    @ParameterizedTest
+    @CsvSource({
+        "RFQ_DRAFT, negotiation, false",
+        "QUOTE_COMPARE, handoff, false",
+        "NEGO_TARGET, quotation, false",
+        "VENDOR_RECOMMEND, quotation, false",
+        "NEW_TASK, quotation, false",
+        "QUOTE_COMPARE, quotation, true",
+        "NEGO_TARGET, negotiation, true",
+        "FINAL_REVIEW, handoff, true",
+        "CHAT, negotiation, true"
+    })
+    void agentMustBeInChargeOfTheTask(String task, String agent, boolean allowed) throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", task);
+        if (allowed) {
+            mvc.perform(tool(run, agent))
+                    .andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, task, "P20101")));
+        } else {
+            refused(mvc.perform(tool(run, agent)), 403, "ACTION_NOT_ALLOWED");
+        }
+    }
+
+    /** 인증을 거친 도구가 실제로 답하는지. 자동 작업은 로그인한 직원이 없어도 된다. */
+    @Test
+    void theToolAnswersBothTheEmployeesRunAndTheAutomaticRun() throws Exception {
+        UUID rfq =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, created_by, status)
+                                SELECT tenant_id, purchase_request_line_id, 'STANDARD', '{}'::jsonb, now(), 'P20101', 'OPEN'
+                                FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid RETURNING rfq_id
+                                """)
+                        .param(LINE)
+                        .query(UUID.class)
+                        .single();
+        UUID employee = run("RUNNING", "P20101", LINE);
+        replies(employee, rfq).andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        UUID automatic = run("RUNNING", "SYSTEM", LINE, "SCHEDULE", "REMINDER_DRAFT");
+        replies(automatic, rfq).andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    private ResultActions replies(UUID run, UUID rfq) throws Exception {
+        return mvc.perform(
+                onToolPort(
+                        get("/tools/v1/rfqs/" + rfq + "/replies")
+                                .header("Authorization", "Bearer agent-token")
+                                .header("X-Run-Id", run)
+                                .header("X-Agent-Id", "quotation")
+                                .header("X-Pr-Line-Id", LINE)));
+    }
+
+    /** 자동 작업에 연 도구 전부. 도구를 더 열면 여기도 고친다. */
+    @Test
+    void automaticTasksOpenOnlyTheseTools() {
+        var open = new TreeMap<String, List<String>>();
+        mappings.getHandlerMethods()
+                .forEach((mapping, method) -> {
+                    var callers = method.getMethodAnnotation(ToolCallers.class);
+                    if (callers != null && callers.systemTasks().length > 0) {
+                        open.put(
+                                mapping.getMethodsCondition().getMethods()
+                                        + " "
+                                        + mapping.getPatternValues(),
+                                List.of(callers.systemTasks()));
+                    }
+                });
+        assertThat(open)
+                .containsExactlyInAnyOrderEntriesOf(
+                        Map.of(
+                                "[POST] [/tools/v1/mail-drafts]",
+                                List.of("REMINDER_DRAFT"),
+                                "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
+                                List.of("REMINDER_DRAFT"),
+                                "[POST] [/tools/v1/quotes/{quoteId}/extract]",
+                                List.of("QUOTE_EXTRACT"),
+                                "[POST] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
+                                List.of("QUOTE_COMPARE"),
+                                "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
+                                List.of("QUOTE_COMPARE")));
     }
 
     @Test

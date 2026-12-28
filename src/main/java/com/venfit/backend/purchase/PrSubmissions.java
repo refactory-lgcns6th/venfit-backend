@@ -622,7 +622,8 @@ class PrSubmissions {
         return refs;
     }
 
-    private static String documentStatus(PrDetail detail) {
+    /** 도담은 문서 상태를, VDF는 품목행 상태를 준다. VDF에서 행마다 다르면 하나로 말할 수 없어 null이다. */
+    static String documentStatus(PrDetail detail) {
         if (present(detail.status())) {
             return detail.status();
         }

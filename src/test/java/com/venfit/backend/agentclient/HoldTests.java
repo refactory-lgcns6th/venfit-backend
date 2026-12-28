@@ -147,6 +147,23 @@ class HoldTests extends RfqApiTest {
         assertThat(count("eval_run WHERE status = 'CANDIDATE_LOOKUP'")).isEqualTo(1);
     }
 
+    /** 재개를 기다리다 다시 보류한 실행은 늦은 알림으로 바꾸지 않는다. 바꾸는 중에 온 재개가 놓친다. */
+    @Test
+    void lateNoticeLeavesAWaitingRunAlone() {
+        UUID run = recommendation();
+        tasks.startNext();
+        write(LINE_PATH + "/hold", key(), Map.of("reason", "x"));
+        write(LINE_PATH + "/resume", key(), Map.of("reason", "x"));
+        write(LINE_PATH + "/hold", key(), Map.of("reason", "x"));
+        finishes.finish(run, RunFinishes.Status.STOPPED, "BUYER_HOLD");
+        assertThat(state()).isEqualTo("PENDING/null");
+        tasks.startNext();
+        assertThat(state()).isEqualTo("PENDING/null");
+        write(LINE_PATH + "/resume", key(), Map.of("reason", "x"));
+        tasks.startNext();
+        assertThat(state()).isEqualTo("RUNNING/null");
+    }
+
     @Test
     void tellsTheAgentOncePerHold() {
         UUID run = recommendation();

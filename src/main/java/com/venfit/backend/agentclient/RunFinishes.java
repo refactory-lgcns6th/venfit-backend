@@ -102,18 +102,29 @@ class RunFinishes {
                                         + AgentTasks.HELD
                                         + """
                                          AS held FROM venfit.purchase_request_line l JOIN venfit.purchase_request p USING (purchase_request_id)) h
-                                        WHERE t.tenant_id = :tenant AND t.task_run_id = :id AND (t.status = 'RUNNING' OR (t.status = 'PENDING' AND t.payload -> 'resume' = 'true')) AND t.task IN (:tasks)
+                                        WHERE t.tenant_id = :tenant AND t.task_run_id = :id AND t.status = 'RUNNING' AND t.task IN (:tasks)
                                           AND h.purchase_request_line_id = t.purchase_request_line_id
                                         """)
                         .param("tenant", access.tenantId())
                         .param("id", taskRunId)
                         .param("tasks", AgentTasks.HOLDABLE)
                         .update();
-        if (changed == 0
-                && !new Ended(Status.STOPPED.name(), "BUYER_HOLD").equals(ended(taskRunId))) {
+        if (changed == 0 && !alreadyHeld(taskRunId)) {
             throw notEnded();
         }
         return new Finished(taskRunId, Status.STOPPED);
+    }
+
+    /** 이미 보류로 멈췄거나 재개를 기다리는지. 재개를 기다리는 행을 고치면 동시에 온 재개가 놓칠 수 있어 읽기만 한다. */
+    private boolean alreadyHeld(UUID taskRunId) {
+        return jdbc.sql(
+                        """
+                        SELECT EXISTS (SELECT 1 FROM venfit.task_run WHERE tenant_id = ? AND task_run_id = ?
+                                       AND ((status = 'STOPPED' AND stop_reason = 'BUYER_HOLD') OR (status = 'PENDING' AND payload -> 'resume' = 'true')))\
+                        """)
+                .params(access.tenantId(), taskRunId)
+                .query(Boolean.class)
+                .single();
     }
 
     private static ApiException notEnded() {

@@ -24,6 +24,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -748,7 +749,7 @@ class MailSends {
         // VDF의 메일 번호는 숫자이고, 도담은 요청 키가 메일 번호다.
         if (entered != null
                 && !entered.matches("[1-9][0-9]{0,17}")
-                && !entered.equalsIgnoreCase(send.requestKey())) {
+                && !entered.equals(send.requestKey())) {
             throw invalid("이 메일의 번호가 아닙니다. ERP나 메일함에서 확인한 번호를 입력해 주세요.");
         }
         String knownId = send.externalRef() != null ? send.externalRef() : entered;
@@ -803,7 +804,10 @@ class MailSends {
         String messageId =
                 input.messageId() == null || input.messageId().isBlank()
                         ? null
-                        : input.messageId().strip();
+                        : input.messageId().strip().toLowerCase(Locale.ROOT);
+        if (messageId != null && !messageId.matches("[0-9a-z]{1,64}")) {
+            throw invalid("메일 번호의 형식이 맞지 않습니다.");
+        }
         if (input.resolution() == Resolution.CONFIRMED_SENT) {
             if (input.sentAt() == null || input.sentAt().isAfter(OffsetDateTime.now())) {
                 throw invalid("확인한 발송 시각이 필요하고 지금보다 늦을 수 없습니다.");

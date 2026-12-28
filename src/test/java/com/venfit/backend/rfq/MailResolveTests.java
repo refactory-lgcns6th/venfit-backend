@@ -6,6 +6,7 @@ import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.temp.TempCommon;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
@@ -89,6 +90,8 @@ class MailResolveTests extends RfqApiTest {
     void theErpFailureWinsOverTheInput() {
         ADAPTER.send = "UNKNOWN";
         String execution = unknown(draft());
+        // 번호를 이미 아는 발송에서도 입력은 업무 기록에 남으므로 형식을 본다.
+        assertThat(resolve(execution, key(), sent("7\0008")).code()).isEqualTo("VALIDATION_FAILED");
         ADAPTER.result = "FAILED";
         var reply = resolve(execution, key(), sent(null));
         assertThat(reply.data().path("status").asString()).isEqualTo("FAILED");
@@ -189,7 +192,7 @@ class MailResolveTests extends RfqApiTest {
         assertThat(resolve(execution, key(), sent(key())).code()).isEqualTo("VALIDATION_FAILED");
         assertStillUnknown();
         String number = value("SELECT request_key FROM venfit.execution");
-        var reply = resolve(execution, key(), sent(number));
+        var reply = resolve(execution, key(), sent(number.toUpperCase(Locale.ROOT)));
         assertThat(reply.data().path("status").asString()).isEqualTo("SUCCEEDED");
         assertThat(reply.data().path("messageId").asString()).isEqualTo(number);
     }

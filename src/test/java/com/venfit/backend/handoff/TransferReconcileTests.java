@@ -1795,6 +1795,264 @@ class TransferReconcileTests {
                 .path("targets");
     }
 
+    /** 전송이 끝난 뒤 온 견적은 담당자가 재반영을 정하고 새로 승인해야 이전 접수를 정정해 나간다. */
+    @Test
+    void quoteAfterHandoffIsSentOnlyAfterReapplyAndApproval() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        UUID done = send(setup, "DONE");
+        String sentBefore = receipts(done);
+        UUID quote = reply(setup.rv01(), 0);
+        confirm(quote, setup.rv01(), 199000);
+
+        JsonNode item = postHandoff().get(0);
+        assertThat(postHandoff()).hasSize(1);
+        assertThat(item.path("quoteId").asString()).isEqualTo(quote.toString());
+        assertThat(item.path("prevQuoteId").asString()).isEqualTo(setup.q01().toString());
+        assertThat(item.path("priorHandoffReceiptId").asString()).isNotEmpty();
+        assertThat(item.path("rehandoffDecision").isNull()).isTrue();
+        JsonNode amount = null;
+        for (JsonNode c : item.path("changes")) {
+            if ("finalAmount".equals(c.path("name").asString())) {
+                amount = c;
+            }
+        }
+        assertThat(amount.path("previousValue").asString()).isEqualTo("208000.00");
+        assertThat(amount.path("value").asString()).isEqualTo("199000.00");
+
+        int sends = sendCalls.get();
+        assertThat(rehandoff(quote, "a1".repeat(16), "KEEP", " ").code())
+                .isEqualTo("REASON_REQUIRED");
+        assertThat(rehandoff(setup.q14(), "a2".repeat(16), "REAPPLY", "사유").code())
+                .isEqualTo("NOT_POST_HANDOFF");
+        var kept = rehandoff(quote, "a3".repeat(16), "KEEP", "차이가 작음");
+        assertThat(kept.data().path("rehandoffDecision").asString()).isEqualTo("KEEP");
+        assertThat(kept.data().path("draftId").isNull()).isTrue();
+        assertThat(postHandoff().get(0).path("rehandoffDecision").asString()).isEqualTo("KEEP");
+        assertThat(bundleStatus(done)).isEqualTo("DONE");
+
+        var applied = rehandoff(quote, "a4".repeat(16), "REAPPLY", "단가 인하");
+        UUID draftId = UUID.fromString(applied.data().path("draftId").asString());
+        assertThat(rehandoff(quote, "a4".repeat(16), "REAPPLY", "단가 인하").data())
+                .isEqualTo(applied.data());
+        assertThat(rehandoff(quote, "a3".repeat(16), "KEEP", "차이가 작음").data())
+                .isEqualTo(kept.data());
+        assertThat(rehandoff(quote, "a4".repeat(16), "REAPPLY", "다른 사유").code())
+                .isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(rehandoff(quote, "a5".repeat(16), "KEEP", "취소").code())
+                .isEqualTo("TRANSFER_IN_PROGRESS");
+        assertThat(bundles()).isEqualTo(2);
+        assertThat(sendCalls.get()).isEqualTo(sends);
+
+        assertThat(approve(draftId, "a6".repeat(16))).isEqualTo("DONE");
+        assertThat(sendCalls.get()).isEqualTo(sends + 1);
+        assertThat(sentQuoteBodies.getLast())
+                .contains("199000.00", "previous", item.path("priorHandoffReceiptId").asString());
+        assertThat(bundleStatus(done)).isEqualTo("DONE");
+        assertThat(receipts(done)).isEqualTo(sentBefore);
+        JsonNode after = postHandoff().get(0);
+        assertThat(after.path("rehandoffDecision").asString()).isEqualTo("REAPPLY");
+        assertThat(after.path("priorHandoffReceiptId"))
+                .isEqualTo(item.path("priorHandoffReceiptId"));
+    }
+
+    /** 전송이 끝나기 전에 연결된 회신은 열린 묶음에서 정정하므로 재반영 대상이 아니다. */
+    @Test
+    void quoteLinkedBeforeTheBundleIsDoneIsNotPostHandoff() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        submissionOverrides.put(
+                "V16", Map.of("status", "REJECTED", "rejectReason", "단위 오류", "revision", 1));
+        UUID draftId = send(setup, "CORRECTION_WAIT");
+        UUID quote = reply(setup.rv01(), 0);
+        confirm(quote, setup.rv01(), 199000);
+        assertThat(postHandoff()).isEmpty();
+        assertThat(rehandoff(quote, "b1".repeat(16), "REAPPLY", "사유").code())
+                .isEqualTo("NOT_POST_HANDOFF");
+        submissionOverrides.clear();
+        exclude(draftId);
+        assertThat(approve(draftId, "b2".repeat(16))).isEqualTo("DONE");
+        assertThat(postHandoff()).isEmpty();
+    }
+
+    /** 기한도 지난 견적은 선정한 뒤에도 반영(U-064)을 정할 수 있어야 재반영할 수 있다. */
+    @Test
+    void lateQuoteAfterHandoffIsAcceptedBeforeReapply() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        send(setup, "DONE");
+        UUID quote = reply(setup.rv01(), 10);
+        jdbc.sql(FILL + " WHERE n.quote_id = ? AND o.quote_id = ?")
+                .params(199000, quote, setup.q01())
+                .update();
+        assertThat(rehandoff(quote, "c1".repeat(16), "REAPPLY", "사유").code())
+                .isEqualTo("NO_VALID_QUOTE");
+        assertThat(decision(quote, "late-decision", "c2".repeat(16), "ACCEPTED", "반영").status())
+                .isEqualTo(200);
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT count(*) FROM venfit.task_run WHERE task = 'QUOTE_COMPARE'")
+                                .query(Integer.class)
+                                .single())
+                .isZero();
+        var applied = rehandoff(quote, "c3".repeat(16), "REAPPLY", "사유");
+        assertThat(applied.status()).isEqualTo(200);
+        assertThat(
+                        approve(
+                                UUID.fromString(applied.data().path("draftId").asString()),
+                                "c4".repeat(16)))
+                .isEqualTo("DONE");
+        assertThat(decision(quote, "late-decision", "c5".repeat(16), "DECLINED", "취소").code())
+                .isEqualTo("ALREADY_SELECTED");
+        UUID other = reply(setup.rv14(), 0);
+        jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now()").update();
+        assertThat(rehandoff(other, "c6".repeat(16), "KEEP", "사유").code()).isEqualTo("LINE_CLOSED");
+    }
+
+    @Test
+    void simultaneousReappliesMakeOneBundle() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        send(setup, "DONE");
+        UUID quote = reply(setup.rv01(), 0);
+        confirm(quote, setup.rv01(), 199000);
+        var results =
+                List.of("d1".repeat(16), "d2".repeat(16)).stream()
+                        .map(k ->
+                                CompletableFuture.supplyAsync(
+                                        () -> rehandoff(quote, k, "REAPPLY", "사유")))
+                        .toList()
+                        .stream()
+                        .map(CompletableFuture::join)
+                        .toList();
+        assertThat(results).allMatch(r -> r.status() == 200);
+        assertThat(results.get(0).data()).isEqualTo(results.get(1).data());
+        assertThat(bundles()).isEqualTo(2);
+    }
+
+    /** 추출이 끝난 것처럼 이전 견적의 값에 새 금액을 넣는다. */
+    private static final String FILL =
+            """
+            UPDATE venfit.quote n SET convert_status = 'CONVERTED', item_match = o.item_match, quoted_qty = o.quoted_qty, uom = o.uom, final_amount = ?, unit_price = o.unit_price,
+                   lead_time_days = o.lead_time_days, lead_time_basis = o.lead_time_basis, valid_until = o.valid_until, status = 'VALID', missing_fields = NULL
+            FROM venfit.quote o\
+            """;
+
+    private void confirm(UUID quoteId, UUID rfqVendorId, int amount) {
+        jdbc.sql(
+                        FILL
+                                + " WHERE n.quote_id = ? AND o.quote_id = (SELECT latest_quote_id FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?)")
+                .params(amount, quoteId, rfqVendorId)
+                .update();
+        jdbc.sql(
+                        "UPDATE venfit.quote SET is_latest = false, status = 'SUPERSEDED' WHERE rfq_vendor_id = ? AND is_latest")
+                .param(rfqVendorId)
+                .update();
+        jdbc.sql("UPDATE venfit.quote SET is_latest = true WHERE quote_id = ?")
+                .param(quoteId)
+                .update();
+        jdbc.sql("UPDATE venfit.rfq_vendor SET latest_quote_id = ? WHERE rfq_vendor_id = ?")
+                .params(quoteId, rfqVendorId)
+                .update();
+    }
+
+    /** 담당자가 U-062로 연결한 회신의 견적. */
+    private UUID reply(UUID rfqVendorId, int days) throws Exception {
+        jdbc.sql("UPDATE venfit.rfq_vendor SET sent_at = selected_at WHERE rfq_vendor_id = ?")
+                .param(rfqVendorId)
+                .update();
+        UUID mail =
+                jdbc.sql(
+                                """
+                                WITH doc AS (INSERT INTO venfit.raw_doc (tenant_id, document_key, storage_ref, captured_at)
+                                             SELECT tenant_id, gen_random_uuid()::text, 'test', now() FROM venfit.rfq_vendor WHERE rfq_vendor_id = ? RETURNING raw_doc_id)
+                                INSERT INTO venfit.mail_message (raw_doc_id, tenant_id, direction, mailbox_id, message_id, sender, subject, received_at, process_status, candidate_bindings)
+                                SELECT (SELECT raw_doc_id FROM doc), tenant_id, 'IN', 'purchase', gen_random_uuid()::text, 's@test', 'RE', selected_at + interval '1 hour' + ? * interval '1 day', 'LINK_WAIT',
+                                       jsonb_build_array(jsonb_build_object('rfqVendorId', rfq_vendor_id))
+                                FROM venfit.rfq_vendor WHERE rfq_vendor_id = ? RETURNING mail_message_id\
+                                """)
+                        .params(rfqVendorId, days, rfqVendorId)
+                        .query(UUID.class)
+                        .single();
+        mvc.perform(
+                        post("/api/v1/received-messages/{id}/links", mail)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        json.writeValueAsString(
+                                                Map.of(
+                                                        "rfqVendorIds",
+                                                        List.of(rfqVendorId),
+                                                        "replyType",
+                                                        "QUOTE"))))
+                .andExpect(status().isOk());
+        return jdbc.sql("SELECT quote_id FROM venfit.quote WHERE mail_message_id = ?")
+                .param(mail)
+                .query(UUID.class)
+                .single();
+    }
+
+    private JsonNode postHandoff() throws Exception {
+        return json.readTree(
+                        mvc.perform(
+                                        get(
+                                                "/api/v1/purchase-request-lines/{id}/post-handoff-quotes",
+                                                HandoffFixtures.LINE))
+                                .andExpect(status().isOk())
+                                .andReturn()
+                                .getResponse()
+                                .getContentAsString(StandardCharsets.UTF_8))
+                .path("data");
+    }
+
+    private record Answer(int status, JsonNode body) {
+
+        JsonNode data() {
+            return body.path("data");
+        }
+
+        String code() {
+            return body.path("error").path("code").asString();
+        }
+    }
+
+    private Answer rehandoff(UUID quoteId, String key, String decision, String reason) {
+        return decision(quoteId, "rehandoff-decision", key, decision, reason);
+    }
+
+    private Answer decision(UUID quoteId, String api, String key, String decision, String reason) {
+        try {
+            var response =
+                    mvc.perform(
+                                    post("/api/v1/quotes/{id}/" + api, quoteId)
+                                            .header("Idempotency-Key", key)
+                                            .contentType(MediaType.APPLICATION_JSON)
+                                            .content(
+                                                    json.writeValueAsString(
+                                                            Map.of(
+                                                                    "decision",
+                                                                    decision,
+                                                                    "reason",
+                                                                    reason))))
+                            .andReturn()
+                            .getResponse();
+            return new Answer(
+                    response.getStatus(),
+                    json.readTree(response.getContentAsString(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private int bundles() {
+        return jdbc.sql("SELECT count(*) FROM venfit.draft WHERE kind = 'ERP_TRANSFER'")
+                .query(Integer.class)
+                .single();
+    }
+
+    private String receipts(UUID draftId) {
+        return jdbc.sql(
+                        "SELECT string_agg(r.handoff_receipt_id || r.status || r.receipt_no, ',' ORDER BY r.handoff_receipt_id) FROM venfit.handoff_receipt r JOIN venfit.draft_version v ON v.draft_version_id = r.draft_version_id WHERE v.draft_id = ?")
+                .param(draftId)
+                .query(String.class)
+                .single();
+    }
+
     private UUID additional(String key, UUID... vendors) throws Exception {
         return UUID.fromString(
                 json.readTree(

@@ -396,6 +396,20 @@ public class ReplyCollector {
     }
 
     /**
+     * 연결하는 순간 그 업체가 들어가는 마지막 전송 묶음이 끝났는지. 추가 묶음은 고른 업체만 담으므로 다른 업체의 묶음은 보지 않는다. 품목행을 잠근 채 읽어 전송 완료와
+     * 엇갈리지 않는다. shortcut: 메일 한 통에 값이 하나라 여러 업체의 회신은 한 업체만 끝났어도 true다, 업체별로 나눠야 하면
+     * mail_message_link에 둔다.
+     */
+    private static final String AFTER_HANDOFF =
+            """
+            EXISTS (SELECT 1 FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id WHERE v.rfq_vendor_id IN (:vendors) AND 'DONE' = (
+                SELECT d.status FROM venfit.draft d
+                WHERE d.purchase_request_line_id = r.purchase_request_line_id AND d.kind = 'ERP_TRANSFER' AND d.status <> 'CLOSED'
+                  AND (d.context -> 'scopeVendorIds' IS NULL OR jsonb_exists(d.context -> 'scopeVendorIds', v.rfq_vendor_id::text))
+                ORDER BY d.created_at DESC, d.draft_id DESC LIMIT 1))\
+            """;
+
+    /**
      * 연결을 저장하고 업체를 회신 도착으로 바꾼다. 업체가 여럿이면 메일의 rfq_vendor_id는 비우고 mail_message_link로만 남긴다. 부른 쪽이 메일함과
      * 품목행을 잠그고 끝난 견적요청이 아닌지 확인한다.
      */
@@ -404,9 +418,13 @@ public class ReplyCollector {
                 jdbc.sql(
                                 """
                                 UPDATE venfit.mail_message m SET process_status = 'LINKED', linked_by = :by, rfq_vendor_id = CAST(:only AS uuid), candidate_bindings = NULL, updated_at = now(),
-                                       is_late = EXISTS (SELECT 1 FROM venfit.rfq_vendor v WHERE v.rfq_vendor_id IN (:vendors) AND m.received_at > v.reply_deadline)
-                                WHERE m.mail_message_id = :id RETURNING raw_doc_id, received_at\
-                                """)
+                                       after_handoff = \
+                                """
+                                        + AFTER_HANDOFF
+                                        + """
+                                        , is_late = EXISTS (SELECT 1 FROM venfit.rfq_vendor v WHERE v.rfq_vendor_id IN (:vendors) AND m.received_at > v.reply_deadline)
+                                        WHERE m.mail_message_id = :id RETURNING raw_doc_id, received_at\
+                                        """)
                         .param("by", linkedBy)
                         .param(
                                 "only",

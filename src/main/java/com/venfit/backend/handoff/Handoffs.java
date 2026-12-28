@@ -1243,7 +1243,7 @@ public class Handoffs {
         }
     }
 
-    private static ErrorCode blockedBy(LineInfo line) {
+    static ErrorCode blockedBy(LineInfo line) {
         if (line.lineClosed()
                 || line.prDeleted()
                 || "DELETED".equals(line.prStatus())

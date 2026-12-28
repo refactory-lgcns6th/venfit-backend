@@ -102,20 +102,9 @@ public class RfqTargets {
                 selecting
                         ? select(lineId, choice.vendorId(), choice.evalCandidateId(), buyer)
                         : remove(lineId, choice.vendorId(), buyer);
-        return new ChoiceResult(target == null ? null : target.rfqVendorId(), changeable(lineId));
-    }
-
-    /** 화면에 보여 줄 현재 선택. 초안이 있어도 보내기 전이면 해제할 수 있으므로 함께 준다. */
-    private List<Long> changeable(UUID lineId) {
-        return jdbc.sql(
-                        """
-                        SELECT v.vendor_id FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
-                        WHERE r.tenant_id = ? AND r.purchase_request_line_id = ? AND r.status = 'OPEN'
-                          AND v.sent_at IS NULL AND v.status IN ('SELECTED', 'DRAFT_APPROVAL_WAIT') ORDER BY v.selected_at\
-                        """)
-                .params(access.tenantId(), lineId)
-                .query(Long.class)
-                .list();
+        return new ChoiceResult(
+                target == null ? null : target.rfqVendorId(),
+                selected(lineId).stream().map(RfqTarget::vendorId).toList());
     }
 
     /** 첫 업체를 고를 때 견적요청이 생긴다. 해제했던 업체를 다시 고르면 같은 행을 되돌린다. 회신 기한은 기본값으로 두고 U-050이 바꾼다. */

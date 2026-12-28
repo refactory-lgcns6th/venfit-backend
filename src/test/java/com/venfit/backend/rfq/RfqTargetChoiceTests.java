@@ -145,7 +145,10 @@ class RfqTargetChoiceTests extends RfqApiTest {
         var again = choose(1014, "SELECTED", CANDIDATE);
         assertThat(again.status()).isEqualTo(200);
         assertThat(again.data().path("rfqVendorId").asString()).isEqualTo(draft.rfqVendorId());
-        assertThat(again.data().path("selectedVendorIds").toString()).isEqualTo("[1014]");
+        assertThat(again.data().path("selectedVendorIds").toString()).isEqualTo("[]");
+        var added = choose(1001, "SELECTED", "10000000-0000-4000-8000-000000000032");
+        assertThat(added.data().path("selectedVendorIds").toString()).isEqualTo("[1001]");
+        assertThat(write(RfqRequestTests.PATH, key(), rfqBody(1001L)).status()).isEqualTo(202);
         assertThat(count("rfq_vendor WHERE status = 'DRAFT_APPROVAL_WAIT'")).isEqualTo(1);
         assertThat(approve(draft, key()).data().path("status").asString()).isEqualTo("SUCCEEDED");
     }

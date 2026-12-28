@@ -1,0 +1,97 @@
+package com.venfit.backend.rfq;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.venfit.backend.common.CurrentUser.Role;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+
+/** U-021. 품목행 계산은 PurchaseRequestDetailsTests가 확인한다. */
+class PurchaseRequestDetailApiTests extends RfqApiTest {
+
+    private static final String PATH =
+            "/api/v1/purchase-requests/10000000-0000-4000-8000-000000000001";
+
+    @Test
+    void eachRoleGetsItsOwnFieldsWithTheErpStatus() {
+        ADAPTER.pr = "VDF_APPROVED";
+        var buyer = read(PATH);
+        assertThat(buyer.status()).isEqualTo(200);
+        assertThat(buyer.body().has("meta")).isFalse();
+        assertThat(buyer.data().path("erpDocStatus").asString()).isEqualTo("Approved");
+        assertThat(buyer.data().has("purchaseRequestId")).isTrue();
+        assertThat(ADAPTER.calls.getFirst().token()).isEqualTo("token-P20101");
+
+        login("M20101", Role.REQUESTER);
+        var requester = read(PATH);
+        assertThat(requester.data().path("erpDocStatus").asString()).isEqualTo("Approved");
+        assertThat(requester.data().propertyNames())
+                .containsExactlyInAnyOrder(
+                        "erpPrNo", "status", "erpDocStatus", "stage", "lines", "asOf");
+
+        // 담당 요청이면서 본인 요청이면 담당자 응답이다.
+        jdbc.sql("UPDATE venfit.purchase_request SET requester_emp_no = 'P20101'").update();
+        login("P20101", Role.BUYER, Role.REQUESTER);
+        assertThat(read(PATH).data().has("purchaseRequestId")).isTrue();
+    }
+
+    @Test
+    void savedContentRemainsWhenErpFails() {
+        for (String failure : List.of("DOWN", "FORBIDDEN")) {
+            ADAPTER.pr = failure;
+            var reply = read(PATH);
+            assertThat(reply.status()).isEqualTo(200);
+            assertThat(reply.body().path("meta").toString())
+                    .isEqualTo("{\"partial\":true,\"failedSources\":[\"ERP\"]}");
+            assertThat(reply.data().path("erpDocStatus").isNull()).isTrue();
+            assertThat(reply.data().path("erpPrNo").asString()).isEqualTo("0010001046");
+            assertThat(reply.data().path("lines").size()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void mixedLineStatusesAreNotReportedAsOne() {
+        ADAPTER.pr = "VDF_MIXED";
+        var reply = read(PATH);
+        assertThat(reply.data().path("erpDocStatus").isNull()).isTrue();
+        assertThat(reply.body().has("meta")).isFalse();
+    }
+
+    @Test
+    void doesNotAskErpBeforeRegistrationOrForOthers() {
+        jdbc.sql("UPDATE venfit.purchase_request SET erp_pr_no = NULL, status = 'CONFIRM_WAIT'")
+                .update();
+        var draft = read(PATH);
+        assertThat(draft.status()).isEqualTo(200);
+        assertThat(draft.data().path("erpDocStatus").isNull()).isTrue();
+        assertThat(draft.body().has("meta")).isFalse();
+
+        login("P99999", Role.BUYER);
+        var hidden = read(PATH);
+        var missing = read("/api/v1/purchase-requests/" + UUID.randomUUID());
+        assertThat(hidden.status()).isEqualTo(404);
+        assertThat(missing.status()).isEqualTo(404);
+        assertThat(hidden.body().path("error").path("message"))
+                .isEqualTo(missing.body().path("error").path("message"));
+        assertThat(ADAPTER.calls).isEmpty();
+    }
+
+    @Test
+    void readingAgainChangesNothing() {
+        String before = saved();
+        read(PATH);
+        read(PATH);
+        assertThat(saved()).isEqualTo(before);
+        assertThat(ADAPTER.calls).hasSize(2).allMatch(c -> "GET".equals(c.method()));
+        assertThat(ADAPTER.sent).isEmpty();
+    }
+
+    private String saved() {
+        return value(
+                """
+                SELECT concat_ws('/', (SELECT p.xmin::text || p::text FROM venfit.purchase_request p), (SELECT l.xmin::text || l::text FROM venfit.purchase_request_line l),
+                    (SELECT count(*) FROM venfit.execution), (SELECT count(*) FROM venfit.task_run), (SELECT count(*) FROM venfit.work_record))\
+                """);
+    }
+}

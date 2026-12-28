@@ -5,7 +5,11 @@ import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.Data;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.erpclient.ErpClient;
+import com.venfit.backend.erpclient.ErpClient.PrDetail;
+import com.venfit.backend.erpclient.ErpClient.PrDetailLine;
 import com.venfit.backend.rfq.RfqLines;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -15,21 +19,27 @@ import java.time.OffsetDateTime;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** U-021 구매요청 상세. 저장된 내용만 읽고 아무것도 바꾸지 않는다. */
+/** U-021 구매요청 상세. 읽기만 하고 아무것도 바꾸지 않는다. */
 @Service
 class PurchaseRequestDetails {
 
+    private static final Logger log = LoggerFactory.getLogger(PurchaseRequestDetails.class);
+
     private final Access access;
+    private final ErpClient erp;
     private final JdbcClient jdbc;
     private final JsonMapper json;
 
-    PurchaseRequestDetails(Access access, JdbcClient jdbc, JsonMapper json) {
+    PurchaseRequestDetails(Access access, ErpClient erp, JdbcClient jdbc, JsonMapper json) {
         this.access = access;
+        this.erp = erp;
         this.jdbc = jdbc;
         this.json = json;
     }
@@ -97,6 +107,50 @@ class PurchaseRequestDetails {
             @JsonInclude(JsonInclude.Include.NON_NULL) String erpTransferStatus) {}
 
     private record Header(String erpPrNo, String status, String erpScope) {}
+
+    /** 담당 요청이면 담당자 응답, 본인 요청이기만 하면 요청자 응답이다. ERP를 조회하지 못해도 저장된 내용은 준다. */
+    Data<Object> detail(UUID purchaseRequestId) {
+        Viewer viewer = viewer(purchaseRequestId);
+        String prNo = header(purchaseRequestId).erpPrNo();
+        String erpDocStatus = null;
+        Data.Meta meta = null;
+        if (prNo != null) {
+            try {
+                PrDetail pr = erp.pr(access.erpToken(false), prNo).data();
+                if (!prNo.equals(pr.prNo())) {
+                    throw new IllegalStateException("다른 구매요청의 응답");
+                }
+                erpDocStatus = documentStatus(pr);
+            } catch (RuntimeException e) {
+                log.warn(
+                        "ERP 구매요청 조회 실패 api=A-03 purchaseRequestId={} error={}",
+                        purchaseRequestId,
+                        e instanceof ApiException failure
+                                ? failure.code()
+                                : e.getClass().getSimpleName());
+                meta = new Data.Meta(true, List.of("ERP"));
+            }
+        }
+        return new Data<>(
+                viewer.buyer()
+                        ? buyerDetail(purchaseRequestId, erpDocStatus)
+                        : requesterDetail(purchaseRequestId, erpDocStatus),
+                meta);
+    }
+
+    /** 도담은 문서 상태를, VDF는 품목행 상태를 준다. VDF에서 행마다 다르면 하나로 말할 수 없어 null이다. */
+    private static String documentStatus(PrDetail pr) {
+        if (pr.status() != null) {
+            return pr.status();
+        }
+        var statuses =
+                pr.lines().stream()
+                        .filter(l -> !Boolean.TRUE.equals(l.deleted()))
+                        .map(PrDetailLine::status)
+                        .distinct()
+                        .toList();
+        return statuses.size() == 1 ? statuses.getFirst() : null;
+    }
 
     /** erpDocStatus는 A-03으로 확인한 값이다. 확인하지 못했으면 null을 받는다. */
     RequesterDetail requesterDetail(UUID purchaseRequestId, String erpDocStatus) {

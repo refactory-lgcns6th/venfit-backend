@@ -36,10 +36,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.Assert;
 import tools.jackson.databind.json.JsonMapper;
 
 @Service
@@ -58,6 +62,9 @@ class PrSubmissions {
     private final TransactionTemplate tx;
     private final String erpSystem;
 
+    /** shortcut: 배포 하나가 사업장 하나만 맡음, 여러 사업장을 맡으면 ERP 어댑터 응답으로 받는다(#120). */
+    private final String siteCode;
+
     PrSubmissions(
             Access access,
             JdbcClient jdbc,
@@ -68,7 +75,9 @@ class PrSubmissions {
             RfqLines locks,
             JsonMapper json,
             PlatformTransactionManager transactions,
-            @Value("${venfit.auth.erp}") String erpSystem) {
+            @Value("${venfit.auth.erp}") String erpSystem,
+            @Value("${venfit.erp.site-code}") String siteCode) {
+        Assert.hasText(siteCode, "ERP_SITE_CODE가 필요합니다.");
         this.access = access;
         this.jdbc = jdbc;
         this.erp = erp;
@@ -79,6 +88,32 @@ class PrSubmissions {
         this.json = json;
         this.tx = new TransactionTemplate(transactions);
         this.erpSystem = erpSystem;
+        this.siteCode = siteCode.strip();
+    }
+
+    /** 사업장 없이 등록된 구매요청을 채운다. 비어 있으면 같은 PR 번호가 겹쳐도 DB가 막지 못한다. 이미 겹친 것은 사람이 봐야 하므로 둔다. */
+    @EventListener(ApplicationReadyEvent.class)
+    void fillErpScope() {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.purchase_request p SET erp_scope = :site, updated_at = now()
+                        WHERE p.tenant_id = :tenant AND p.erp_pr_no IS NOT NULL AND p.erp_scope IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM venfit.purchase_request o
+                                          WHERE o.tenant_id = p.tenant_id AND o.erp_pr_no = p.erp_pr_no AND o.purchase_request_id <> p.purchase_request_id
+                                            AND COALESCE(o.erp_scope, :site) = :site)
+                        """)
+                .param("site", siteCode)
+                .param("tenant", access.tenantId())
+                .update();
+        int left =
+                jdbc.sql(
+                                "SELECT count(*) FROM venfit.purchase_request WHERE tenant_id = ? AND erp_pr_no IS NOT NULL AND erp_scope IS NULL")
+                        .param(access.tenantId())
+                        .query(Integer.class)
+                        .single();
+        if (left > 0) {
+            log.warn("같은 ERP PR 번호가 겹쳐 사업장을 채우지 못한 구매요청 count={}", left);
+        }
     }
 
     record Submitted(UUID executionId, String status) {}
@@ -389,7 +424,7 @@ class PrSubmissions {
         return new PrCreate(requester, lines.stream().map(Line::erpLine).toList());
     }
 
-    /** ERP가 돌려준 품목행이 모두 맞을 때만 등록을 확정한다. */
+    /** ERP가 돌려준 품목행이 모두 맞고 다른 구매요청의 PR 번호가 아닐 때만 등록을 확정한다. */
     private boolean confirm(
             UUID id,
             String requester,
@@ -401,7 +436,12 @@ class PrSubmissions {
         if (!present(prNo) || refs.size() != lines.size()) {
             return false;
         }
-        registered(id, requester, executionId, prNo, lines, refs);
+        try {
+            registered(id, requester, executionId, prNo, lines, refs);
+        } catch (DuplicateKeyException e) {
+            log.error("다른 구매요청에 저장된 ERP PR 번호를 받음 purchaseRequestId={}", id);
+            return false;
+        }
         return true;
     }
 
@@ -419,11 +459,11 @@ class PrSubmissions {
             }
             jdbc.sql(
                             """
-                            UPDATE venfit.purchase_request SET erp_pr_no = ?, status = 'REGISTERED',
+                            UPDATE venfit.purchase_request SET erp_pr_no = ?, erp_scope = ?, status = 'REGISTERED',
                                 wait_kind = NULL, wait_reason = NULL, updated_at = now()
                             WHERE tenant_id = ? AND purchase_request_id = ?
                             """)
-                    .params(prNo, access.tenantId(), id)
+                    .params(prNo, siteCode, access.tenantId(), id)
                     .update();
             for (Line line : lines) {
                 jdbc.sql(

@@ -95,6 +95,7 @@
 | `TENANT_ID` | 고객사 번호(UUID) |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | 로그인 서버의 발급자 주소와 클라이언트 |
 | `ERP_TYPE` | 연동한 ERP(`VDF`, `DODAM`). 어댑터와 같은 값. 기본값 `VDF` |
+| `ERP_SITE_CODE` | 이 설치본이 맡는 사업장 하나. 어댑터와 같은 값이며 VDF는 `Plant`. 없으면 서버가 뜨지 않는다 |
 | `SVC_ERP_VDF_READ_CLIENT_SECRET`, `SVC_ERP_DODAM_READ_CLIENT_SECRET` | 조회 전용 계정의 비밀 값. 연동한 ERP의 것이 없으면 서버가 뜨지 않는다 |
 | `PUBLIC_BASE_URL` | 브라우저가 보는 벤핏 주소. 예: `https://localhost:8000`. 로그인 서버에 등록된 주소여야 한다 |
 | `SESSION_ENCRYPTION_KEY` | `openssl rand -base64 32`로 만든 값. 모든 파드가 같아야 하고, 바꾸면 모두 다시 로그인한다 |

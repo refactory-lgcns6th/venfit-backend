@@ -57,9 +57,9 @@ public class FakeAdapter {
     /** A-11의 상태 */
     volatile String result;
 
-    volatile boolean supplierDown;
-    volatile boolean registered;
-    volatile boolean tradable;
+    public volatile boolean supplierDown;
+    public volatile boolean registered;
+    public volatile boolean tradable;
     volatile String otherEmail;
     public volatile boolean contactDirectorySupported;
 

@@ -1,0 +1,29 @@
+package com.venfit.backend.common;
+
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+
+/** 이 도구를 부를 수 있는 에이전트(API 명세 '에이전트 도구 API'의 호출 에이전트). 적지 않은 도구는 아무도 부를 수 없다. */
+@Target(ElementType.METHOD)
+@Retention(RetentionPolicy.RUNTIME)
+public @interface ToolCallers {
+
+    Agent[] value();
+
+    /** X-Agent-Id의 값은 소문자다. 앞의 일곱은 venfit-agent의 roles.py와 같다. */
+    enum Agent {
+        REQUESTER,
+        BUYER,
+        INTAKE,
+        RECOMMENDATION,
+        METADATA,
+        QUOTATION,
+        NEGOTIATION,
+        /** ERP 전송 워크플로 */
+        HANDOFF,
+        /** 이벤트 처리기 */
+        EVENT
+    }
+}

@@ -51,12 +51,12 @@ class SignalPermissionTests extends RfqApiTest {
         assertThat(
                         jdbc.sql(
                                         """
-                                        SELECT (detail ->> 'version') || (detail ->> 'status') FROM venfit.work_record
+                                        SELECT concat_ws(' ', detail ->> 'config_key', detail ->> 'previous_version', detail ->> 'version', detail ->> 'status') FROM venfit.work_record
                                         WHERE kind = 'CONFIG_CHANGED' AND target_type = 'APP_CONFIG' AND actor = 'A00001' ORDER BY work_record_id
                                         """)
                                 .query(String.class)
                                 .list())
-                .containsExactly("1APPROVED", "2WITHDRAWN");
+                .containsExactly("signal/consent 0 1 APPROVED", "signal/consent 1 2 WITHDRAWN");
         assertThat(
                         value(
                                 "SELECT count(DISTINCT (detail ->> 'request_id')::uuid) FROM venfit.work_record WHERE kind = 'CONFIG_CHANGED'"))

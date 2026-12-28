@@ -101,10 +101,11 @@ class SignalPermission {
                             """
                             INSERT INTO venfit.work_record (tenant_id, kind, actor_kind, actor, target_type, target_id, detail)
                             VALUES (:tenant, 'CONFIG_CHANGED', 'USER', :admin, 'APP_CONFIG', :target,
-                                    jsonb_build_object('version', :version::int, 'status', :status::text, 'decidedAt', :now::text, 'request_id', gen_random_uuid()))
+                                    jsonb_build_object('config_key', :key::text, 'previous_version', :version::int - 1, 'version', :version::int, 'status', :status::text, 'decidedAt', :now::text, 'request_id', gen_random_uuid()))
                             """)
                     .param("tenant", access.tenantId())
                     .param("admin", admin)
+                    .param("key", KEY)
                     .param("target", TARGET)
                     .param("version", saved.version())
                     .param("status", status)

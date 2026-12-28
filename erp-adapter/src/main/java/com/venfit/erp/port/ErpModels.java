@@ -42,6 +42,7 @@ public final class ErpModels {
 
     public record PrDetail(
             String prNo,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String buyerEmpNo,
             @JsonInclude(JsonInclude.Include.NON_NULL) String status,
             List<PrDetailLine> lines,
             @JsonInclude(JsonInclude.Include.NON_NULL) ClosedInfo closed,

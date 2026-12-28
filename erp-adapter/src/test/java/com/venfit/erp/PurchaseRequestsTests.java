@@ -72,6 +72,8 @@ class PurchaseRequestsTests {
             "BaseUnit":"EA","DeliveryDate":"2027-01-22T00:00:00Z"}
             """;
 
+    private static final String SECOND_ROW = ROW.replace("00001", "00002");
+
     private static HttpServer erp;
     private static final List<String> calls = new CopyOnWriteArrayList<>();
     private static final List<String> postBodies = new CopyOnWriteArrayList<>();
@@ -97,6 +99,10 @@ class PurchaseRequestsTests {
         BAD_RESPONSE,
         FAILED,
         APPROVED,
+        BUYER,
+        BUYER_BLANK,
+        BUYER_DIFFERENT,
+        BUYER_PARTIAL,
         DELETED,
         ONE_DELETED,
         ONE_DELETED_REST_WAITING,
@@ -184,6 +190,11 @@ class PurchaseRequestsTests {
                             case DATE_DIFFERENT ->
                                     ROW + "," + EXTRA_ROW.replace("2027-01-22", "2027-01-23");
                             case APPROVED -> ROW.replace("Awaiting Approval", "Approved");
+                            case BUYER -> buyer(ROW + "," + SECOND_ROW, "P20101");
+                            case BUYER_BLANK -> buyer(ROW, "");
+                            case BUYER_DIFFERENT ->
+                                    buyer(ROW, "P20101") + "," + buyer(SECOND_ROW, "P20102");
+                            case BUYER_PARTIAL -> buyer(ROW, "P20101") + "," + SECOND_ROW;
                             case DELETED ->
                                     ROW.replace("Awaiting Approval", "Approved")
                                             .replace("\"IsDeleted\":\"\"", "\"IsDeleted\":\"X\"");
@@ -275,6 +286,11 @@ class PurchaseRequestsTests {
                 default -> send(ex, 500, "{}");
             }
         }
+    }
+
+    private static String buyer(String row, String empNo) {
+        return row.replace(
+                "\"BaseUnit\"", "\"YY1_ResponsibleBuyer\":\"" + empNo + "\",\"BaseUnit\"");
     }
 
     private static void send(HttpExchange ex, int status, String content) throws IOException {
@@ -490,6 +506,25 @@ class PurchaseRequestsTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.erpCondition.ready").value(false))
                 .andExpect(jsonPath("$.data.erpCondition.reason").value("NOT_APPROVED"));
+    }
+
+    @Test
+    void returnsTheBuyerOnlyWhenEveryLineHasTheSameOne() throws Exception {
+        scenario = Scenario.BUYER;
+        detail(NUMBER)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.buyerEmpNo").value("P20101"));
+        for (var unknown :
+                List.of(
+                        Scenario.APPROVED,
+                        Scenario.BUYER_BLANK,
+                        Scenario.BUYER_DIFFERENT,
+                        Scenario.BUYER_PARTIAL)) {
+            scenario = unknown;
+            detail(NUMBER)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.buyerEmpNo").doesNotExist());
+        }
     }
 
     @Test

@@ -106,6 +106,34 @@ class PurchaseRequestDetailApiTests extends RfqApiTest {
         assertThat(ADAPTER.sent).isEmpty();
     }
 
+    /** U-034 */
+    @Test
+    void approvalsGiveTheLatestVersionToApprove() {
+        Draft draft = draft();
+        var reply = read("/api/v1/approvals?type=RFQ_MAIL");
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(reply.data().size()).isEqualTo(1);
+        var item = reply.data().path(0);
+        assertThat(item.propertyNames())
+                .containsExactlyInAnyOrder(
+                        "type",
+                        "draftId",
+                        "purchaseRequestLineId",
+                        "vendorId",
+                        "vendorName",
+                        "versionNo",
+                        "payloadHash",
+                        "dueAt",
+                        "createdAt");
+        assertThat(item.path("draftId").asString()).isEqualTo(draft.draftId());
+        assertThat(item.path("payloadHash").asString()).isEqualTo(draft.hash());
+        assertThat(read("/api/v1/approvals?type=NEGO_TARGET").data().size()).isZero();
+
+        var wrong = read("/api/v1/approvals?type=ALL");
+        assertThat(wrong.status()).isEqualTo(400);
+        assertThat(wrong.code()).isEqualTo("INVALID_QUERY");
+    }
+
     private String saved() {
         return value(
                 """

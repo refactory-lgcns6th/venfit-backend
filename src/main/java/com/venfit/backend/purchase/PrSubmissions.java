@@ -437,7 +437,7 @@ class PrSubmissions {
             return false;
         }
         try {
-            registered(id, requester, executionId, prNo, lines, refs);
+            registered(id, requester, executionId, prNo, buyer(id, prNo), lines, refs);
         } catch (DuplicateKeyException e) {
             log.error("다른 구매요청에 저장된 ERP PR 번호를 받음 purchaseRequestId={}", id);
             return false;
@@ -445,11 +445,25 @@ class PrSubmissions {
         return true;
     }
 
+    /** 담당 구매자를 몰라도 등록은 끝나야 하므로 조회에 실패하면 null이다. */
+    private String buyer(UUID id, String prNo) {
+        try {
+            PrDetail detail = erp.pr(access.erpToken(false), prNo).data();
+            return detail != null && prNo.equals(detail.prNo()) && present(detail.buyerEmpNo())
+                    ? detail.buyerEmpNo()
+                    : null;
+        } catch (RuntimeException e) {
+            logFailure("A-03", id, e);
+            return null;
+        }
+    }
+
     private void registered(
             UUID id,
             String requester,
             UUID executionId,
             String prNo,
+            String buyerEmpNo,
             List<Line> lines,
             Map<Integer, String> refs) {
         tx.executeWithoutResult(status -> {
@@ -460,10 +474,11 @@ class PrSubmissions {
             jdbc.sql(
                             """
                             UPDATE venfit.purchase_request SET erp_pr_no = ?, erp_scope = ?, status = 'REGISTERED',
+                                buyer_emp_no = COALESCE(?, buyer_emp_no),
                                 wait_kind = NULL, wait_reason = NULL, updated_at = now()
                             WHERE tenant_id = ? AND purchase_request_id = ?
                             """)
-                    .params(prNo, siteCode, access.tenantId(), id)
+                    .params(prNo, siteCode, buyerEmpNo, access.tenantId(), id)
                     .update();
             for (Line line : lines) {
                 jdbc.sql(

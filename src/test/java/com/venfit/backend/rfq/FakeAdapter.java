@@ -79,6 +79,10 @@ public class FakeAdapter {
     public volatile boolean dodam;
 
     volatile String pr;
+
+    /** A-03의 담당 구매자. null이면 주지 않는다. */
+    public volatile String buyerEmpNo;
+
     volatile boolean losePrRequest;
     volatile boolean prLookupDown;
     volatile boolean losePrResponse;
@@ -146,6 +150,7 @@ public class FakeAdapter {
         contactDirectorySupported = true;
         dodam = false;
         pr = "APPROVED";
+        buyerEmpNo = "P20101";
         losePrRequest = false;
         prLookupDown = false;
         losePrResponse = false;
@@ -279,6 +284,7 @@ public class FakeAdapter {
                                 last,
                                 LINES.replace("\"00001\"", "\"00001\",\"deleted\":true"),
                                 "{\"ready\":false,\"reason\":\"DELETED\"}");
+                case "OTHER_PR" -> pr(ex, "0010009999", LINES, "{\"ready\":true}");
                 case "NO_LINE" -> pr(ex, last, "", "{\"ready\":true}");
                 case "VDF_MIXED" ->
                         pr(
@@ -344,12 +350,13 @@ public class FakeAdapter {
         }
     }
 
-    private static void pr(HttpExchange ex, String prNo, String lines, String condition)
+    private void pr(HttpExchange ex, String prNo, String lines, String condition)
             throws IOException {
         data(
                 ex,
                 "{\"prNo\":\""
                         + prNo
+                        + (buyerEmpNo == null ? "" : "\",\"buyerEmpNo\":\"" + buyerEmpNo)
                         + "\",\"lines\":["
                         + lines
                         + "],\"erpCondition\":"

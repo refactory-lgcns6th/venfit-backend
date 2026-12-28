@@ -45,8 +45,11 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
     @Autowired Tasks tasks;
     @Autowired PlatformTransactionManager transactions;
 
-    @Test
-    void registrationPublishesAndRegistersTheRecommendationOnce() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "P20101")
+    void registrationPublishesAndRegistersTheRecommendationOnce(String buyer) {
+        ADAPTER.buyerEmpNo = buyer;
         submitDraft();
         String envelope = value("SELECT payload::text FROM venfit.task_run WHERE task = 'PUBLISH'");
         assertThat(json.readTree(envelope).path("eventId").asString()).isNotBlank();
@@ -65,7 +68,9 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                         assertThat(
                                         count(
                                                 "conversation WHERE session_key = '0010001046-00001' AND emp_no = 'P20101'"))
-                                .isEqualTo(1);
+                                .isEqualTo(buyer == null ? 0 : 1);
+                        assertThat(count("conversation WHERE channel = 'BUYER'"))
+                                .isEqualTo(buyer == null ? 0 : 1);
                         assertThat(
                                         count(
                                                 "task_run t JOIN venfit.eval_run e ON t.payload ->> 'evalRunId' = e.eval_run_id::text WHERE t.task = 'VENDOR_RECOMMEND' AND t.status = 'PENDING'"))
@@ -199,7 +204,7 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
         jdbc.sql(
                         """
                         UPDATE venfit.purchase_request SET status = 'CONFIRM_WAIT', request_key = NULL, erp_pr_no = NULL,
-                            registered_at = NULL
+                            registered_at = NULL, buyer_emp_no = NULL
                         """)
                 .update();
         jdbc.sql(

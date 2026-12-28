@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class PrSubmissionTests extends RfqApiTest {
 
@@ -20,7 +22,7 @@ class PrSubmissionTests extends RfqApiTest {
         jdbc.sql(
                         """
                         UPDATE venfit.purchase_request SET status = 'CONFIRM_WAIT', request_key = NULL,
-                            erp_pr_no = NULL, erp_scope = NULL, registered_at = NULL
+                            erp_pr_no = NULL, erp_scope = NULL, registered_at = NULL, buyer_emp_no = NULL
                         """)
                 .update();
         jdbc.sql(
@@ -62,9 +64,27 @@ class PrSubmissionTests extends RfqApiTest {
                                 "task_run WHERE task = 'PUBLISH' AND payload ->> 'type' = 'pr.registered'"))
                 .isEqualTo(1);
 
+        String recommendation = "/api/v1/purchase-request-lines/" + lineId + "/recommendation";
+        String choices = "/api/v1/purchase-request-lines/" + lineId + "/rfq-target-choices";
+        login("P99999", Role.BUYER);
+        assertThat(read(PR).status()).isEqualTo(404);
+        assertThat(read(recommendation).status()).isEqualTo(404);
+        assertThat(
+                        write(
+                                        choices,
+                                        null,
+                                        Map.of(
+                                                "vendorId",
+                                                1014,
+                                                "action",
+                                                "SELECTED",
+                                                "evalCandidateId",
+                                                "10000000-0000-4000-8000-000000000031"))
+                                .status())
+                .isEqualTo(404);
+
         login("P20101", Role.BUYER);
         assertThat(read(PR).data().path("erpScope").asString()).isEqualTo("IC");
-        String recommendation = "/api/v1/purchase-request-lines/" + lineId + "/recommendation";
         assertThat(read(recommendation).data().path("runs").get(0).path("vendors").size()).isZero();
         completeMockRecommendation();
         var resultAfterAgent = read(recommendation);
@@ -85,7 +105,7 @@ class PrSubmissionTests extends RfqApiTest {
         var vendor = run.path("vendors").get(0);
         var chosen =
                 write(
-                        "/api/v1/purchase-request-lines/" + lineId + "/rfq-target-choices",
+                        choices,
                         null,
                         Map.of(
                                 "vendorId",
@@ -102,6 +122,35 @@ class PrSubmissionTests extends RfqApiTest {
                 .update();
         assertThat(read(recommendation).data().path("runs").get(0).path("fallbackAckAt").asString())
                 .isEqualTo("2026-12-27T01:02:03.000000Z");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "APPROVED,",
+        "APPROVED,' '",
+        "DOWN,P20101",
+        "FORBIDDEN,P20101",
+        "OTHER_PR,P20101",
+    })
+    void registersWithoutBuyerWhenErpDoesNotTellIt(String pr, String buyer) {
+        ADAPTER.pr = pr;
+        ADAPTER.buyerEmpNo = buyer;
+        assertThat(submit(key(), 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests/0010001046")).isEqualTo(1);
+        assertThat(count("purchase_request WHERE status = 'REGISTERED' AND buyer_emp_no IS NULL"))
+                .isEqualTo(1);
+        assertThat(count("task_run WHERE task = 'PUBLISH'")).isEqualTo(1);
+    }
+
+    @Test
+    void keepsTheSavedBuyerWhenErpDoesNotTellIt() {
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P20102'").update();
+        ADAPTER.pr = "DOWN";
+        assertThat(submit(key(), 1).status()).isEqualTo(202);
+        assertThat(
+                        count(
+                                "purchase_request WHERE status = 'REGISTERED' AND buyer_emp_no = 'P20102'"))
+                .isEqualTo(1);
     }
 
     @Test
@@ -171,6 +220,8 @@ class PrSubmissionTests extends RfqApiTest {
         ADAPTER.partialPrLookup = false;
         var recovered = read(PR + "/submission");
         assertThat(recovered.data().path("status").asString()).isEqualTo("REGISTERED");
+        assertThat(value("SELECT buyer_emp_no FROM venfit.purchase_request")).isEqualTo("P20101");
+        assertThat(count("task_run WHERE task = 'PUBLISH'")).isEqualTo(1);
         assertThat(recovered.data().path("lines").get(0).path("purchaseRequestLineId").asString())
                 .isEqualTo(LINE);
         assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
@@ -215,6 +266,7 @@ class PrSubmissionTests extends RfqApiTest {
         assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
 
         assertThat(submit(originalKey, 1).data()).isEqualTo(first.data());
+        assertThat(value("SELECT buyer_emp_no FROM venfit.purchase_request")).isEqualTo("P20101");
         assertThat(read(PR + "/submission").data().path("status").asString())
                 .isEqualTo("REGISTERED");
         assertThat(ADAPTER.registeredPrKey).isEqualTo(originalKey);

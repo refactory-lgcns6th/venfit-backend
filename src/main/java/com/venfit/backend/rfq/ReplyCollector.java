@@ -24,14 +24,14 @@ import tools.jackson.databind.node.ObjectNode;
 
 /** 회신 수집(RFQ-04, OPS-02). 메일 저장과 커서 전진은 한 트랜잭션이다. */
 @Service
-class ReplyCollector {
+public class ReplyCollector {
 
     private static final Logger log = LoggerFactory.getLogger(ReplyCollector.class);
     private static final String SYSTEM = "SYSTEM";
     private static final String NO_SUCH_REQUEST = "0".repeat(32);
 
     /** 업체 v가 후보인, 아직 연결하지 않은 회신이 있는지 보는 SQL 조건. 단서가 충돌한 후보는 담당자가 풀 방법이 없을 수 있어 뺀다. */
-    static final String UNLINKED =
+    public static final String UNLINKED =
             " "
                     + """
                     EXISTS (SELECT 1 FROM venfit.mail_message u CROSS JOIN LATERAL jsonb_array_elements(u.candidate_bindings) b

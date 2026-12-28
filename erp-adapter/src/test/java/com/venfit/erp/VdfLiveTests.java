@@ -154,7 +154,7 @@ class VdfLiveTests {
                 "{\"found\":false}");
         String detail =
                 """
-                {"prNo":"%s","lines":[{"lineNo":"00001","itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
+                {"prNo":"%s","buyerEmpNo":"P20101","lines":[{"lineNo":"00001","itemCode":"MAT-100110","itemName":"글라스 리프트 핀",
                 "qty":"2.000","unit":"EA","desiredDate":"%s","status":"%%s"}],"updatedAt":null,"erpCondition":%%s}
                 """
                         .formatted(number, due);

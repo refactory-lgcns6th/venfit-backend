@@ -16,6 +16,7 @@ import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -27,6 +28,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
@@ -45,8 +47,11 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
     @Autowired Tasks tasks;
     @Autowired PlatformTransactionManager transactions;
 
-    @Test
-    void registrationPublishesAndRegistersTheRecommendationOnce() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "P20101")
+    void registrationPublishesAndRegistersTheRecommendationOnce(String buyer) {
+        ADAPTER.buyerEmpNo = buyer;
         submitDraft();
         String envelope = value("SELECT payload::text FROM venfit.task_run WHERE task = 'PUBLISH'");
         assertThat(json.readTree(envelope).path("eventId").asString()).isNotBlank();
@@ -65,7 +70,9 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                         assertThat(
                                         count(
                                                 "conversation WHERE session_key = '0010001046-00001' AND emp_no = 'P20101'"))
-                                .isEqualTo(1);
+                                .isEqualTo(buyer == null ? 0 : 1);
+                        assertThat(count("conversation WHERE channel = 'BUYER'"))
+                                .isEqualTo(buyer == null ? 0 : 1);
                         assertThat(
                                         count(
                                                 "task_run t JOIN venfit.eval_run e ON t.payload ->> 'evalRunId' = e.eval_run_id::text WHERE t.task = 'VENDOR_RECOMMEND' AND t.status = 'PENDING'"))
@@ -82,6 +89,97 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                         assertThat(count("eval_run")).isEqualTo(1);
                     });
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"FILL_FIRST", "EVENT_FIRST", "TOGETHER"})
+    void lateBuyerGetsOneConversationWhateverTheEventOrder(String order) {
+        ADAPTER.buyerEmpNo = null;
+        submitDraft();
+        ADAPTER.buyerEmpNo = "P20101";
+        try (SqsClient sqs = queue()) {
+            withQueue(
+                    sqs,
+                    url -> {
+                        var workflow =
+                                new PrRegisteredWorkflow(
+                                        access, jdbc, tasks, transactions, json, sqs, url, "VDF");
+                        Runnable fill =
+                                () -> assertThat(read(PR + "/submission").status()).isEqualTo(200);
+                        workflow.publish();
+                        switch (order) {
+                            case "FILL_FIRST" -> {
+                                fill.run();
+                                workflow.consume();
+                            }
+                            case "EVENT_FIRST" -> {
+                                workflow.consume();
+                                assertThat(count("conversation WHERE channel = 'BUYER'")).isZero();
+                                fill.run();
+                            }
+                            default -> together(workflow::consume, fill);
+                        }
+                        assertThat(
+                                        count(
+                                                "conversation WHERE session_key = '0010001046-00001' AND emp_no = 'P20101'"))
+                                .isEqualTo(1);
+                        assertThat(count("conversation WHERE channel = 'BUYER'")).isEqualTo(1);
+                        assertThat(count("task_run WHERE task = 'PUBLISH'")).isEqualTo(1);
+                        assertThat(count("task_run WHERE task = 'VENDOR_RECOMMEND'")).isEqualTo(1);
+                    });
+        }
+    }
+
+    @Test
+    void opensConversationsOnlyForOpenLinesOfAnExistingRequest() {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text,
+                            erp_item_code, line_status, erp_line_ref, closed_at)
+                        SELECT tenant_id, purchase_request_id, n, raw_text, erp_item_code, 'REGISTERED', '0000' || n,
+                            CASE WHEN n = 3 THEN now() END
+                        FROM venfit.purchase_request_line, generate_series(2, 3) n WHERE purchase_request_line_id = ?::uuid
+                        """)
+                .param(LINE)
+                .update();
+        UUID request = UUID.fromString("10000000-0000-4000-8000-000000000001");
+        jdbc.sql("UPDATE venfit.purchase_request SET deleted_at = now()").update();
+        PrRegisteredWorkflow.openBuyerConversations(jdbc, access.tenantId(), request);
+        assertThat(count("conversation WHERE channel = 'BUYER'")).isZero();
+
+        jdbc.sql("UPDATE venfit.purchase_request SET deleted_at = NULL").update();
+        for (int i = 0; i < 2; i++) {
+            PrRegisteredWorkflow.openBuyerConversations(jdbc, access.tenantId(), request);
+            assertThat(
+                            jdbc.sql(
+                                            "SELECT session_key FROM venfit.conversation WHERE channel = 'BUYER' ORDER BY 1")
+                                    .query(String.class)
+                                    .list())
+                    .containsExactly("0010001046-00001", "0010001046-00002");
+        }
+    }
+
+    /** 구매요청 행을 잡아 두고 둘 다 그 잠금을 기다리는 것을 확인한 뒤 놓는다. */
+    private void together(Runnable first, Runnable second) {
+        List<CompletableFuture<Void>> calls =
+                new TransactionTemplate(transactions)
+                        .execute(status -> {
+                            jdbc.sql("SELECT 1 FROM venfit.purchase_request FOR UPDATE")
+                                    .query(Integer.class)
+                                    .list();
+                            var started =
+                                    List.of(
+                                            CompletableFuture.runAsync(first),
+                                            CompletableFuture.runAsync(second));
+                            await().pollInSameThread()
+                                    .atMost(Duration.ofSeconds(20))
+                                    .until(() ->
+                                            count(
+                                                            "purchase_request, pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                                                    == 2);
+                            return started;
+                        });
+        calls.forEach(CompletableFuture::join);
     }
 
     @ParameterizedTest
@@ -199,7 +297,7 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
         jdbc.sql(
                         """
                         UPDATE venfit.purchase_request SET status = 'CONFIRM_WAIT', request_key = NULL, erp_pr_no = NULL,
-                            registered_at = NULL
+                            registered_at = NULL, buyer_emp_no = NULL
                         """)
                 .update();
         jdbc.sql(

@@ -2010,9 +2010,15 @@ public class Handoffs {
                     && !TransferDrafts.wrongInErp(jdbc, draftId, context)) {
                 newDraftStatus = "DONE";
             }
-            // 모두 접수됐어도 그사이 새 회신이 왔으면 담당자가 정정하거나 그 업체를 뺄 때까지 열어 둔다.
-            else if (anyCorrection || allReceivedAndMatched) {
+            // 앞 묶음에서 다르게 접수된 업체가 남았으면 모두 접수됐어도 정정해야 한다.
+            else if (anyCorrection
+                    || (allReceivedAndMatched
+                            && TransferDrafts.wrongInErp(jdbc, draftId, context))) {
                 newDraftStatus = "CORRECTION_WAIT";
+            }
+            // 그사이 새 회신이 왔으면 담당자가 반영하거나 그 업체를 뺄 때까지 열어 둔다. 끝난 뒤에 온 회신은 묶음을 다시 열지 않는다.
+            else if (allReceivedAndMatched) {
+                newDraftStatus = "DONE".equals(prevDraftStatus) ? "DONE" : "REPLY_REVIEW_WAIT";
             } else if (anyReceived) {
                 newDraftStatus = "PARTIAL";
             } else {
@@ -2024,7 +2030,7 @@ public class Handoffs {
                                     """
                                     SELECT EXISTS (SELECT 1 FROM venfit.draft
                                     WHERE purchase_request_line_id = (SELECT purchase_request_line_id FROM venfit.draft WHERE draft_id = ?) AND kind = 'ERP_TRANSFER'
-                                      AND draft_id <> ? AND status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT'))\
+                                      AND draft_id <> ? AND status IN ('WRITING', 'APPROVAL_WAIT', 'EXECUTING', 'PARTIAL', 'CORRECTION_WAIT', 'REPLY_REVIEW_WAIT'))\
                                     """)
                             .params(draftId, draftId)
                             .query(Boolean.class)

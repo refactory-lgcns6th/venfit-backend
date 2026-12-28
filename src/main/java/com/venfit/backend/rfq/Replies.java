@@ -386,8 +386,7 @@ public class Replies {
                 .text();
     }
 
-    /** T-15. 이 견적요청에 연결된 회신만 준다. */
-    @Transactional(readOnly = true)
+    /** T-15. 이 견적요청에 연결된 회신만 준다. 저장소에서 원문을 읽는 동안 DB 연결을 잡지 않게 트랜잭션을 열지 않는다. */
     List<ToolReply> forAgent(
             UUID headerLineId, UUID rfqId, UUID rfqVendorId, OffsetDateTime since) {
         UUID lineId = lines.ofRfq(rfqId);
@@ -434,10 +433,33 @@ public class Replies {
     private record Linked(String processStatus, String replyType, String attachments) {}
 
     /** T-31 */
-    @Transactional
     Classified classify(UUID headerLineId, UUID mailMessageId) {
+        linkedLines(headerLineId, mailMessageId);
+        Linked mail = linked(mailMessageId, "");
+        if (mail.replyType() != null) {
+            return new Classified(mailMessageId, mail.replyType());
+        }
+        // 저장소가 느려도 잠금을 쥐고 기다리지 않게 원문을 먼저 읽는다. 받은 원문은 바뀌지 않는다.
+        // shortcut: 허용된 PDF나 본문의 낱말로 QUOTE와 OTHER만 가른다. 분류 주체가 정해지면 나머지 종류까지 그 결과를 쓴다.
+        boolean pdf = attachments(mail.attachments()).stream().anyMatch(Attachment::allowed);
+        String type = pdf || quoteWords(bodyText(mailMessageId)) ? "QUOTE" : "OTHER";
+        return tx.execute(t -> classify(headerLineId, mailMessageId, type));
+    }
+
+    private Classified classify(UUID headerLineId, UUID mailMessageId, String type) {
         // 연결(U-062)·선정과 같은 순서로 메일함 → 품목행 → 메일을 잠근다. 회신 하나가 여러 품목행에 연결될 수 있다.
         collector.lockMailbox();
+        linkedLines(headerLineId, mailMessageId).forEach(lines::lock);
+        Linked mail = linked(mailMessageId, " FOR UPDATE");
+        if (mail.replyType() != null) {
+            return new Classified(mailMessageId, mail.replyType());
+        }
+        classified(mailMessageId, type);
+        return new Classified(mailMessageId, type);
+    }
+
+    /** 이 회신이 연결된 품목행. 부른 품목행이 없으면 404다. */
+    private List<UUID> linkedLines(UUID headerLineId, UUID mailMessageId) {
         var linkedLines =
                 jdbc.sql(
                                 """
@@ -452,13 +474,17 @@ public class Replies {
         if (!linkedLines.contains(headerLineId)) {
             throw RfqLines.notFound();
         }
-        linkedLines.forEach(lines::lock);
+        return linkedLines;
+    }
+
+    private Linked linked(UUID mailMessageId, String lock) {
         Linked mail =
                 jdbc.sql(
                                 """
                                 SELECT process_status, reply_type, attachments FROM venfit.mail_message
-                                WHERE mail_message_id = ? AND tenant_id = ? AND direction = 'IN' FOR UPDATE\
-                                """)
+                                WHERE mail_message_id = ? AND tenant_id = ? AND direction = 'IN'\
+                                """
+                                        + lock)
                         .params(mailMessageId, access.tenantId())
                         .query(Linked.class)
                         .optional()
@@ -466,14 +492,7 @@ public class Replies {
         if (!"LINKED".equals(mail.processStatus())) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "견적요청에 연결된 회신만 분류할 수 있습니다.");
         }
-        if (mail.replyType() != null) {
-            return new Classified(mailMessageId, mail.replyType());
-        }
-        // shortcut: 허용된 PDF나 본문의 낱말로 QUOTE와 OTHER만 가른다. 분류 주체가 정해지면 나머지 종류까지 그 결과를 쓴다.
-        boolean pdf = attachments(mail.attachments()).stream().anyMatch(Attachment::allowed);
-        String type = pdf || quoteWords(bodyText(mailMessageId)) ? "QUOTE" : "OTHER";
-        classified(mailMessageId, type);
-        return new Classified(mailMessageId, type);
+        return mail;
     }
 
     /** 견적은 견적 쪽으로 넘기고, 질문은 연결된 업체에 담당자 답변이 필요하다고 표시한다. */

@@ -40,6 +40,8 @@ public class FakeAdapter {
                     new String[] {"V16", "sales@v16.example"});
 
     private static final String LINES = "{\"lineNo\":\"00001\"},{\"lineNo\":\"00002\"}";
+    private static final String PR_RECEIPT =
+            "{\"prNo\":\"0010001046\",\"lines\":[{\"lineNo\":\"00001\",\"itemCode\":\"MAT-100110\"}]}";
 
     public final List<Call> calls = new CopyOnWriteArrayList<>();
 
@@ -67,6 +69,14 @@ public class FakeAdapter {
     public volatile boolean dodam;
 
     volatile String pr;
+    volatile boolean losePrRequest;
+    volatile boolean prLookupDown;
+    volatile boolean losePrResponse;
+    volatile boolean partialPrLookup;
+    volatile boolean rejectPr;
+    volatile boolean refusePrToken;
+    volatile boolean brokenPrResponse;
+    volatile String registeredPrKey;
     volatile String failRaw;
     volatile boolean inboxDown;
     volatile String submissionsJson;
@@ -120,6 +130,14 @@ public class FakeAdapter {
         contactDirectorySupported = true;
         dodam = false;
         pr = "APPROVED";
+        losePrRequest = false;
+        prLookupDown = false;
+        losePrResponse = false;
+        partialPrLookup = false;
+        rejectPr = false;
+        refusePrToken = false;
+        brokenPrResponse = false;
+        registeredPrKey = null;
         failRaw = null;
         inboxDown = false;
         submissionsJson = "{\"results\":[]}";
@@ -182,6 +200,36 @@ public class FakeAdapter {
             if (forbidden.contains(
                     ex.getRequestHeaders().getFirst("X-ERP-Access-Token").replace("token-", ""))) {
                 error(ex, 403, "ERP_FORBIDDEN");
+            } else if ("POST".equals(ex.getRequestMethod())) {
+                if (rejectPr) {
+                    error(ex, 422, "VALIDATION_FAILED");
+                } else if (refusePrToken) {
+                    error(ex, 401, "AUTH_REQUIRED");
+                } else if (losePrRequest) {
+                    error(ex, 503, "ERP_UNAVAILABLE");
+                } else {
+                    registeredPrKey = ex.getRequestHeaders().getFirst("Idempotency-Key");
+                    if (losePrResponse) {
+                        error(ex, 503, "ERP_UNAVAILABLE");
+                    } else if (brokenPrResponse) {
+                        reply(
+                                ex,
+                                200,
+                                "application/json",
+                                "{\"data\":".getBytes(StandardCharsets.UTF_8));
+                    } else {
+                        data(ex, PR_RECEIPT);
+                    }
+                }
+            } else if (prLookupDown) {
+                error(ex, 503, "ERP_UNAVAILABLE");
+            } else if (registeredPrKey != null
+                    && ("requestKey=" + registeredPrKey).equals(ex.getRequestURI().getRawQuery())) {
+                data(
+                        ex,
+                        partialPrLookup
+                                ? "{\"found\":true,\"prNo\":\"0010001046\",\"lines\":[]}"
+                                : PR_RECEIPT.replaceFirst("\\{", "{\"found\":true,"));
             } else {
                 data(ex, "{\"found\":false}");
             }
@@ -190,7 +238,16 @@ public class FakeAdapter {
                 duringPr.run();
             }
             switch (pr) {
-                case "APPROVED" -> pr(ex, last, LINES, "{\"ready\":true}");
+                case "APPROVED" ->
+                        pr(
+                                ex,
+                                last,
+                                registeredPrKey == null
+                                        ? LINES
+                                        : "{\"lineNo\":\"00001\",\"itemCode\":\"MAT-100110\",\"status\":\"Approved\"}",
+                                "{\"ready\":true}");
+                case "CLOSED" -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"CLOSED\"}");
+                case "NO_CONDITION" -> pr(ex, last, LINES, "null");
                 case "DELETED" ->
                         pr(
                                 ex,
@@ -198,6 +255,19 @@ public class FakeAdapter {
                                 LINES.replace("\"00001\"", "\"00001\",\"deleted\":true"),
                                 "{\"ready\":false,\"reason\":\"DELETED\"}");
                 case "NO_LINE" -> pr(ex, last, "", "{\"ready\":true}");
+                case "VDF_MIXED" ->
+                        pr(
+                                ex,
+                                last,
+                                "{\"lineNo\":\"00001\",\"status\":\"Approved\"},{\"lineNo\":\"00002\",\"status\":\"Awaiting Approval\"}",
+                                "{\"ready\":false}");
+                case "VDF_APPROVED" ->
+                        pr(
+                                ex,
+                                last,
+                                "{\"lineNo\":\"00001\",\"status\":\"Approved\"},{\"lineNo\":\"00002\",\"status\":\"Awaiting Approval\",\"deleted\":true}",
+                                "{\"ready\":true}");
+                case "FORBIDDEN" -> error(ex, 403, "ERP_FORBIDDEN");
                 case "DOWN" -> error(ex, 503, "ERP_UNAVAILABLE");
                 default -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}");
             }

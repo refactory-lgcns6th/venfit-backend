@@ -1,6 +1,8 @@
 package com.venfit.backend.rfq;
 
 import com.venfit.backend.common.Data;
+import com.venfit.backend.common.ToolCallers;
+import com.venfit.backend.common.ToolCallers.Agent;
 import com.venfit.backend.rfq.MailDrafts.DraftCreate;
 import com.venfit.backend.rfq.MailDrafts.DraftCreated;
 import com.venfit.backend.rfq.Replies.Classified;
@@ -36,6 +38,7 @@ class RfqToolController {
     }
 
     /** T-14 */
+    @ToolCallers({Agent.QUOTATION, Agent.NEGOTIATION})
     @PostMapping("/mail-drafts")
     Data<DraftCreated> createDraft(
             @RequestHeader(LINE) UUID lineId, @Valid @RequestBody DraftCreate request) {
@@ -43,6 +46,7 @@ class RfqToolController {
     }
 
     /** T-15 */
+    @ToolCallers(Agent.QUOTATION)
     @GetMapping("/rfqs/{rfqId}/replies")
     Data<List<ToolReply>> replies(
             @RequestHeader(LINE) UUID lineId,
@@ -54,6 +58,7 @@ class RfqToolController {
     }
 
     /** T-31 */
+    @ToolCallers(Agent.EVENT)
     @PostMapping("/received-messages/{mailMessageId}/classify")
     Data<Classified> classify(@RequestHeader(LINE) UUID lineId, @PathVariable UUID mailMessageId) {
         return new Data<>(replies.classify(lineId, mailMessageId));

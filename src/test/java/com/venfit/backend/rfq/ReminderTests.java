@@ -160,6 +160,19 @@ class ReminderTests extends RfqApiTest {
     }
 
     @Test
+    void aReminderIsRefusedWhenTheErpRequestIsClosed() {
+        run(MONDAY, "10:00");
+        Draft draft = followup(KIND, vendors.getFirst());
+        ADAPTER.pr = "CLOSED";
+        var refused = approve(draft, key());
+        assertThat(refused.status()).isEqualTo(409);
+        assertThat(refused.code()).isEqualTo("ERP_NOT_READY");
+        assertThat(refused.body().path("error").path("details").get(0).asString())
+                .isEqualTo("CLOSED");
+        assertThat(ADAPTER.sends()).isEmpty();
+    }
+
+    @Test
     void vendorsThatNeedNoReminderAreLeftOut() {
         hold("HOLD");
         run(MONDAY, "10:00");

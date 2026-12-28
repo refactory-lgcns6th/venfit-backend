@@ -395,10 +395,15 @@ class MailSends {
             if (Boolean.TRUE.equals(erpLine.deleted())) {
                 throw new ApiException(ErrorCode.LINE_CLOSED, "ERP에서 삭제된 품목행입니다.");
             }
+            var condition = pr.erpCondition();
+            if (condition != null && "CLOSED".equals(condition.reason())) {
+                throw new ApiException(
+                        ErrorCode.ERP_NOT_READY, "ERP에서 종결된 구매요청입니다.", List.of("CLOSED"));
+            }
             if (!"RFQ_MAIL".equals(kind)) {
                 return null;
             }
-            if (!pr.erpCondition().ready()) {
+            if (!condition.ready()) {
                 throw notReady();
             }
             var deadline =

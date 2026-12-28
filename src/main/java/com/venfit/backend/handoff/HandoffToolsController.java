@@ -1,6 +1,8 @@
 package com.venfit.backend.handoff;
 
 import com.venfit.backend.common.Data;
+import com.venfit.backend.common.ToolCallers;
+import com.venfit.backend.common.ToolCallers.Agent;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -19,6 +21,7 @@ class HandoffToolsController {
         this.transferDrafts = transferDrafts;
     }
 
+    @ToolCallers(Agent.HANDOFF)
     @PostMapping("/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-drafts")
     Data<TransferDrafts.TransferDraftResponse> prepareTransferDraft(
             @PathVariable UUID purchaseRequestLineId,

@@ -234,7 +234,7 @@ public class Handoffs {
         return tx.execute(s -> loadTransferResult(draftId, tenantId, buyer.empNo()));
     }
 
-    /** U-098: 미확인 접수만 조회 전용 토큰으로 대사하고 현재 상태와 업체별 최신 접수를 반환한다. */
+    /** U-098: 미확인 접수만 조회 토큰으로 대사하고 현재 상태와 업체별 최신 접수를 반환한다. */
     public ReconcileResponse reconcileForUser(UUID draftId) {
         CurrentUser user =
                 support.requireAnyRole(

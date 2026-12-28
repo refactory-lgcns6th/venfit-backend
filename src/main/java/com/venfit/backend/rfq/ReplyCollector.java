@@ -24,14 +24,14 @@ import tools.jackson.databind.node.ObjectNode;
 
 /** 회신 수집(RFQ-04, OPS-02). 메일 저장과 커서 전진은 한 트랜잭션이다. */
 @Service
-class ReplyCollector {
+public class ReplyCollector {
 
     private static final Logger log = LoggerFactory.getLogger(ReplyCollector.class);
     private static final String SYSTEM = "SYSTEM";
     private static final String NO_SUCH_REQUEST = "0".repeat(32);
 
     /** 업체 v가 후보인, 아직 연결하지 않은 회신이 있는지 보는 SQL 조건. 단서가 충돌한 후보는 담당자가 풀 방법이 없을 수 있어 뺀다. */
-    static final String UNLINKED =
+    public static final String UNLINKED =
             " "
                     + """
                     EXISTS (SELECT 1 FROM venfit.mail_message u CROSS JOIN LATERAL jsonb_array_elements(u.candidate_bindings) b
@@ -232,18 +232,25 @@ class ReplyCollector {
         }
         byte[] raw = erp.rawMail(token, mail.messageId());
         MailText text = new MailText(raw, true);
+        // 저장소가 느려도 메일함 잠금을 쥐고 기다리지 않게 먼저 저장한다. 뒤에서 실패하면 다음 주기에 같은 키로 덮어쓴다.
+        String key = AttachmentStore.key(mailboxId, mail.messageId());
+        // 원문은 받을 때마다 바이트가 달라질 수 있어, 동시에 받아도 서로 덮어쓰지 않게 내용의 해시를 붙인다.
+        String rawRef = key + "-" + Hashes.sha256(raw);
+        files.save(rawRef, raw);
+        text.files().forEach((i, file) -> files.save(key + "-" + i, file));
         return tx.execute(status -> {
             lockMailbox();
             if (!advance(from, mail.messageId(), null)) {
                 return false;
             }
-            String key = AttachmentStore.key(mailboxId, mail.messageId());
-            UUID rawDocId = store(key, raw);
+            UUID rawDocId = rawDoc(key, rawRef, raw);
             ArrayNode attachments = json.valueToTree(text.attachments());
             text.files()
                     .forEach((i, file) ->
                             ((ObjectNode) attachments.get(i))
-                                    .put("rawDocId", store(key + "-" + i, file).toString()));
+                                    .put(
+                                            "rawDocId",
+                                            rawDoc(key + "-" + i, key + "-" + i, file).toString()));
             UUID id =
                     jdbc.sql(
                                     """
@@ -269,13 +276,12 @@ class ReplyCollector {
         });
     }
 
-    private UUID store(String key, byte[] content) {
-        files.save(key, content);
+    private UUID rawDoc(String key, String ref, byte[] content) {
         return jdbc.sql(
                         """
                         INSERT INTO venfit.raw_doc (tenant_id, document_key, storage_ref, sha256, captured_at) VALUES (?, ?, ?, ?, now()) RETURNING raw_doc_id\
                         """)
-                .params(access.tenantId(), key, key, Hashes.sha256(content))
+                .params(access.tenantId(), key, ref, Hashes.sha256(content))
                 .query(UUID.class)
                 .single();
     }

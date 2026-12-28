@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.rfq.FakeAdapter.Mail;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.UUID;
@@ -25,6 +28,7 @@ class ReplyTests extends RfqApiTest {
 
     @Autowired ReplyCollector collector;
     @Autowired Replies replies;
+    @Autowired AttachmentStore files;
 
     @Test
     void requestToReplies(CapturedOutput output, ApplicationEvents events) {
@@ -172,6 +176,30 @@ class ReplyTests extends RfqApiTest {
         assertThat(count("mail_message WHERE direction = 'IN'")).isEqualTo(2);
     }
 
+    /** 원문은 저장되고 첨부 저장만 실패해도 메일을 처리한 것으로 넘기지 않는다. */
+    @Test
+    void aMailIsReceivedAgainWhenItsAttachmentCannotBeStored() throws IOException {
+        String mail =
+                "Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: application/pdf\n"
+                        + "Content-Disposition: attachment; filename=\"a.pdf\"\n\n%PDF-1.7\n--b--\n";
+        reply("7", "sales@v14.example", null, mail.getBytes(StandardCharsets.UTF_8));
+        Path blocked =
+                Path.of("build/test-files").resolve(AttachmentStore.key("purchase", "7") + "-0");
+        Files.deleteIfExists(blocked);
+        Files.createDirectories(blocked);
+        try {
+            assertThat(collector.collect()).isFalse();
+            assertThat(cursor()).isEqualTo("null");
+            assertThat(count("mail_message") + count("raw_doc")).isZero();
+        } finally {
+            Files.delete(blocked);
+        }
+        assertThat(collector.collect()).isTrue();
+        assertThat(cursor()).isEqualTo("7");
+        assertThat(count("mail_message")).isEqualTo(1);
+        assertThat(count("raw_doc")).isEqualTo(2);
+    }
+
     @Test
     void receivingAgainOverwritesTheSameFile() {
         reply("7", "sales@v14.example", null, mime(QUOTE));
@@ -181,6 +209,23 @@ class ReplyTests extends RfqApiTest {
                 .update();
         collector.collect();
         assertThat(value("SELECT storage_ref FROM venfit.raw_doc")).isEqualTo(file);
+    }
+
+    /** VDF의 원문은 받을 때마다 바이트가 다르다. 늦은 수집이 먼저 저장한 원문을 바꾸면 안 된다. */
+    @Test
+    void aSlowerCollectionDoesNotReplaceTheStoredMail() {
+        reply("7", "sales@v14.example", null, mime(QUOTE));
+        ADAPTER.duringRaw =
+                () -> {
+                    ADAPTER.duringRaw = null;
+                    collector.collect();
+                    ADAPTER.inbox.clear();
+                    reply("7", "sales@v14.example", null, mime(QUOTE + " "));
+                };
+        collector.collect();
+        assertThat(count("raw_doc")).isEqualTo(1);
+        assertThat(Hashes.sha256(files.read(value("SELECT storage_ref FROM venfit.raw_doc"))))
+                .isEqualTo(value("SELECT sha256 FROM venfit.raw_doc"));
     }
 
     @Test
@@ -274,7 +319,7 @@ class ReplyTests extends RfqApiTest {
         assertThat(
                         value(
                                 "SELECT storage_ref FROM venfit.raw_doc d JOIN venfit.mail_message m ON m.raw_doc_id = d.raw_doc_id"))
-                .matches("mail-[0-9a-f]{64}");
+                .matches("mail-[0-9a-f]{64}-[0-9a-f]{64}");
         assertThat(classify(id).data().path("replyType").asString()).isEqualTo("QUOTE");
         jdbc.sql("UPDATE venfit.mail_message SET reply_type = 'DECLINE' WHERE direction = 'IN'")
                 .update();

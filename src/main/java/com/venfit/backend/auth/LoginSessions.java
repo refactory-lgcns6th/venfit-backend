@@ -9,6 +9,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
@@ -22,12 +23,11 @@ import tools.jackson.databind.json.JsonMapper;
 @Component
 class LoginSessions {
 
+    private static final String ALIVE =
+            "last_activity_at > statement_timestamp() - interval '30 minutes' AND created_at > statement_timestamp() - interval '10 hours'";
+
     private static final String ACTIVE =
-            """
-            \sWHERE tenant_id = ? AND session_key_hash = ?
-               AND last_activity_at > statement_timestamp() - interval '30 minutes'
-               AND created_at > statement_timestamp() - interval '10 hours'\
-            """;
+            " WHERE tenant_id = ? AND session_key_hash = ? AND " + ALIVE;
 
     private final JdbcClient jdbc;
 
@@ -86,7 +86,10 @@ class LoginSessions {
      * 고객사가 생기면 세션마다 한 요청만 갱신하게 한다.
      */
     Optional<Session> renew(String id, Session old, UnaryOperator<Tokens> refresh) {
-        byte[] hash = hash(id);
+        return renew(hash(id), old, refresh);
+    }
+
+    Optional<Session> renew(byte[] hash, Session old, UnaryOperator<Tokens> refresh) {
         try {
             Tokens renewed = refresh.apply(old.tokens());
             byte[] sealed = seal(renewed, hash);
@@ -109,6 +112,24 @@ class LoginSessions {
                 .optional()
                 .flatMap(s -> s)
                 .filter(s -> !Arrays.equals(s.sealed(), old.sealed()));
+    }
+
+    /** 이 직원의 유효한 세션. 최근에 쓴 것부터. 활동 시각은 바꾸지 않는다. */
+    List<Active> active(String empNo) {
+        return jdbc
+                .sql(
+                        "SELECT session_key_hash, token_ciphertext FROM venfit_auth.login_session WHERE tenant_id = ? AND emp_no = ? AND "
+                                + ALIVE
+                                + " ORDER BY last_activity_at DESC")
+                .params(tenantId, empNo)
+                .query((rs, i) -> {
+                    byte[] hash = rs.getBytes(1);
+                    return open(empNo, rs.getBytes(2), hash).map(s -> new Active(hash, s));
+                })
+                .list()
+                .stream()
+                .flatMap(Optional::stream)
+                .toList();
     }
 
     void delete(String id) {
@@ -154,6 +175,8 @@ class LoginSessions {
     }
 
     record Session(String empNo, Tokens tokens, byte[] sealed) {}
+
+    record Active(byte[] hash, Session session) {}
 
     /** 로그에 실수로 찍혀도 토큰이 나오지 않게 한다. */
     record Tokens(String access, String refresh) {

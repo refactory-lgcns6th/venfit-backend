@@ -1,6 +1,8 @@
 package com.venfit.backend.quote;
 
 import com.venfit.backend.common.Data;
+import com.venfit.backend.common.ToolCallers;
+import com.venfit.backend.common.ToolCallers.Agent;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -25,6 +27,7 @@ class QuoteToolsController {
         this.finalReviews = finalReviews;
     }
 
+    @ToolCallers({Agent.QUOTATION, Agent.EVENT})
     @PostMapping("/quotes/{quoteId}/extract")
     Data<Quotes.ExtractResponse> extract(
             @PathVariable UUID quoteId,
@@ -33,6 +36,7 @@ class QuoteToolsController {
         return new Data<>(quotes.extract(quoteId, body, headerLineId));
     }
 
+    @ToolCallers(Agent.QUOTATION)
     @PostMapping("/purchase-request-lines/{purchaseRequestLineId}/comparisons")
     Data<QuoteComparisons.ComparisonResponse> compare(
             @PathVariable UUID purchaseRequestLineId,
@@ -41,6 +45,7 @@ class QuoteToolsController {
         return new Data<>(comparisons.compareForTool(purchaseRequestLineId, body, headerLineId));
     }
 
+    @ToolCallers({Agent.QUOTATION, Agent.NEGOTIATION, Agent.HANDOFF})
     @GetMapping("/purchase-request-lines/{purchaseRequestLineId}/comparisons")
     Data<QuoteComparisons.ComparisonResponse> latestComparison(
             @PathVariable UUID purchaseRequestLineId,
@@ -48,6 +53,7 @@ class QuoteToolsController {
         return new Data<>(comparisons.latestForTool(purchaseRequestLineId, headerLineId));
     }
 
+    @ToolCallers(Agent.HANDOFF)
     @PostMapping("/purchase-request-lines/{purchaseRequestLineId}/final-reviews")
     Data<FinalReviews.PrepareResponse> prepareFinalReview(
             @PathVariable UUID purchaseRequestLineId,

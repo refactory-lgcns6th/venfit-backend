@@ -108,7 +108,7 @@
 
 | 환경 변수 | 값 |
 |---|---|
-| `AGENT_API_URL` | 에이전트 주소(`/agent/v1` 없이). 없으면 앱은 뜨고 채팅만 503이다 |
+| `AGENT_API_URL` | 에이전트 주소(`/agent/v1` 없이). 없으면 앱은 뜨고 채팅만 503이다. `AGENT_RUNS_ENABLED=true`면 없을 때 앱이 뜨지 않는다 |
 | `AGENT_API_TOKEN_FILE` | 마운트된 서비스 계정 토큰 경로. 부를 때마다 다시 읽는다 |
 
 - `bootTestRun`에서는 `AGENT_API_URL`이 없으면 시험 코드의 `MockAgent`가 답한다. 운영 이미지에는 들어가지 않는다.

@@ -78,14 +78,14 @@ class AgentTasks {
                             JOIN venfit.purchase_request_line l USING (tenant_id, purchase_request_line_id)
                             JOIN venfit.purchase_request p ON p.tenant_id = t.tenant_id AND p.purchase_request_id = l.purchase_request_id
                             WHERE t.tenant_id = :tenant AND t.task IN (:tasks)
-                              -- 통지 메일은 구매요청이나 품목행이 삭제된 뒤에 쓴다
-                              AND (t.task = 'NOTICE_DRAFT' OR (l.closed_at IS NULL AND p.deleted_at IS NULL))
+                              -- 통지 메일은 삭제된 뒤에 쓴다. 삭제된 품목행은 보류를 풀 수 없어 보류도 보지 않는다
+                              AND (t.task = 'NOTICE_DRAFT' OR (l.closed_at IS NULL AND p.deleted_at IS NULL
                               AND NOT EXISTS ( -- 보류 기준은 RfqLines.get과 같다
                                   SELECT 1 FROM venfit.work_record h
                                   WHERE h.kind = 'HOLD' AND h.purchase_request_id = p.purchase_request_id
                                     AND (h.purchase_request_line_id = l.purchase_request_line_id OR h.purchase_request_line_id IS NULL)
                                     AND NOT EXISTS (SELECT 1 FROM venfit.work_record r WHERE r.kind = 'RESUME' AND r.purchase_request_id = h.purchase_request_id
-                                        AND r.purchase_request_line_id IS NOT DISTINCT FROM h.purchase_request_line_id AND r.work_record_id > h.work_record_id))
+                                        AND r.purchase_request_line_id IS NOT DISTINCT FROM h.purchase_request_line_id AND r.work_record_id > h.work_record_id))))
                               AND (t.status = 'PENDING' OR (t.status = 'RUNNING' AND t.started_at IS NULL
                                    AND t.updated_at < now() - interval '5 minutes'))
                             ORDER BY t.updated_at, t.task_run_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
@@ -152,7 +152,7 @@ class AgentTasks {
                             .params(reason, access.tenantId(), start.taskRunId())
                             .update();
             if (failed == 1) {
-                RunFinishes.closeEvaluation(jdbc, start.taskRunId());
+                RunFinishes.cleanUp(jdbc, start.taskRunId());
             }
         });
         log.error(

@@ -1,6 +1,7 @@
 package com.venfit.backend.agentclient;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -17,6 +18,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -222,6 +224,7 @@ class AgentTasksTests extends RfqApiTest {
         enqueue("RFQ_DRAFT", "{\"rfqId\":\"a\",\"rfqVendorIds\":[]}");
         assertNotStarted();
         enqueue("NOTICE_DRAFT", "{\"draftIds\":[],\"rfqVendorIds\":[],\"reason\":\"삭제\"}");
+        record("HOLD", LINE);
         agentTasks.startNext();
         agentTasks.startNext();
         verify(agent, times(1)).start(any(), eq("NOTICE_DRAFT"), any(), any());
@@ -274,6 +277,26 @@ class AgentTasksTests extends RfqApiTest {
         verifyNoMoreInteractions(agent);
     }
 
+    /** 빈 독촉 초안이 남으면 다음 날 독촉을 만들지 못한다. 내용이 있는 초안은 둔다. */
+    @ParameterizedTest
+    @CsvSource({"0, CLOSED", "1, WRITING"})
+    void failedReminderClosesOnlyTheEmptyDraft(int version, String expected) {
+        select(1001);
+        String vendor = request(1001L).getFirst();
+        jdbc.sql("DELETE FROM venfit.task_run").update();
+        prepare("REMINDER_MAIL", vendor);
+        jdbc.sql("UPDATE venfit.draft SET current_version_no = ? WHERE kind = 'REMINDER_MAIL'")
+                .param(version)
+                .update();
+        enqueue("REMINDER_DRAFT", "{\"rfqVendorIds\":[\"" + vendor + "\"]}");
+        doThrow(new HttpClientErrorException(HttpStatus.UNPROCESSABLE_CONTENT))
+                .when(agent)
+                .start(any(), any(), any(), any());
+        agentTasks.startNext();
+        assertThat(value("SELECT status FROM venfit.draft WHERE kind = 'REMINDER_MAIL'"))
+                .isEqualTo(expected);
+    }
+
     /** 에이전트가 202보다 먼저 T-34를 부를 수 있다. */
     @Test
     void keepsARunThatFinishedBeforeTheAnswer() {
@@ -292,6 +315,7 @@ class AgentTasksTests extends RfqApiTest {
 
     @Test
     void runsOnlyWhenTurnedOnAndWithoutTheQueue() {
+        enqueue("QUOTE_COMPARE", "{\"quoteId\":\"a\"}");
         var context =
                 new ApplicationContextRunner()
                         .withUserConfiguration(AgentTasksConfiguration.class)
@@ -304,7 +328,14 @@ class AgentTasksTests extends RfqApiTest {
                                 "AGENT_API_TOKEN_FILE=" + directory.resolve("token"));
         context.run(c -> assertThat(c).doesNotHaveBean(AgentTasks.class));
         context.withPropertyValues("venfit.agent.runs-enabled=true")
-                .run(c -> assertThat(c).hasSingleBean(AgentTasks.class));
+                .run(c -> {
+                    assertThat(c).hasSingleBean(AgentTasks.class);
+                    // 저절로 시작을 시도하는지. 연결할 에이전트가 없어 시도 횟수만 오른다
+                    await().atMost(Duration.ofSeconds(20))
+                            .untilAsserted(() ->
+                                    assertThat(count("task_run WHERE attempt_count = 1"))
+                                            .isEqualTo(1));
+                });
     }
 
     private AgentTasks tasksFor(AgentRuns runs) {

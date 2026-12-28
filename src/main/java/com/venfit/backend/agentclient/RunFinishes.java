@@ -57,6 +57,10 @@ class RunFinishes {
                 || reason.isBlank()
                 || status == Status.STOPPED && !STOP_REASONS.contains(reason)) {
             throw invalid("reason");
+        } else {
+            // 긴 오류 문장 때문에 실행이 RUNNING으로 남지 않게 거절하지 않고 자른다
+            int length = reason.codePointCount(0, reason.length());
+            reason = reason.substring(0, reason.offsetByCodePoints(0, Math.min(length, 500)));
         }
         int changed =
                 jdbc.sql(
@@ -66,6 +70,7 @@ class RunFinishes {
                                     result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END,
                                     started_at = COALESCE(started_at, now()), ended_at = now(), updated_at = now()
                                 WHERE tenant_id = :tenant AND task_run_id = :id AND status = 'RUNNING'
+                                  AND start_kind <> 'CHAT_TURN' -- 채팅은 R-01의 응답으로 끝난다
                                 """)
                         .param("status", status.name())
                         .param("reason", reason)
@@ -73,9 +78,9 @@ class RunFinishes {
                         .param("id", taskRunId)
                         .update();
         if (changed == 1) {
-            closeEvaluation(jdbc, taskRunId);
+            cleanUp(jdbc, taskRunId);
         } else if (!new Ended(status.name(), reason).equals(ended(taskRunId))) {
-            throw new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "진행 중인 실행이 아닙니다.");
+            throw new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "끝낼 수 있는 실행이 아닙니다.");
         }
         return new Finished(taskRunId, status);
     }
@@ -88,8 +93,8 @@ class RunFinishes {
                 .single();
     }
 
-    /** 끝내지 못한 추천은 평가 실행도 닫는다. 끝난 추천의 결과는 평가를 저장하는 쪽(T-13)이 정한다. */
-    static void closeEvaluation(JdbcClient jdbc, UUID taskRunId) {
+    /** 실행이 끝난 뒤 함께 닫을 것. 끝난 추천(DONE)의 결과는 평가를 저장하는 쪽(T-13)이 정한다. */
+    static void cleanUp(JdbcClient jdbc, UUID taskRunId) {
         jdbc.sql(
                         """
                         UPDATE venfit.eval_run e SET status = t.status, stop_reason = t.stop_reason, completed_at = now(), updated_at = now()
@@ -97,6 +102,17 @@ class RunFinishes {
                         WHERE t.task_run_id = ? AND t.task = 'VENDOR_RECOMMEND' AND t.status IN ('FAILED', 'STOPPED')
                           AND e.tenant_id = t.tenant_id AND e.eval_run_id = (t.payload ->> 'evalRunId')::uuid
                           AND e.status NOT IN ('DONE', 'FAILED', 'STOPPED')
+                        """)
+                .param(taskRunId)
+                .update();
+        // 내용이 없는 독촉 초안이 남으면 다음 날 독촉을 만들지 못한다
+        jdbc.sql(
+                        """
+                        UPDATE venfit.draft d SET status = 'CLOSED', updated_at = now()
+                        FROM venfit.task_run t
+                        WHERE t.task_run_id = ? AND t.task = 'REMINDER_DRAFT' AND d.tenant_id = t.tenant_id
+                          AND jsonb_exists(t.payload -> 'rfqVendorIds', d.rfq_vendor_id::text)
+                          AND d.kind = 'REMINDER_MAIL' AND d.status = 'WRITING' AND d.current_version_no = 0
                         """)
                 .param(taskRunId)
                 .update();

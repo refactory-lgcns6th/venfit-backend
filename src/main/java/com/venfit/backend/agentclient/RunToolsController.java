@@ -8,7 +8,6 @@ import com.venfit.backend.common.ToolCallers.Agent;
 import com.venfit.backend.common.ToolRun;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Pattern;
-import jakarta.validation.constraints.Size;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -28,9 +27,7 @@ class RunToolsController {
         this.finishes = finishes;
     }
 
-    record Finish(
-            RunFinishes.Status status,
-            @Size(max = 500) @Pattern(regexp = "[^\\x00]*") String reason) {}
+    record Finish(RunFinishes.Status status, @Pattern(regexp = "[^\\x00]*") String reason) {}
 
     /** T-34 */
     @ToolCallers(

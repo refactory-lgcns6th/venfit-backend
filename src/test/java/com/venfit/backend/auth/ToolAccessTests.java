@@ -398,7 +398,7 @@ class ToolAccessTests {
 
     @Test
     void finishingARunTwiceKeepsTheFirstResult() throws Exception {
-        UUID run = run("RUNNING", "P20101", LINE);
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
         String stopped = "{\"status\":\"STOPPED\",\"reason\":\"TIME_LIMIT\"}";
         for (int i = 0; i < 2; i++) {
             finish(run, run, stopped)
@@ -444,8 +444,29 @@ class ToolAccessTests {
     }
 
     @Test
+    void finishDoesNotEndAChat() throws Exception {
+        UUID chat = run("RUNNING", "P20101", LINE);
+        rejected(finish(chat, chat, "{\"status\":\"DONE\"}"), 403, "ACTION_NOT_ALLOWED");
+        call(chat)
+                .andExpect(request().attribute(ToolRun.NAME, new ToolRun(chat, "CHAT", "P20101")));
+    }
+
+    @Test
+    void longReasonIsCutInsteadOfLeavingTheRunOpen() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
+        String body = "{\"status\":\"FAILED\",\"reason\":\"" + "가".repeat(2000) + "\"}";
+        finish(run, run, body).andExpect(status().isOk());
+        finish(run, run, body).andExpect(status().isOk());
+        assertThat(
+                        jdbc.sql("SELECT length(result ->> 'reason') FROM venfit.task_run")
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(500);
+    }
+
+    @Test
     void finishNeedsAReasonAndItsOwnRun() throws Exception {
-        UUID run = run("RUNNING", "P20101", LINE);
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
         for (String body :
                 List.of(
                         "{}",
@@ -455,9 +476,9 @@ class ToolAccessTests {
                         "{\"status\":\"STOPPED\",\"reason\":\"OTHER\"}")) {
             rejected(finish(run, run, body), 422, "VALIDATION_FAILED");
         }
-        UUID other = run("RUNNING", "P20101", LINE);
+        UUID other = run("RUNNING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
         rejected(finish(run, other, "{\"status\":\"DONE\"}"), 404, "NOT_FOUND");
-        UUID waiting = run("PENDING", "P20101", LINE);
+        UUID waiting = run("PENDING", "P20101", LINE, "USER_ACTION", "QUOTE_COMPARE");
         rejected(finish(waiting, waiting, "{\"status\":\"DONE\"}"), 403, "ACTION_NOT_ALLOWED");
         assertThat(
                         jdbc.sql("SELECT count(*) FROM venfit.task_run WHERE ended_at IS NOT NULL")

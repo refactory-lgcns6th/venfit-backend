@@ -55,6 +55,8 @@ class AuditTrail {
                     "prev_quote_id",
                     "new_quote_id",
                     "quote_comparison_id",
+                    "raw_doc_id",
+                    "previous_raw_doc_id",
                     "prev_approval_id",
                     "withdrawn_approval_id",
                     "reapproval_draft_ids",
@@ -71,6 +73,7 @@ class AuditTrail {
                     "legal_ack",
                     "review_rating",
                     "late_decision",
+                    "previous_late_decision",
                     "deadline_action",
                     "previous_deadline",
                     "new_deadline",
@@ -153,7 +156,10 @@ class AuditTrail {
         var rows =
                 jdbc.sql(
                                 """
-                                SELECT work_record_id AS id, created_at, kind, actor_kind, actor, task_run_id, target_type, target_id, from_status, to_status,
+                                SELECT work_record_id AS id, created_at, kind, actor_kind, actor, task_run_id,
+                                       -- 보류와 재개는 대상을 따로 남기지 않아 품목행이 있는지로 범위를 알린다
+                                       COALESCE(target_type, CASE WHEN purchase_request_line_id IS NULL THEN 'PURCHASE_REQUEST' ELSE 'PURCHASE_REQUEST_LINE' END) AS target_type,
+                                       COALESCE(target_id, purchase_request_line_id, purchase_request_id) AS target_id, from_status, to_status,
                                        (SELECT jsonb_object_agg(d.key, d.value) FROM jsonb_each(detail) d WHERE d.key IN (:detail))::text AS detail
                                 FROM venfit.work_record
                                 WHERE tenant_id = :tenant AND purchase_request_id = :request

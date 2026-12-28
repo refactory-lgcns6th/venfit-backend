@@ -74,6 +74,20 @@ class AuditTrailTests extends RfqApiTest {
     }
 
     @Test
+    void tellsWhetherTheLineOrTheWholeRequestWasHeld() {
+        record(LINE, "HOLD", "{\"reason\": \"x\"}");
+        record(null, "HOLD", "{\"reason\": \"x\"}");
+        var entries = trail("?kind=HOLD&purchaseRequestLineId=" + LINE).data();
+        assertThat(
+                        entries.valueStream()
+                                .map(e ->
+                                        e.path("targetType").asString()
+                                                + "/"
+                                                + e.path("targetId").asString()))
+                .containsExactly("PURCHASE_REQUEST/" + REQUEST, "PURCHASE_REQUEST_LINE/" + LINE);
+    }
+
+    @Test
     void leavesOutDetailsThatAreNotListed() {
         record(LINE, "STATUS_CHANGED", "{\"reason\": \"x\", \"unit_price\": 196000}");
         record(LINE, "STATUS_CHANGED", "{\"unit_price\": 196000}");

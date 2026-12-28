@@ -6,12 +6,8 @@
 
 업무 서비스(Spring Boot). 인증·권한, 업무 API·승인 게이트, 에이전트 도구 API, 이벤트 처리, 동기화, 웹 탐색을 맡음. 에이전트와 DB·ERP·메일 사이의 유일한 문이며, ERP는 직접 부르지 않고 ERP 어댑터(현재 `erp-adapter/`, 별도 배포 단위)의 내부 규격 API만 부름.
 
-- 검사: 고친 Gradle 프로젝트 폴더에서 `./gradlew build`. PR에서는 `check`가 모든 Gradle 프로젝트에 같은 명령을 돌림. 서식은 셀프 리뷰 전에 `./gradlew spotlessApply`로 맞춤(CI는 확인만 함). 컴파일 경고는 오류로 처리함. 루트와 `erp-adapter`의 금지 import는 `ArchitectureTests`와 `AdapterArchitectureTests`가 확인함. 테스트용 DB는 CI에서 자동으로 뜨고, 공개하지 않는 DB 설계 SQL은 시크릿 `TEST_DB_SQL`에서 풀어 씀. 로컬에서는 `bash .github/scripts/db-sql.sh ../venfit-docs/db`로 넣음. 이 SQL은 커밋하지 않음.
-- 기준 문서: 요구사항·기능·API 명세, DB 설계, 개발 가이드라인은 비공개 레포 `venfit-docs`에 있음. 문서 내용과 SQL을 코드·이슈·PR·댓글·로그에 옮기지 않음. 리뷰 근거도 항목 ID로만 적음. 아래 명령은 레포 루트에서 실행함.
-  - 작업을 시작할 때 최신으로 받음. 처음에는 `git clone https://github.com/refactory-lgcns6th/venfit-docs ../venfit-docs`, 그다음부터는 `git -C ../venfit-docs pull --ff-only`.
-  - 받은 직후 `git -C ../venfit-docs rev-parse HEAD`로 SHA를 적어 두고, 이슈와 관련된 문서를 읽음. PR 본문의 "관련 이슈"에 `기준 문서: <적어 둔 전체 SHA>` 줄을 넣음.
-  - 그 뒤 문서가 바뀌었으면 `pr-rules`가 돌 때 비교 링크를 경고로 표시함. 시험 중이라 검사는 통과로 나오므로 Ready for review로 바꾸기 전과 머지하기 전에 실행 로그의 경고를 확인함. 바뀐 부분을 읽고 코드를 맞춘 다음 SHA를 고침. 관계없는 변경이면 SHA만 고침.
-  - API나 오류 코드를 더할 때는 계약 변경 이슈에서 담당자 OK를 받은 뒤, 구현 전에 구글 시트(주소는 `venfit-docs`의 README)를 고침. 약 10분 안에 `venfit-docs`로 옮겨짐.
+- 검사: 고친 Gradle 프로젝트 폴더에서 `./gradlew build`. PR에서는 `check`가 모든 Gradle 프로젝트에 같은 명령을 돌림. 서식은 셀프 리뷰 전에 `./gradlew spotlessApply`로 맞춤(CI는 확인만 함). 컴파일 경고는 오류로 처리함. 루트와 `erp-adapter`의 금지 import는 `ArchitectureTests`와 `AdapterArchitectureTests`가 확인함. 테스트용 DB는 CI에서 자동으로 뜨고, 공개하지 않는 DB 설계 SQL은 시크릿 `TEST_DB_SQL`에서 풀어 씀. 로컬에서는 `bash .github/scripts/db-sql.sh <docs-sync.sh가 알려 준 폴더>/db`로 넣음. 이 SQL은 커밋하지 않음.
+- 기준 문서 줄: PR 본문의 "관련 이슈"에 `기준 문서: <venfit-docs 커밋 전체 SHA>`를 적음. SHA는 문서를 읽기 전에 `docs-sync.sh`가 알려 준 커밋임. 작업 중 안내된 SHA가 처음과 다르면 두 커밋의 차이를 읽은 뒤에만 바꿈. 그 뒤 문서가 바뀌었으면 `pr-rules`가 돌 때 비교 링크를 경고로 표시함. 시험 중이라 검사는 통과로 나오므로 Ready for review로 바꾸기 전과 머지하기 전에 실행 로그의 경고를 확인함. 바뀐 부분을 읽고 코드를 맞춘 다음 SHA를 고침. 관계없는 변경이면 SHA만 고침.
 
 ## 작업 순서
 
@@ -39,9 +35,20 @@ PR과 연결된 이슈의 형식은 `pr-rules`, 셀프 리뷰 기록은 `self-re
 
 ## 작업 범위
 
-- 맡은 이슈 범위 밖의 파일과 다른 레포는 고치지 않음. 필요하면 해당 담당자에게 이슈로 요청함.
+- 맡은 이슈 범위 밖의 파일과 다른 레포는 고치지 않음. `venfit-docs`는 예외로 아래 "기준 문서"를 따름. 필요하면 해당 담당자에게 이슈로 요청함.
 - 요구사항이 애매하면 추측해서 구현하지 않음. 이슈 댓글로 질문을 남기고 멈춤.
 - PR은 작게 나눔. 브랜치를 하루 넘게 끌지 않음.
+
+## 기준 문서
+
+요구사항·기능·API 명세, DB 설계, AI 설계안, 개발 가이드라인, 테스트케이스는 비공개 레포 `venfit-docs`에 있음. 문서 내용과 SQL을 공개 레포의 코드·이슈·PR·댓글·로그에 옮기지 않음. 리뷰 근거도 항목 ID로만 적음.
+
+- **받기:** 에이전트를 시작하면 `.agents/docs-sync.sh`가 자동으로 최신 문서를 이 레포 옆 `venfit-docs` 폴더에 받음. 받았다는 안내가 없으면 `bash .agents/docs-sync.sh`를 직접 실행함. 작업 전에 이슈와 관련된 문서를 읽음.
+- **고치기:** 작업으로 문서 내용이 달라지면 에이전트가 문서도 고쳐 올림. 나중으로 미루거나 사용자에게 넘기지 않음. 단, `venfit-docs`의 `AGENTS.md`가 확인받으라고 한 변경은 확인받고 올림.
+  - API·이벤트·DB: 계약 변경 이슈에서 담당자 OK를 받은 뒤, 구현 전에 고침.
+  - 그 밖의 설계·가이드·테스트케이스: Ready for review로 바꾸기 전에 고침.
+  - 명세와 테스트케이스는 구글 시트, 나머지는 `venfit-docs`의 md·SQL을 고침. 순서는 `venfit-docs`의 `AGENTS.md`를 따름.
+- **남기기:** PR의 "다른 영역(서비스) 영향"에 고친 문서와 항목 ID를 적음. 없으면 "문서 변경 없음"으로 적음.
 
 ## 계약(API·이벤트·DB)
 

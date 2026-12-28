@@ -198,9 +198,9 @@ class ReplyLinkTests extends RfqApiTest {
                 .isEqualTo(1);
     }
 
-    /** 회신을 보낸 업체가 후보에 없어도 가리킨 업체의 상태를 막지 않는다. */
+    /** 단서가 충돌한 회신도 담당자가 후보에서 빼기 전까지 독촉과 무응답 처리를 막는다. */
     @Test
-    void aConflictingReplyDoesNotHoldTheReferencedVendor() {
+    void aConflictingReplyHoldsTheReferencedVendorUntilExcluded() {
         String status =
                 "SELECT status FROM venfit.rfq_vendor WHERE rfq_vendor_id = '"
                         + vendors.get(0)
@@ -218,13 +218,92 @@ class ReplyLinkTests extends RfqApiTest {
                                                 + c.path("conflict").asString(""))
                                 .toList())
                 .containsExactly(vendors.get(0) + "발신자가 다른 업체");
-        assertThat(value(status)).isEqualTo("REPLY_WAIT");
+        assertThat(value(status)).isEqualTo("REPLY_CHECK_WAIT");
         jdbc.sql(
                         "UPDATE venfit.rfq_vendor SET reply_deadline = now() - interval '1 hour' WHERE sent_at IS NOT NULL")
                 .update();
         collector.collect();
+        assertThat(value(status)).isEqualTo("REPLY_CHECK_WAIT");
+
+        var first = exclude(mail, vendors.get(0), "다른 건의 회신");
+        assertThat(first.status()).isEqualTo(200);
+        assertThat(first.data().path("processStatus").asString()).isEqualTo("LINK_WAIT");
+        assertThat(exclude(mail, vendors.get(0), "다시").data()).isEqualTo(first.data());
+        assertThat(
+                        count(
+                                "work_record WHERE kind = 'STATUS_CHANGED' AND target_id = '"
+                                        + mail
+                                        + "' AND actor = 'P20101' AND detail ->> 'reason' = '다른 건의 회신' AND detail ->> 'clue' = '보낸 메일의 회신'"
+                                        + " AND detail ->> 'excluded_rfq_vendor_id' = '"
+                                        + vendors.get(0)
+                                        + "'"))
+                .isEqualTo(1);
+        assertThat(count("work_record WHERE detail ->> 'reason' = '다시'")).isZero();
+        // 후보 없는 회신과 같다. 원문은 남고 담당자가 직접 연결할 수 있다.
+        assertThat(count("mail_message WHERE candidate_bindings = '[]' AND direction = 'IN'"))
+                .isEqualTo(1);
+        collector.collect();
         assertThat(value(status)).isEqualTo("NO_REPLY");
         assertThat(link(mail, "ACK", vendors.get(0)).status()).isEqualTo(200);
+        assertThat(exclude(mail, vendors.get(0), "연결한 뒤").code()).isEqualTo("ALREADY_ATTRIBUTED");
+    }
+
+    @Test
+    void excludingOneCandidateKeepsTheOthers() {
+        approve(draft(vendors.get(1), "견적 요청"), key());
+        jdbc.sql("UPDATE venfit.rfq_vendor SET sent_at = '2026-12-26T02:00:00Z'").update();
+        String mail = receive("sales@hangyeol.example", "1");
+        assertThat(count("rfq_vendor WHERE status = 'REPLY_CHECK_WAIT'")).isEqualTo(2);
+        assertThat(exclude(mail, vendors.get(0), "다른 건의 회신").status()).isEqualTo(200);
+        collector.collect();
+        assertThat(
+                        value(
+                                "SELECT rfq_vendor_id FROM venfit.rfq_vendor WHERE status = 'REPLY_CHECK_WAIT'"))
+                .isEqualTo(vendors.get(1));
+        assertThat(link(mail, "ACK", vendors.get(0)).code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(link(mail, "ACK", vendors.get(1)).status()).isEqualTo(200);
+    }
+
+    /** 발송 결과를 늦게 확인해 새 단서가 생겨도 제외한 업체에는 자동으로 연결하지 않고 후보로만 다시 올린다. */
+    @Test
+    void aNewClueOnlyListsTheExcludedVendorAgain() {
+        jdbc.sql("UPDATE venfit.mail_message SET message_id = 'hidden' WHERE direction = 'OUT'")
+                .update();
+        String mail = receive("sales@v14.example", "1");
+        assertThat(exclude(mail, vendors.get(0), "다른 건의 회신").status()).isEqualTo(200);
+        relink("hidden-again");
+        assertThat(count("mail_message WHERE candidate_bindings = '[]' AND direction = 'IN'"))
+                .isEqualTo(1);
+        relink("1");
+        assertThat(count("mail_message_link")).isZero();
+        assertThat(
+                        value(
+                                "SELECT candidate_bindings -> 0 ->> 'clue' || '/' || (candidate_bindings -> 0 ->> 'conflict') FROM venfit.mail_message WHERE direction = 'IN'"))
+                .isEqualTo("보낸 메일의 회신/담당자가 제외한 업체");
+        assertThat(exclude(mail, vendors.get(0), "역시 다른 건").status()).isEqualTo(200);
+        relink("1");
+        assertThat(count("mail_message WHERE candidate_bindings = '[]' AND direction = 'IN'"))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void badExclusionsChangeNothing() {
+        String mail = receive("sales@v14.example");
+        assertThat(exclude(mail, vendors.get(0), " ").code()).isEqualTo("REASON_REQUIRED");
+        assertThat(exclude(mail, vendors.get(0), "가".repeat(501)).code())
+                .isEqualTo("VALIDATION_FAILED");
+        assertThat(exclude(mail, vendors.get(1), "후보가 아님").code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(exclude(UUID.randomUUID().toString(), vendors.get(0), "없는 회신").status())
+                .isEqualTo(404);
+        login("P99999", Role.BUYER);
+        assertThat(exclude(mail, vendors.get(0), "담당 아님").status()).isEqualTo(404);
+        login("P20101", Role.REQUESTER);
+        assertThat(exclude(mail, vendors.get(0), "구매 담당자 아님").code()).isEqualTo("FORBIDDEN");
+        login("P20101", Role.BUYER);
+        assertThat(count("work_record WHERE detail ->> 'excluded_rfq_vendor_id' IS NOT NULL"))
+                .isZero();
+        assertThat(link(mail, "ACK", vendors.get(0)).status()).isEqualTo(200);
+        assertThat(exclude(mail, vendors.get(0), "이미 연결").code()).isEqualTo("ALREADY_ATTRIBUTED");
     }
 
     @Test
@@ -269,6 +348,21 @@ class ReplyLinkTests extends RfqApiTest {
     private Reply link(String mail, String type, String... rfqVendorIds) {
         return write(
                 path(mail), null, Map.of("rfqVendorIds", List.of(rfqVendorIds), "replyType", type));
+    }
+
+    private Reply exclude(String mail, String rfqVendorId, String reason) {
+        return write(
+                "/api/v1/received-messages/" + mail + "/candidate-exclusions",
+                null,
+                Map.of("rfqVendorId", rfqVendorId, "reason", reason));
+    }
+
+    /** 보낸 메일의 번호를 늦게 확인한 것처럼 바꾸고, 기다리던 회신의 연결을 다시 정한다. */
+    private void relink(String sentMessageId) {
+        jdbc.sql("UPDATE venfit.mail_message SET message_id = ? WHERE direction = 'OUT'")
+                .param(sentMessageId)
+                .update();
+        collector.linkWaiting("1");
     }
 
     private static String path(String mail) {

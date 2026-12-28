@@ -35,6 +35,9 @@ dependencies {
 	implementation('software.amazon.awssdk:sqs') {
 		exclude group: 'software.amazon.awssdk', module: 'apache5-client'
 	}
+	implementation('software.amazon.awssdk:s3') {
+		exclude group: 'software.amazon.awssdk', module: 'apache5-client'
+	}
 	implementation 'software.amazon.awssdk:url-connection-client'
 	runtimeOnly('software.amazon.awssdk:sts') {
 		exclude group: 'software.amazon.awssdk', module: 'apache5-client'

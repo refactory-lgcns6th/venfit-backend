@@ -65,6 +65,18 @@
 
 `.env`의 DB 이름·계정·비밀번호는 볼륨을 처음 만들 때만 쓰인다. 나중에 바꾸면 `docker compose down -v` 뒤 다시 시작한다(로컬 데이터가 지워진다).
 
+## 구매요청 등록 이벤트와 추천 시작
+
+- `PR_EVENTS_QUEUE_URL`에 `pr-events` 큐 URL을 설정하면 구매요청 등록 이벤트를 발행하고 받아 추천 작업을 등록한다. SQS는 AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
+- `AGENT_RUNS_ENABLED=true`면 등록된 작업(추천, 메일 초안, 견적 비교, 협상, 법률 검토)을 에이전트(R-02)에 넘긴다. 큐 URL이 없어도 켤 수 있다. 에이전트 주소는 `AGENT_API_URL`(`/agent/v1` 없이 주소만), 마운트된 서비스 계정 토큰 경로는 `AGENT_API_TOKEN_FILE`로 넣는다. 에이전트가 R-02를 받기 전에 켜면 작업이 실패로 끝난다. 끝났다는 알림은 도구 API T-34로 받는다.
+- 품목행별 추천 실행을 DB에 저장한 뒤 큐 메시지를 확인 처리한다. R-02 응답을 잃으면 같은 `taskRunId`로 시작을 다시 요청한다. 400·403·404·409·422는 바로, 그 밖의 실패는 5분 간격으로 5회 시도한 뒤 실행과 추천을 `FAILED`로 끝낸다.
+- 큐의 DLQ, 최대 수신 횟수 5회, DLQ 운영 알림은 인프라에서 설정한다. 이 처리기가 담당하지 않는 이벤트는 큐에 남긴다.
+
+## 메일 원문과 첨부
+
+- `DOCUMENTS_BUCKET`에 버킷 이름을 설정하면 S3에 저장하고, 첨부는 5분짜리 서명 URL로 302 응답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
+- 비워 두면 폴더(`venfit.files.dir`, 기본 `/tmp/venfit`)에 저장하고 백엔드가 직접 내려준다. 노트북에서만 쓴다.
+
 ## 로그인
 
 회사 로그인 서버(시연: Keycloak, `sso` 레포)로 로그인한다. 브라우저에는 세션 쿠키만 주고, 로그인 토큰은 암호화해 `venfit_auth.login_session`에 둔다.
@@ -94,6 +106,30 @@
 | `SESSION_ENCRYPTION_KEY` | `openssl rand -base64 32`로 만든 값. 모든 파드가 같아야 하고, 바꾸면 모두 다시 로그인한다 |
 | `ALLOWED_CLIENT_CIDRS` | 업무 API를 쓸 수 있는 사내망 대역. 밖이면 403 |
 | `TRUSTED_PROXY_CIDRS` | 앞단 ALB의 대역(VPC). 여기서 온 요청만 `X-Forwarded-For`를 믿는다. 비면 아무것도 믿지 않는다 |
+
+## 채팅
+
+화면의 메시지(U-002)를 에이전트의 R-01로 넘기고, 받은 SSE 이벤트를 그대로 화면에 보낸다. 질문과 답변은 `chat_message`, 실행은 `task_run`(`CHAT_TURN`)에 남긴다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `AGENT_API_URL` | 에이전트 주소(`/agent/v1` 없이). 없으면 앱은 뜨고 채팅만 503이다. `AGENT_RUNS_ENABLED=true`면 없을 때 앱이 뜨지 않는다 |
+| `AGENT_API_TOKEN_FILE` | 마운트된 서비스 계정 토큰 경로. 부를 때마다 다시 읽는다 |
+
+- `bootTestRun`에서는 `AGENT_API_URL`이 없으면 시험 코드의 `MockAgent`가 답한다. 운영 이미지에는 들어가지 않는다.
+- 같은 `clientMessageId`를 다시 받으면 저장한 답변을 보낸다. 실패한 실행만 같은 `taskRunId`로 다시 시작한다.
+- 화면이 연결을 끊어도 답변은 끝까지 받아 저장한다. 답변 도중 에이전트가 실패하면 `turn.completed` 없이 끝난다.
+
+## 도구 API
+
+에이전트는 도구 API(`/tools/v1`)를 8081로만 부른다. 8080은 `/tools`를, 8081은 나머지 주소를 모두 막는다.
+
+- 부른 쪽: `Authorization: Bearer`의 토큰을 쿠버네티스 TokenReview로 확인한다. 대상은 `venfit-backend-tools`, 주체는 `venfit-agent`의 서비스 계정 `agent`여야 한다. 확인할 수 없으면 503 `POLICY_UNAVAILABLE`로 막는다.
+- 실행: `X-Run-Id`의 실행이 진행 중이고, `X-Pr-Line-Id`가 그 실행의 품목행이고, 실행을 시작한 직원이 지금 로그인한 구매 담당자이며 그 품목행의 담당자여야 한다. 에이전트의 호출은 직원의 로그인을 연장하지 않는다.
+- 자동 작업: 실행의 `actor`가 `SYSTEM`이면 직원 권한 대신 그 작업(`task`)에 허용된 도구인지 본다. 백엔드가 이벤트나 예약으로 시작한 실행만 해당한다. 직원이 시작한 실행은 로그인이 끝나도 `SYSTEM`으로 바꾸지 않는다.
+- 도구: 새 도구에는 `@ToolCallers`로 부를 수 있는 에이전트(`X-Agent-Id`)를 적는다. 적지 않으면 아무도 부를 수 없다. 자동 작업도 써야 하면 `systemTasks`에 작업 이름을 적는다. 시작한 직원의 사번은 `@RequestAttribute(ToolRun.NAME) ToolRun`으로 받는다.
+- 노트북(`bootRun`)에는 쿠버네티스가 없어 `.env`의 `TOOLS_LOCAL_TOKEN`과 같은 토큰만 받는다. 비어 있으면 모두 거절한다. 다른 프로필에서는 이 값을 읽지 않는다. 포트는 `TOOLS_PORT`로 바꾼다.
+- `bootTestRun`과 시험은 확인 없이 8080에서도 도구를 부를 수 있다. 실제 확인은 `ToolAccessTests`가 본다.
 
 ## DB 스키마
 

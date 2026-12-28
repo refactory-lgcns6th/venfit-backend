@@ -172,7 +172,9 @@ public final class ErpModels {
             OffsetDateTime replyDeadline) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record MailResult(String messageId, String status, String rfqNo, Instant sentAt) {}
+    /** requestKey는 이 메일을 만든 A-10의 요청 키. ERP가 알려 줄 때만 있다. */
+    public record MailResult(
+            String messageId, String status, String rfqNo, Instant sentAt, String requestKey) {}
 
     public record Inbox(List<InboxMail> messages, String nextCursor) {}
 

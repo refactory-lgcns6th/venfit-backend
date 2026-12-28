@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -40,6 +41,8 @@ public class FakeAdapter {
                     new String[] {"V16", "sales@v16.example"});
 
     private static final String LINES = "{\"lineNo\":\"00001\"},{\"lineNo\":\"00002\"}";
+    private static final String PR_RECEIPT =
+            "{\"prNo\":\"0010001046\",\"lines\":[{\"lineNo\":\"00001\",\"itemCode\":\"MAT-100110\"}]}";
 
     public final List<Call> calls = new CopyOnWriteArrayList<>();
 
@@ -57,6 +60,12 @@ public class FakeAdapter {
     /** A-11의 상태 */
     volatile String result;
 
+    /** VDF의 A-11은 보낸 시각을 주지 않는다. */
+    volatile boolean noSentAt;
+
+    /** VDF가 A-11에 주는 요청 키. 비어 있으면 마지막 A-10의 키, 빈 글자면 주지 않는다. */
+    volatile String mailKey;
+
     public volatile boolean supplierDown;
     public volatile boolean registered;
     public volatile boolean tradable;
@@ -67,6 +76,14 @@ public class FakeAdapter {
     public volatile boolean dodam;
 
     volatile String pr;
+    volatile boolean losePrRequest;
+    volatile boolean prLookupDown;
+    volatile boolean losePrResponse;
+    volatile boolean partialPrLookup;
+    volatile boolean rejectPr;
+    volatile boolean refusePrToken;
+    volatile boolean brokenPrResponse;
+    volatile String registeredPrKey;
     volatile String failRaw;
     volatile boolean inboxDown;
     volatile String submissionsJson;
@@ -116,6 +133,8 @@ public class FakeAdapter {
         inbox.clear();
         send = "SENT";
         result = "SENT";
+        noSentAt = false;
+        mailKey = null;
         supplierDown = false;
         registered = true;
         tradable = true;
@@ -123,6 +142,14 @@ public class FakeAdapter {
         contactDirectorySupported = true;
         dodam = false;
         pr = "APPROVED";
+        losePrRequest = false;
+        prLookupDown = false;
+        losePrResponse = false;
+        partialPrLookup = false;
+        rejectPr = false;
+        refusePrToken = false;
+        brokenPrResponse = false;
+        registeredPrKey = null;
         failRaw = null;
         inboxDown = false;
         submissionsJson = "{\"results\":[]}";
@@ -194,6 +221,36 @@ public class FakeAdapter {
             if (forbidden.contains(
                     ex.getRequestHeaders().getFirst("X-ERP-Access-Token").replace("token-", ""))) {
                 error(ex, 403, "ERP_FORBIDDEN");
+            } else if ("POST".equals(ex.getRequestMethod())) {
+                if (rejectPr) {
+                    error(ex, 422, "VALIDATION_FAILED");
+                } else if (refusePrToken) {
+                    error(ex, 401, "AUTH_REQUIRED");
+                } else if (losePrRequest) {
+                    error(ex, 503, "ERP_UNAVAILABLE");
+                } else {
+                    registeredPrKey = ex.getRequestHeaders().getFirst("Idempotency-Key");
+                    if (losePrResponse) {
+                        error(ex, 503, "ERP_UNAVAILABLE");
+                    } else if (brokenPrResponse) {
+                        reply(
+                                ex,
+                                200,
+                                "application/json",
+                                "{\"data\":".getBytes(StandardCharsets.UTF_8));
+                    } else {
+                        data(ex, PR_RECEIPT);
+                    }
+                }
+            } else if (prLookupDown) {
+                error(ex, 503, "ERP_UNAVAILABLE");
+            } else if (registeredPrKey != null
+                    && ("requestKey=" + registeredPrKey).equals(ex.getRequestURI().getRawQuery())) {
+                data(
+                        ex,
+                        partialPrLookup
+                                ? "{\"found\":true,\"prNo\":\"0010001046\",\"lines\":[]}"
+                                : PR_RECEIPT.replaceFirst("\\{", "{\"found\":true,"));
             } else {
                 data(ex, "{\"found\":false}");
             }
@@ -202,7 +259,16 @@ public class FakeAdapter {
                 duringPr.run();
             }
             switch (pr) {
-                case "APPROVED" -> pr(ex, last, LINES, "{\"ready\":true}");
+                case "APPROVED" ->
+                        pr(
+                                ex,
+                                last,
+                                registeredPrKey == null
+                                        ? LINES
+                                        : "{\"lineNo\":\"00001\",\"itemCode\":\"MAT-100110\",\"status\":\"Approved\"}",
+                                "{\"ready\":true}");
+                case "CLOSED" -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"CLOSED\"}");
+                case "NO_CONDITION" -> pr(ex, last, LINES, "null");
                 case "DELETED" ->
                         pr(
                                 ex,
@@ -210,6 +276,19 @@ public class FakeAdapter {
                                 LINES.replace("\"00001\"", "\"00001\",\"deleted\":true"),
                                 "{\"ready\":false,\"reason\":\"DELETED\"}");
                 case "NO_LINE" -> pr(ex, last, "", "{\"ready\":true}");
+                case "VDF_MIXED" ->
+                        pr(
+                                ex,
+                                last,
+                                "{\"lineNo\":\"00001\",\"status\":\"Approved\"},{\"lineNo\":\"00002\",\"status\":\"Awaiting Approval\"}",
+                                "{\"ready\":false}");
+                case "VDF_APPROVED" ->
+                        pr(
+                                ex,
+                                last,
+                                "{\"lineNo\":\"00001\",\"status\":\"Approved\"},{\"lineNo\":\"00002\",\"status\":\"Awaiting Approval\",\"deleted\":true}",
+                                "{\"ready\":true}");
+                case "FORBIDDEN" -> error(ex, 403, "ERP_FORBIDDEN");
                 case "DOWN" -> error(ex, 503, "ERP_UNAVAILABLE");
                 default -> pr(ex, last, LINES, "{\"ready\":false,\"reason\":\"NOT_APPROVED\"}");
             }
@@ -233,6 +312,8 @@ public class FakeAdapter {
             inbox(ex);
         } else if (result.equals("DOWN")) {
             error(ex, 503, "MAIL_UNAVAILABLE");
+        } else if (result.startsWith("4")) {
+            error(ex, Integer.parseInt(result.split(" ")[0]), result.split(" ")[1]);
         } else if (last.length() == 32 && !dodam) {
             error(ex, 422, "VALIDATION_FAILED"); // VDF는 요청 키로 메일을 찾지 못한다
         } else if (last.length() == 32 && !sent.containsKey(last)) {
@@ -240,6 +321,10 @@ public class FakeAdapter {
         } else {
             String rfqNoField =
                     "SENT".equals(result) && !dodam ? ",\"rfqNo\":\"700000000" + last + "\"" : "";
+            String owner =
+                    mailKey != null || sends().isEmpty()
+                            ? Objects.toString(mailKey, "")
+                            : sends().getLast().key();
             data(
                     ex,
                     "{\"messageId\":\""
@@ -248,7 +333,8 @@ public class FakeAdapter {
                             + result
                             + "\""
                             + rfqNoField
-                            + ",\"sentAt\":\"2026-12-26T01:02:03Z\"}");
+                            + (dodam || owner.isEmpty() ? "" : ",\"requestKey\":\"" + owner + "\"")
+                            + (noSentAt ? "}" : ",\"sentAt\":\"2026-12-26T01:02:03Z\"}"));
         }
     }
 

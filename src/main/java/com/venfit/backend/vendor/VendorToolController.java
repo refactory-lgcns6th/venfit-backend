@@ -1,6 +1,8 @@
 package com.venfit.backend.vendor;
 
 import com.venfit.backend.common.Data;
+import com.venfit.backend.common.ToolCallers;
+import com.venfit.backend.common.ToolCallers.Agent;
 import java.time.LocalDate;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -12,7 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 업체 조회 도구 API. 호출자와 실행 상태는 앞단이 확인한다. */
+/** 업체 조회 도구 API. */
 @RestController
 @RequestMapping("/tools/v1")
 class VendorToolController {
@@ -24,6 +26,9 @@ class VendorToolController {
     }
 
     /** T-08 */
+    @ToolCallers(
+            value = {Agent.BUYER, Agent.RECOMMENDATION, Agent.NEGOTIATION, Agent.METADATA},
+            systemTasks = "VENDOR_RECOMMEND")
     @GetMapping("/erp/suppliers/{businessRegNo}/transactions")
     Data<TradeHistory.ToolHistory> transactions(
             @RequestHeader("X-Pr-Line-Id") UUID lineId,

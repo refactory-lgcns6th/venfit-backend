@@ -55,7 +55,7 @@ class MailTests {
                     .formatted(RECIPIENT, BODY);
     private static final String DOC =
             """
-            {"id":7,"revision":3,"approval_key":"%s","request_for_quotation":"7000000107","delivery_status":"%%s"}
+            {"id":7,"revision":3,"external_ref":"%1$s","approval_key":"%1$s","request_for_quotation":"7000000107","delivery_status":"%%s"}
             """
                     .formatted(KEY);
     private static final String ROOT = "/api/mail";
@@ -379,7 +379,8 @@ class MailTests {
         mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("SENT"))
-                .andExpect(jsonPath("$.data.rfqNo").value("7000000107"));
+                .andExpect(jsonPath("$.data.rfqNo").value("7000000107"))
+                .andExpect(jsonPath("$.data.requestKey").value(KEY));
         assertEquals(List.of(), posts);
         mvc.perform(get("/mail/v1/messages/8").header("X-ERP-Access-Token", TOKEN))
                 .andExpect(status().isNotFound());

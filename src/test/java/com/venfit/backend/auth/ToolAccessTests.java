@@ -610,8 +610,11 @@ class ToolAccessTests {
             erp(code, error.formatted(code == 404 ? "NOT_FOUND" : "ERP_UNAVAILABLE"));
             rejected(items(run), 503, "ERP_UNAVAILABLE");
         }
-        erp(200, "<html>");
-        rejected(items(run), 503, "ERP_UNAVAILABLE");
+        for (String broken :
+                List.of("<html>", "{}", "{\"data\":null}", "{\"data\":{\"items\":[]}}")) {
+            erp(200, broken);
+            rejected(items(run), 503, "ERP_UNAVAILABLE");
+        }
         erp(200, "{\"data\":{\"result\":\"NONE\",\"items\":[]}}");
         items(run).andExpect(status().isOk());
         assertThat(stored()).isEqualTo(before);
@@ -698,6 +701,20 @@ class ToolAccessTests {
         jdbc.sql("UPDATE venfit.task_run SET status = 'DONE', ended_at = now()").update();
         refused(items(run), 403, "ACTION_NOT_ALLOWED");
         assertThat(erpQuery).isEqualTo("name=비밀 품목&50A");
+    }
+
+    /** 실행이 다른 사람이나 다른 고객사의 대화에 잘못 이어졌으면 요청자 채팅으로 보지 않는다. */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {"emp_no = 'M99999'", "tenant_id = '00000000-0000-4000-8000-0000000000c2'"})
+    void itemToolNeedsTheRequestersOwnConversation(String change) throws Exception {
+        requesterLogin("REQUESTER");
+        UUID run = chat("REQUESTER", null, null);
+        items(run).andExpect(status().isOk());
+        erpQuery = null;
+        jdbc.sql("UPDATE venfit.conversation SET " + change).update();
+        refused(items(run), 403, "ACTION_NOT_ALLOWED");
+        assertThat(erpQuery).isNull();
     }
 
     private static void erp(int status, String answer) {

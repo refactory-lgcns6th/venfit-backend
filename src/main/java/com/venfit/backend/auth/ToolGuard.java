@@ -90,7 +90,7 @@ class ToolGuard implements HandlerInterceptor {
                                 SELECT t.start_kind, t.task, t.actor, t.status, t.purchase_request_line_id AS line_id, t.purchase_request_id AS request_id, c.channel
                                 FROM venfit.task_run t
                                 LEFT JOIN venfit.chat_message m ON m.chat_message_id = t.chat_message_id
-                                LEFT JOIN venfit.conversation c ON c.conversation_id = m.conversation_id
+                                LEFT JOIN venfit.conversation c ON c.conversation_id = m.conversation_id AND c.tenant_id = t.tenant_id AND c.emp_no = t.actor
                                 WHERE t.task_run_id = ? AND t.tenant_id = ?\
                                 """)
                         .params(runId, tenantId)

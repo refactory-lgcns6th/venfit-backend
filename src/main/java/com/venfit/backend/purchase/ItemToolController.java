@@ -38,7 +38,11 @@ class ItemToolController {
             @RequestParam(required = false) String model,
             @RequestParam(required = false) String code) {
         try {
-            return erp.items(access.erpToken(run), name, spec, model, code);
+            var found = erp.items(access.erpToken(run), name, spec, model, code);
+            if (found == null || found.data() == null || found.data().result() == null) {
+                throw unavailable();
+            }
+            return found;
         } catch (ApiException e) {
             // 어댑터의 404는 우리 쪽 대상이 없다는 뜻이 아니다
             throw e.code() == ErrorCode.NOT_FOUND ? unavailable() : e;

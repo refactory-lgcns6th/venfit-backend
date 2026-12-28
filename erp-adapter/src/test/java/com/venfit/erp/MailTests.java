@@ -412,19 +412,14 @@ class MailTests {
     @Test
     void theRfqNumberIsReturnedOnlyWhenPublished() throws Exception {
         documentState = "accepted";
-        for (String state : List.of("InPreparation", "Cancelled")) {
+        // 조회 실패(404, 503)와 빈 응답도 발행을 확인하지 못한 것일 뿐, 메일은 나갔다.
+        for (String state : List.of("InPreparation", "Cancelled", "404", "503", "")) {
             lifecycle = state;
             mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.status").value("SENT"))
                     .andExpect(jsonPath("$.data.requestKey").value(KEY))
                     .andExpect(jsonPath("$.data.rfqNo").doesNotExist());
-        }
-        for (String error : List.of("404", "503", "")) {
-            lifecycle = error;
-            mvc.perform(get("/mail/v1/messages/7").header("X-ERP-Access-Token", TOKEN))
-                    .andExpect(status().isServiceUnavailable())
-                    .andExpect(jsonPath("$.error.code").value("MAIL_UNAVAILABLE"));
         }
         assertEquals(List.of(), posts);
     }

@@ -199,6 +199,23 @@ public class FinalReviews {
         return loadDetailById(found, tenantId);
     }
 
+    /** U-142: 대체 모델이 쓴 비교 설명의 재확인. 승인이 아니며 처음 확인한 사람과 시각을 유지한다. */
+    @Transactional
+    public FallbackAcked acknowledgeFallback(UUID quoteComparisonId) {
+        String buyer = support.requireBuyer().empNo();
+        return jdbc.sql(
+                        """
+                        UPDATE venfit.quote_comparison qc SET fallback_ack_by = COALESCE(qc.fallback_ack_by, ?), fallback_ack_at = COALESCE(qc.fallback_ack_at, now()), updated_at = now()
+                        FROM venfit.purchase_request_line l JOIN venfit.purchase_request pr ON pr.purchase_request_id = l.purchase_request_id
+                        WHERE l.purchase_request_line_id = qc.purchase_request_line_id AND qc.quote_comparison_id = ? AND qc.tenant_id = ? AND pr.buyer_emp_no = ?
+                        RETURNING qc.quote_comparison_id, qc.fallback_ack_by, qc.fallback_ack_at\
+                        """)
+                .params(buyer, quoteComparisonId, support.tenantId(), buyer)
+                .query(FallbackAcked.class)
+                .optional()
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "비교 결과를 찾을 수 없습니다."));
+    }
+
     /** T-21: 최종 검토판 추천 사유 반영. 순위와 기준은 코드가 정하고, 글의 수치·날짜는 비교표와 대조한다. */
     @Transactional
     public PrepareResponse prepareForTool(UUID lineId, PrepareRequest req, UUID headerLineId) {
@@ -807,6 +824,7 @@ public class FinalReviews {
                                 SELECT quote_comparison_id, version_no, status,
                                        ranking_basis::text AS ranking_basis,
                                        fallback_ack_at,
+                                       (SELECT u.is_fallback_model FROM venfit.llm_usage u WHERE u.llm_usage_id = quote_comparison.llm_usage_id) AS llm_fallback,
                                        early_decision::text AS early_decision,
                                        basis_qty, basis_uom,
                                        selected_rfq_vendor_id, selected_quote_id, selection_reason, selected_by, selected_at
@@ -834,6 +852,8 @@ public class FinalReviews {
                                     rs.getString("status"),
                                     rb.get("basis") == null ? "BASE" : rb.get("basis").toString(),
                                     rb.get("reason") == null ? null : rb.get("reason").toString(),
+                                    rs.getBoolean("llm_fallback")
+                                            || Boolean.TRUE.equals(rb.get("isFallbackModel")),
                                     rs.getObject("fallback_ack_at", OffsetDateTime.class),
                                     support.parseAny(rs.getString("early_decision")),
                                     rs.getBigDecimal("basis_qty"),
@@ -885,7 +905,7 @@ public class FinalReviews {
                 header.status(),
                 header.rankingBasis(),
                 header.rankingBasisReason(),
-                false,
+                header.isFallbackModel(),
                 header.fallbackAckAt(),
                 header.earlyDecision(),
                 QuoteSupport.qty(header.basisQty()),
@@ -978,6 +998,9 @@ public class FinalReviews {
             String status,
             OffsetDateTime createdAt) {}
 
+    public record FallbackAcked(
+            UUID quoteComparisonId, String fallbackAckBy, OffsetDateTime fallbackAckAt) {}
+
     public record FinalReviewResponse(
             UUID quoteComparisonId,
             int versionNo,
@@ -1068,6 +1091,7 @@ public class FinalReviews {
             String status,
             String rankingBasis,
             String rankingBasisReason,
+            boolean isFallbackModel,
             OffsetDateTime fallbackAckAt,
             Object earlyDecision,
             BigDecimal basisQty,

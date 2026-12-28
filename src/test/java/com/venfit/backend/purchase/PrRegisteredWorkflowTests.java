@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
@@ -173,11 +174,13 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
         }
     }
 
-    @Test
-    void startsOneRunPerLineEvenWithoutAnAssignedBuyer() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "P20101")
+    void startsOneRunPerLineAsSystemWithOrWithoutABuyer(String buyer) {
         jdbc.sql("DELETE FROM venfit.eval_candidate").update();
         jdbc.sql("DELETE FROM venfit.eval_run").update();
-        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = NULL").update();
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = ?").param(buyer).update();
         UUID other =
                 jdbc.sql(
                                 """
@@ -238,13 +241,54 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                         workflow.startRecommendations();
                         verify(agent, times(2)).recommend(any(), any(), any());
                         assertThat(count("eval_run")).isEqualTo(2);
-                        assertThat(count("conversation WHERE channel = 'BUYER'")).isZero();
+                        assertThat(count("conversation WHERE channel = 'BUYER'"))
+                                .isEqualTo(buyer == null ? 0 : 2);
                         assertThat(
                                         count(
                                                 "task_run WHERE task = 'VENDOR_RECOMMEND' AND actor = 'SYSTEM' AND started_at IS NOT NULL"))
                                 .isEqualTo(2);
                     });
         }
+    }
+
+    @Test
+    void waitsWhileTheRequestOrTheLineIsOnHold() {
+        var agent = mock(AgentRuns.class);
+        withPendingRun(
+                agent,
+                workflow -> {
+                    record("HOLD", null);
+                    record("HOLD", LINE);
+                    assertNotStarted(agent, workflow);
+                    record("RESUME", LINE);
+                    assertNotStarted(agent, workflow);
+                    record("HOLD", LINE);
+                    record("RESUME", null);
+                    assertNotStarted(agent, workflow);
+
+                    record("RESUME", LINE);
+                    workflow.startRecommendations();
+                    verify(agent, times(1)).recommend(any(), any(), any());
+                });
+    }
+
+    private void assertNotStarted(AgentRuns agent, PrRegisteredWorkflow workflow) {
+        workflow.startRecommendations();
+        verify(agent, times(0)).recommend(any(), any(), any());
+        assertThat(
+                        count(
+                                "task_run WHERE task = 'VENDOR_RECOMMEND' AND status = 'PENDING' AND attempt_count = 0"))
+                .isEqualTo(1);
+    }
+
+    private void record(String kind, String lineId) {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind)
+                        SELECT tenant_id, purchase_request_id, ?::uuid, ?, 'USER' FROM venfit.purchase_request
+                        """)
+                .params(lineId, kind)
+                .update();
     }
 
     @ParameterizedTest

@@ -1366,6 +1366,8 @@ class ManualResolveTests {
                 };
         handoffs.reconcileForUser(s.draft().draftId());
         assertThat(draftStatus(s.draft().draftId())).isEqualTo("CORRECTION_WAIT");
+        assertThat(jdbc.sql("SELECT status FROM venfit.execution").query(String.class).single())
+                .isEqualTo(v16NeverSent ? "FAILED" : "REJECTED");
         assertThat(
                         handoffs.revokeForBuyer(
                                         s.draft().draftId(),

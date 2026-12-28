@@ -16,7 +16,7 @@ public interface Executions {
             String externalRef,
             Map<String, Object> result);
 
-    /** 끝난 실행도 바꾼다. 담당자가 결과를 먼저 확정했는데 외부의 답이 다를 때만 쓰고, 그 밖에는 finish를 쓴다. */
+    /** 끝난 실행도 바꾼다. 담당자가 먼저 확정한 결과까지 외부의 답으로 다시 정할 때 쓰고, 그 밖에는 finish를 쓴다. */
     ExecutionResult correct(
             UUID executionId,
             ExecutionStatus status,

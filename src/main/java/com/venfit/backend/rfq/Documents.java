@@ -9,6 +9,7 @@ import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -16,7 +17,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /** 회신 첨부(U-061)와 견적 원본·변환본(U-071) 내려받기. 담당과 검사 상태는 열 때마다 다시 확인한다. */
-// shortcut: 파일 내용을 바로 준다. 고객사 전용 S3가 생기면 302와 5분짜리 서명 주소로 바꾼다.
 @Service
 public class Documents {
 
@@ -108,14 +108,21 @@ public class Documents {
                         .query(String.class)
                         .optional()
                         .orElseThrow(RfqLines::notFound);
+        String disposition =
+                ContentDisposition.attachment()
+                        .filename(name, StandardCharsets.UTF_8)
+                        .build()
+                        .toString();
+        var link = files.link(key, type, disposition);
+        if (link.isPresent()) {
+            return ResponseEntity.status(HttpStatus.FOUND)
+                    .location(link.get())
+                    .cacheControl(CacheControl.noStore())
+                    .build();
+        }
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_TYPE, type)
-                .header(
-                        HttpHeaders.CONTENT_DISPOSITION,
-                        ContentDisposition.attachment()
-                                .filename(name, StandardCharsets.UTF_8)
-                                .build()
-                                .toString())
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
                 .header("X-Content-Type-Options", "nosniff")
                 .cacheControl(CacheControl.noStore())
                 .body(files.read(key));

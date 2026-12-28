@@ -17,6 +17,7 @@ import org.springframework.core.annotation.Order;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.servlet.HandlerInterceptor;
 
 /** 시험과 bootTestRun에서 로그인과 토큰 교환을 대신한다. 실제 로그인은 auth의 시험이 본다. */
 @TestConfiguration
@@ -36,6 +37,13 @@ public class TempCommon {
                 .csrf(c -> c.disable())
                 .authorizeHttpRequests(a -> a.anyRequest().permitAll())
                 .build();
+    }
+
+    /** 실행 없이 도구를 부른다. 실제 확인은 auth의 ToolAccessTests가 본다. */
+    @Bean
+    @Primary
+    HandlerInterceptor openTools() {
+        return new HandlerInterceptor() {};
     }
 
     @Bean

@@ -207,6 +207,7 @@ class DodamPurchaseRequestsTests {
                                         switch (scenario) {
                                             case CLOSED -> "\"buyer_emp_no\":\"E2001\",";
                                             case DELETED_LINE -> "\"buyer_emp_no\":null,";
+                                            case NO_HISTORY -> "\"buyer_emp_no\":\"\",";
                                             default -> "";
                                         },
                                         scenario == Scenario.NO_HISTORY
@@ -385,6 +386,7 @@ class DodamPurchaseRequestsTests {
         // ERP가 시각을 주지 않으면 만들어 넣지 않는다.
         scenario = Scenario.NO_HISTORY;
         detail().andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.buyerEmpNo").doesNotExist())
                 .andExpect(jsonPath("$.data.updatedAt").value(org.hamcrest.Matchers.nullValue()));
 
         scenario = Scenario.APPROVED;

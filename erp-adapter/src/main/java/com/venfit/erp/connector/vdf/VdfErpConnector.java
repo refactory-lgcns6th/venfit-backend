@@ -62,7 +62,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.IntPredicate;
 import org.springframework.beans.factory.annotation.Value;
@@ -268,11 +267,10 @@ class VdfErpConnector implements ErpConnector {
         // 담당 구매자는 요청 전체에 한 명이다. 행마다 다르거나 비면 넣지 않는다.
         var buyers =
                 rows.stream()
-                        .map(row -> Objects.toString(nullableText(row, "YY1_ResponsibleBuyer"), ""))
+                        .map(row -> nullableText(row, "YY1_ResponsibleBuyer"))
                         .distinct()
                         .toList();
-        String buyer =
-                buyers.size() == 1 && !buyers.getFirst().isBlank() ? buyers.getFirst() : null;
+        String buyer = buyers.size() == 1 ? present(buyers.getFirst()) : null;
         return new PrDetail(number, buyer, null, lines, null, null, condition);
     }
 

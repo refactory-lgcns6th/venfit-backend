@@ -105,7 +105,8 @@ class PrSubmissions {
             Integer confirmedVersion,
             String confirmedHash,
             String erpPrNo,
-            OffsetDateTime registeredAt) {}
+            OffsetDateTime registeredAt,
+            boolean abandoned) {}
 
     private record Line(
             UUID id,
@@ -158,8 +159,12 @@ class PrSubmissions {
                 tx.execute(status -> prepare(id, requester, key, version, token != null));
         if (dispatch.execution().created()) {
             dispatch(id, requester, key, token, dispatch);
-        } else if ("RESULT_WAIT".equals(current.status())) {
-            resend(current, requester, dispatch.execution().executionId());
+        } else if ("RESULT_WAIT".equals(current.status()) || current.abandoned()) {
+            UUID executionId = dispatch.execution().executionId();
+            if (current.abandoned()) {
+                resultUnknown(id, requester, executionId);
+            }
+            resend(current, requester, executionId);
         }
         return new Submitted(dispatch.execution().executionId(), "STARTED");
     }
@@ -546,10 +551,12 @@ class PrSubmissions {
                 .orElse(null);
     }
 
+    /** abandoned는 서버가 꺼져 결과를 적지 못한 등록이다. ERP 호출은 5분 안에 끝난다. */
     private Request owned(UUID id, String requester, boolean lock) {
         return jdbc.sql(
                         """
-                        SELECT purchase_request_id, status, version, request_key, confirmed_version, confirmed_hash, erp_pr_no, registered_at
+                        SELECT purchase_request_id, status, version, request_key, confirmed_version, confirmed_hash, erp_pr_no, registered_at,
+                            status = 'SUBMITTING' AND COALESCE(confirmed_at < now() - interval '5 minutes', false) AS abandoned
                         FROM venfit.purchase_request WHERE tenant_id = ? AND purchase_request_id = ? AND requester_emp_no = ?
                         """
                                 + (lock ? " FOR UPDATE" : ""))

@@ -207,13 +207,38 @@ class PrSubmissionTests extends RfqApiTest {
     }
 
     @Test
-    void doesNotSendAgainWhileTheFirstCallIsOpen() {
+    void sendsAgainOnlyAfterTheFirstCallMustHaveEnded() {
         ADAPTER.losePrRequest = true;
         String originalKey = key();
         submit(originalKey, 1);
-        jdbc.sql("UPDATE venfit.purchase_request SET status = 'SUBMITTING'").update();
+        // 호출 중에 서버가 꺼진 상태
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET status = 'SUBMITTING', confirmed_at = now() - interval '4 minutes'")
+                .update();
+        jdbc.sql("UPDATE venfit.execution SET status = 'STARTED'").update();
         assertThat(submit(originalKey, 1).status()).isEqualTo(202);
         assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("SUBMITTING");
+
+        jdbc.sql("UPDATE venfit.purchase_request SET confirmed_at = now() - interval '6 minutes'")
+                .update();
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("SUBMITTING");
+        assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(1);
+
+        // 다시 보낸 요청도 실패하면 결과를 모르는 등록으로 남는다.
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isEqualTo(2);
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("RESULT_WAIT");
+        assertThat(count("execution WHERE status = 'UNKNOWN'")).isEqualTo(1);
+
+        ADAPTER.losePrRequest = false;
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("REGISTERED");
+        assertThat(ADAPTER.registeredPrKey).isEqualTo(originalKey);
+        assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isEqualTo(1);
     }
 
     @Test

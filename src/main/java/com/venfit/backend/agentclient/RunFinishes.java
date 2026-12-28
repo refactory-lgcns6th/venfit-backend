@@ -27,6 +27,14 @@ class RunFinishes {
                     "TOOL_NOT_ALLOWED",
                     "BUYER_HOLD");
 
+    private static final String HELD =
+            """
+            EXISTS (SELECT 1 FROM venfit.purchase_request_line l JOIN venfit.purchase_request p USING (purchase_request_id)
+                    WHERE l.purchase_request_line_id = task_run.purchase_request_line_id AND \
+            """
+                    + AgentTasks.HELD
+                    + ")";
+
     private final JdbcClient jdbc;
 
     private final Access access;
@@ -62,6 +70,7 @@ class RunFinishes {
             int length = reason.codePointCount(0, reason.length());
             reason = reason.substring(0, reason.offsetByCodePoints(0, Math.min(length, 500)));
         }
+        boolean hold = "BUYER_HOLD".equals(reason) && status == Status.STOPPED;
         int changed =
                 jdbc.sql(
                                 """
@@ -71,14 +80,18 @@ class RunFinishes {
                                     started_at = COALESCE(started_at, now()), ended_at = now(), updated_at = now()
                                 WHERE tenant_id = :tenant AND task_run_id = :id AND status = 'RUNNING'
                                   AND start_kind <> 'CHAT_TURN' -- 채팅은 R-01의 응답으로 끝난다
-                                """)
+                                """
+                                        // 재개한 뒤 늦게 온 보류 알림이 다시 시작한 실행을 멈추지 않게 한다
+                                        + (hold ? "AND " + HELD : ""))
                         .param("status", status.name())
                         .param("reason", reason)
                         .param("tenant", access.tenantId())
                         .param("id", taskRunId)
                         .update();
         if (changed == 1) {
-            cleanUp(jdbc, taskRunId);
+            if (!hold) { // 보류한 실행은 이어서 한다
+                cleanUp(jdbc, taskRunId);
+            }
         } else if (!new Ended(status.name(), reason).equals(ended(taskRunId))) {
             throw new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "끝낼 수 있는 실행이 아닙니다.");
         }

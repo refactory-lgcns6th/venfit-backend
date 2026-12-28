@@ -1,0 +1,295 @@
+package com.venfit.backend.agentclient;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+
+import com.sun.net.httpserver.HttpServer;
+import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.rfq.RfqApiTest;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.ResourceAccessException;
+import tools.jackson.databind.JsonNode;
+
+/** 업무 보류와 재개(U-121~U-124). */
+class HoldTests extends RfqApiTest {
+
+    private static final String LINE_PATH = "/api/v1/purchase-request-lines/" + LINE;
+    private static final String REQUEST = "10000000-0000-4000-8000-000000000001";
+    private static final String REQUEST_PATH = "/api/v1/purchase-requests/" + REQUEST;
+
+    @Autowired Access access;
+    @Autowired PlatformTransactionManager transactions;
+    @TempDir Path directory;
+
+    private final AgentRuns agent = mock(AgentRuns.class);
+    private AgentTasks tasks;
+    private RunFinishes finishes;
+
+    @BeforeEach
+    void prepare() {
+        tasks = new AgentTasks(access, jdbc, transactions, json, agent);
+        finishes = new RunFinishes(jdbc, access);
+    }
+
+    /** 멈춘 추천은 닫히지 않고, 재개하면 같은 실행으로 이어 간다. */
+    @Test
+    void resumesTheSameRunFromWhereItStopped() {
+        UUID run = recommendation();
+        tasks.startNext();
+        verify(agent).start(any(), any(), any(), any(), eq(false));
+
+        var held = write(LINE_PATH + "/hold", key(), Map.of("reason", "규격 확인"));
+        assertThat(held.status()).isEqualTo(200);
+        assertThat(held.data().path("purchaseRequestId").asString()).isEqualTo(REQUEST);
+        assertThat(held.data().path("purchaseRequestLineId").asString()).isEqualTo(LINE);
+        assertThat(held.data().path("kind").asString()).isEqualTo("HOLD");
+        assertThat(held.data().path("scope").asString()).isEqualTo("LINE");
+        assertThat(held.data().has("createdAt")).isTrue();
+        assertThat(held.data().has("reapprovalDraftIds")).isFalse();
+        assertThat(state()).isEqualTo("STOPPED/BUYER_HOLD");
+        // 에이전트가 같은 종료를 알려도 추천과 상태를 닫지 않는다
+        finishes.finish(run, RunFinishes.Status.STOPPED, "BUYER_HOLD");
+        assertThat(count("eval_run WHERE status = 'CANDIDATE_LOOKUP'")).isEqualTo(1);
+
+        var resumed = write(LINE_PATH + "/resume", key(), Map.of("reason", "확인함"));
+        assertThat(resumed.data().path("kind").asString()).isEqualTo("RESUME");
+        assertThat(resumed.data().path("reapprovalDraftIds").isArray()).isTrue();
+        assertThat(state()).isEqualTo("PENDING/null");
+        // 시작 응답을 잃어도 다시 재개로 보낸다
+        doThrow(new ResourceAccessException("시간 초과"))
+                .doNothing()
+                .when(agent)
+                .start(any(), any(), any(), any(), eq(true));
+        tasks.startNext();
+        jdbc.sql("UPDATE venfit.task_run SET updated_at = now() - interval '301 seconds'").update();
+        tasks.startNext();
+        var input =
+                json.valueToTree(
+                        Map.of("evalRunId", value("SELECT eval_run_id FROM venfit.eval_run")));
+        verify(agent, times(2)).start(run, "VENDOR_RECOMMEND", UUID.fromString(LINE), input, true);
+
+        // 앞 보류의 알림이 늦게 와도 다시 시작한 실행을 멈추지 않는다
+        assertThatThrownBy(() -> finishes.finish(run, RunFinishes.Status.STOPPED, "BUYER_HOLD"))
+                .isInstanceOf(ApiException.class);
+        assertThat(state()).isEqualTo("RUNNING/null");
+        finishes.finish(run, RunFinishes.Status.DONE, null);
+        assertThat(count("eval_run WHERE status = 'DONE'")).isEqualTo(1);
+    }
+
+    @Test
+    void approvedMailIsNotSentUntilResumed() {
+        var draft = draft();
+        write(REQUEST_PATH + "/hold", key(), Map.of("reason", "예산 확인"));
+        assertThat(approve(draft, key()).code()).isEqualTo("BUYER_HOLD");
+        write(REQUEST_PATH + "/resume", key(), Map.of("reason", "확인함"));
+        assertThat(approve(draft, key()).status()).isEqualTo(202);
+    }
+
+    @Test
+    void requestAndLineHoldsAreReleasedSeparately() {
+        recommendation();
+        tasks.startNext();
+        var whole = write(REQUEST_PATH + "/hold", key(), Map.of("reason", "전체"));
+        assertThat(whole.data().path("scope").asString()).isEqualTo("PR");
+        assertThat(whole.data().has("purchaseRequestLineId")).isFalse();
+        assertThat(count("work_record WHERE kind = 'HOLD' AND purchase_request_line_id IS NULL"))
+                .isEqualTo(1);
+        // 전체 보류는 품목행 재개로 풀리지 않는다
+        assertThat(write(LINE_PATH + "/resume", key(), Map.of("reason", "x")).code())
+                .isEqualTo("NOT_RESUMABLE");
+        write(LINE_PATH + "/hold", key(), Map.of("reason", "품목"));
+        write(REQUEST_PATH + "/resume", key(), Map.of("reason", "전체 재개"));
+        assertThat(state()).isEqualTo("STOPPED/BUYER_HOLD");
+        write(LINE_PATH + "/resume", key(), Map.of("reason", "품목 재개"));
+        assertThat(state()).isEqualTo("PENDING/null");
+        assertThat(write(LINE_PATH + "/resume", key(), Map.of("reason", "또")).code())
+                .isEqualTo("NOT_RESUMABLE");
+    }
+
+    @Test
+    void otherLinesKeepGoing() {
+        UUID held = recommendation();
+        UUID other = enqueue("QUOTE_COMPARE", "{\"quoteId\":\"a\"}");
+        jdbc.sql(
+                        """
+                        WITH l AS (
+                            INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, item_name, requested_qty, requested_uom, line_status, erp_line_ref)
+                            SELECT tenant_id, purchase_request_id, 2, raw_text, item_name, requested_qty, requested_uom, line_status, '00002' FROM venfit.purchase_request_line RETURNING purchase_request_line_id)
+                        UPDATE venfit.task_run SET purchase_request_line_id = l.purchase_request_line_id FROM l WHERE task_run_id = ?
+                        """)
+                .param(other)
+                .update();
+        jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING'").update();
+        write(LINE_PATH + "/hold", key(), Map.of("reason", "품목만"));
+        assertThat(value("SELECT task_run_id FROM venfit.task_run WHERE status = 'STOPPED'"))
+                .isEqualTo(held.toString());
+        assertThat(value("SELECT task_run_id FROM venfit.task_run WHERE status = 'RUNNING'"))
+                .isEqualTo(other.toString());
+    }
+
+    @Test
+    void repeatedRequestIsAppliedOnce() {
+        String key = key();
+        var first = write(LINE_PATH + "/hold", key, Map.of("reason", "규격 확인"));
+        write(LINE_PATH + "/resume", key(), Map.of("reason", "확인함"));
+        // 늦게 되풀이된 보류가 재개한 업무를 다시 멈추지 않는다
+        var again = write(LINE_PATH + "/hold", key, Map.of("reason", "규격 확인"));
+        assertThat(again.data()).isEqualTo(first.data());
+        assertThat(count("work_record WHERE kind = 'HOLD'")).isEqualTo(1);
+        for (var other :
+                List.of(
+                        write(LINE_PATH + "/hold", key, Map.of("reason", "다른 사유")),
+                        write(LINE_PATH + "/resume", key, Map.of("reason", "규격 확인")),
+                        write(REQUEST_PATH + "/hold", key, Map.of("reason", "규격 확인")))) {
+            assertThat(other.code()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        }
+    }
+
+    @Test
+    void refusesOthersMissingReasonsAndEndedWork() {
+        for (String path : List.of(LINE_PATH, REQUEST_PATH)) {
+            assertThat(write(path + "/hold", key(), Map.of("reason", " ")).code())
+                    .isEqualTo("REASON_REQUIRED");
+            login("P30101", Role.BUYER);
+            assertThat(write(path + "/hold", key(), Map.of("reason", "x")).status()).isEqualTo(404);
+            login("M20101", Role.REQUESTER);
+            assertThat(write(path + "/hold", key(), Map.of("reason", "x")).status()).isEqualTo(403);
+            login("P20101", Role.BUYER);
+        }
+        write(LINE_PATH + "/hold", key(), Map.of("reason", "x"));
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED'")
+                .update();
+        assertThat(write(LINE_PATH + "/resume", key(), Map.of("reason", "x")).code())
+                .isEqualTo("NOT_RESUMABLE");
+        assertThat(write(REQUEST_PATH + "/hold", key(), Map.of("reason", "x")).code())
+                .isEqualTo("LINE_CLOSED");
+    }
+
+    /** 채팅과 견적 추출은 보류로 멈추지 않는다. */
+    @Test
+    void leavesChatAndQuoteExtractionRunning() {
+        enqueue("QUOTE_EXTRACT", "{}");
+        enqueue("CHAT", "{}");
+        jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING'").update();
+        write(REQUEST_PATH + "/hold", key(), Map.of("reason", "x"));
+        assertThat(count("task_run WHERE status = 'RUNNING'")).isEqualTo(2);
+    }
+
+    /** 시작하는 중인 실행과 발송 승인이 끝나기를 기다렸다가 멈춘다. */
+    @Test
+    void waitsForWorkInProgress() throws Exception {
+        recommendation();
+        var tx = new TransactionTemplate(transactions);
+        var hold =
+                tx.execute(status -> {
+                    jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING'").update();
+                    var waiting =
+                            CompletableFuture.supplyAsync(
+                                    () -> write(LINE_PATH + "/hold", key(), Map.of("reason", "x")));
+                    assertThatThrownBy(() -> waiting.get(1, TimeUnit.SECONDS))
+                            .isInstanceOf(TimeoutException.class);
+                    return waiting;
+                });
+        assertThat(hold.get(10, TimeUnit.SECONDS).status()).isEqualTo(200);
+        assertThat(state()).isEqualTo("STOPPED/BUYER_HOLD");
+    }
+
+    @Test
+    void tellsTheAgentAndGoesOnWhenItFails() throws Exception {
+        var paths = new CopyOnWriteArrayList<String>();
+        var bodies = new CopyOnWriteArrayList<JsonNode>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/agent/v1/runs",
+                ex -> {
+                    try (ex) {
+                        paths.add(ex.getRequestURI().getPath());
+                        bodies.add(json.readTree(ex.getRequestBody()));
+                        if (paths.size() == 1) {
+                            ex.sendResponseHeaders(503, -1);
+                            return;
+                        }
+                        String id = ex.getRequestURI().getPath().split("/")[4];
+                        byte[] response = json.writeValueAsBytes(Map.of("taskRunId", id));
+                        ex.getResponseHeaders().set("Content-Type", "application/json");
+                        ex.sendResponseHeaders(202, response.length);
+                        ex.getResponseBody().write(response);
+                    }
+                });
+        server.start();
+        UUID a = UUID.randomUUID();
+        UUID b = UUID.randomUUID();
+        try {
+            Path token = Files.writeString(directory.resolve("token"), "service");
+            var real = new AgentRuns("http://127.0.0.1:" + server.getAddress().getPort(), token);
+            new AgentTasks(access, jdbc, transactions, json, real).stop(List.of(a, b));
+        } finally {
+            server.stop(0);
+        }
+        assertThat(paths)
+                .containsExactly("/agent/v1/runs/" + a + "/stop", "/agent/v1/runs/" + b + "/stop");
+        assertThat(bodies).containsOnly(json.valueToTree(Map.of("reason", "BUYER_HOLD")));
+
+        doThrow(new HttpServerErrorException(HttpStatus.BAD_GATEWAY))
+                .when(agent)
+                .stop(a, "BUYER_HOLD");
+        doThrow(new ResourceAccessException("연결 실패")).when(agent).stop(b, "BUYER_HOLD");
+        UUID c = UUID.randomUUID();
+        tasks.stop(List.of(a, b, c));
+        verify(agent, never()).stop(c, "BUYER_HOLD");
+    }
+
+    private String state() {
+        return value("SELECT status || '/' || COALESCE(stop_reason, 'null') FROM venfit.task_run");
+    }
+
+    private UUID recommendation() {
+        jdbc.sql("DELETE FROM venfit.task_run").update();
+        return enqueue(
+                "VENDOR_RECOMMEND",
+                "{\"evalRunId\":\""
+                        + value(
+                                "UPDATE venfit.eval_run SET status = 'CANDIDATE_LOOKUP', completed_at = NULL RETURNING eval_run_id")
+                        + "\"}");
+    }
+
+    private UUID enqueue(String task, String payload) {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_id, purchase_request_line_id, actor, payload)
+                        SELECT tenant_id, 'USER_ACTION', gen_random_uuid()::text, ?, 'PENDING', purchase_request_id, purchase_request_line_id, 'P20101', ?::jsonb
+                        FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid
+                        RETURNING task_run_id
+                        """)
+                .params(List.of(task, payload, LINE))
+                .query(UUID.class)
+                .single();
+    }
+}

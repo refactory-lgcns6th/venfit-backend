@@ -672,6 +672,33 @@ class HandoffTests {
     }
 
     @Test
+    void onlyTransfersChangedSinceTheApprovalNeedAnotherOne() {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var lines = List.of(HandoffFixtures.LINE);
+        jdbc.sql("UPDATE venfit.quote SET final_amount = final_amount + 1").update();
+        // 승인한 적이 없는 묶음
+        assertThat(handoffs.changedSinceApproval(lines)).isEmpty();
+        jdbc.sql("UPDATE venfit.quote SET final_amount = final_amount - 1").update();
+
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.approval (tenant_id, draft_version_id, decision, effect_status, approved_payload_hash, approver_emp_no, decided_at)
+                        SELECT tenant_id, draft_version_id, 'APPROVED', 'CONSUMED', payload_hash, 'P20101', now() FROM venfit.draft_version WHERE draft_id = ?\
+                        """)
+                .param(draft.draftId())
+                .update();
+        jdbc.sql("UPDATE venfit.draft SET status = 'CORRECTION_WAIT' WHERE draft_id = ?")
+                .param(draft.draftId())
+                .update();
+        assertThat(handoffs.changedSinceApproval(lines)).isEmpty();
+        jdbc.sql("UPDATE venfit.quote SET final_amount = final_amount + 1 WHERE rfq_vendor_id = ?")
+                .param(setup.rv14())
+                .update();
+        assertThat(handoffs.changedSinceApproval(lines)).containsExactly(draft.draftId());
+    }
+
+    @Test
     void requestWithoutABuyerIsStillReadByTools() throws Exception {
         HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
         jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = NULL").update();

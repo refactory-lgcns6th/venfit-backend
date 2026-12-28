@@ -13,6 +13,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.ResourceAccessException;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -38,6 +39,20 @@ class AgentTasks {
                     "NEGO_TARGET", Set.of("rfqVendorIds", "quoteComparisonId"),
                     "NEGOTIATION_DRAFT", Set.of("draftId", "draftVersionId"),
                     "LEGAL_REVIEW", Set.of("draftId", "versionNo", "payloadHash"));
+
+    /** 보류로 멈추는 작업. 통지 메일은 끝난 품목행에 쓰므로 보류와 관계없다. */
+    static final List<String> HOLDABLE =
+            INPUTS.keySet().stream().filter(task -> !"NOTICE_DRAFT".equals(task)).toList();
+
+    /** 품목행(l)이나 구매요청(p) 전체가 보류 중인지. 기준은 RfqLines.get과 같다. */
+    static final String HELD =
+            """
+            EXISTS (SELECT 1 FROM venfit.work_record h
+                    WHERE h.kind = 'HOLD' AND h.purchase_request_id = p.purchase_request_id
+                      AND (h.purchase_request_line_id = l.purchase_request_line_id OR h.purchase_request_line_id IS NULL)
+                      AND NOT EXISTS (SELECT 1 FROM venfit.work_record r WHERE r.kind = 'RESUME' AND r.purchase_request_id = h.purchase_request_id
+                          AND r.purchase_request_line_id IS NOT DISTINCT FROM h.purchase_request_line_id AND r.work_record_id > h.work_record_id))\
+            """;
 
     private final Access access;
     private final JdbcClient jdbc;
@@ -80,20 +95,19 @@ class AgentTasks {
                             WHERE t.tenant_id = :tenant AND t.task IN (:tasks)
                               -- 통지 메일은 삭제된 뒤에 쓴다. 삭제된 품목행은 보류를 풀 수 없어 보류도 보지 않는다
                               AND (t.task = 'NOTICE_DRAFT' OR (l.closed_at IS NULL AND p.deleted_at IS NULL
-                              AND NOT EXISTS ( -- 보류 기준은 RfqLines.get과 같다
-                                  SELECT 1 FROM venfit.work_record h
-                                  WHERE h.kind = 'HOLD' AND h.purchase_request_id = p.purchase_request_id
-                                    AND (h.purchase_request_line_id = l.purchase_request_line_id OR h.purchase_request_line_id IS NULL)
-                                    AND NOT EXISTS (SELECT 1 FROM venfit.work_record r WHERE r.kind = 'RESUME' AND r.purchase_request_id = h.purchase_request_id
-                                        AND r.purchase_request_line_id IS NOT DISTINCT FROM h.purchase_request_line_id AND r.work_record_id > h.work_record_id))))
-                              AND (t.status = 'PENDING' OR (t.status = 'RUNNING' AND t.started_at IS NULL
-                                   AND t.updated_at < now() - interval '5 minutes'))
-                            ORDER BY t.updated_at, t.task_run_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
-                        )
-                        UPDATE venfit.task_run t SET status = 'RUNNING', updated_at = now(), attempt_count = attempt_count + 1
-                        FROM next WHERE t.task_run_id = next.task_run_id
-                        RETURNING t.task_run_id, t.task, t.purchase_request_line_id, t.payload::text AS payload, t.attempt_count
-                        """)
+                              AND NOT\s\
+                        """
+                                + HELD
+                                + """
+                                      ))
+                                      AND (t.status = 'PENDING' OR (t.status = 'RUNNING' AND t.started_at IS NULL
+                                           AND t.updated_at < now() - interval '5 minutes'))
+                                    ORDER BY t.updated_at, t.task_run_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
+                                )
+                                UPDATE venfit.task_run t SET status = 'RUNNING', updated_at = now(), attempt_count = attempt_count + 1
+                                FROM next WHERE t.task_run_id = next.task_run_id
+                                RETURNING t.task_run_id, t.task, t.purchase_request_line_id, t.payload::text AS payload, t.attempt_count
+                                """)
                 .param("tenant", access.tenantId())
                 .param("tasks", List.copyOf(INPUTS.keySet()))
                 .query(Start.class)
@@ -113,12 +127,14 @@ class AgentTasks {
             fail(start, "INPUT_MISSING");
             return;
         }
+        boolean resume = input.path("resume").asBoolean(false);
         try {
             agent.start(
                     start.taskRunId(),
                     start.task(),
                     start.purchaseRequestLineId(),
-                    input.retain(names));
+                    input.retain(names),
+                    resume);
             // 답이 오기 전에 T-34로 끝났으면 그대로 둔다
             jdbc.sql(
                             """
@@ -142,6 +158,23 @@ class AgentTasks {
                     start.taskRunId(),
                     start.attemptCount(),
                     reason);
+        }
+    }
+
+    /** R-03. 멈춘 실행은 도구를 쓸 수 없으므로 알리지 못해도 다시 시도하지 않는다. */
+    void stop(List<UUID> taskRunIds) {
+        for (UUID taskRunId : taskRunIds) {
+            try {
+                agent.stop(taskRunId, "BUYER_HOLD");
+            } catch (RuntimeException e) {
+                log.warn(
+                        "에이전트 멈춤 알림 실패 task_run_id={} reason={}",
+                        taskRunId,
+                        e.getClass().getSimpleName());
+                if (e instanceof ResourceAccessException) {
+                    return; // 연결되지 않으면 나머지도 제한 시간까지 기다리게 된다
+                }
+            }
         }
     }
 

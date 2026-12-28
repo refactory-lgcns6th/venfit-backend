@@ -12,7 +12,7 @@ import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 
-/** R-02. 호출할 때마다 마운트된 서비스 계정 토큰을 다시 읽는다. */
+/** R-02, R-03. 호출할 때마다 마운트된 서비스 계정 토큰을 다시 읽는다. */
 class AgentRuns {
 
     private final RestClient client;
@@ -31,7 +31,15 @@ class AgentRuns {
         this.tokenFile = tokenFile;
     }
 
-    void start(UUID taskRunId, String task, UUID lineId, JsonNode input) {
+    void start(UUID taskRunId, String task, UUID lineId, JsonNode input, boolean resume) {
+        accepted(taskRunId, "/agent/v1/runs", new Start(taskRunId, task, lineId, input, resume));
+    }
+
+    void stop(UUID taskRunId, String reason) {
+        accepted(taskRunId, "/agent/v1/runs/" + taskRunId + "/stop", new Stop(reason));
+    }
+
+    private void accepted(UUID taskRunId, String path, Object body) {
         String token;
         try {
             token = Files.readString(tokenFile).strip();
@@ -43,10 +51,10 @@ class AgentRuns {
         }
         var response =
                 client.post()
-                        .uri("/agent/v1/runs")
+                        .uri(path)
                         .headers(headers -> headers.setBearerAuth(token))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .body(new Start(taskRunId, task, lineId, input, false))
+                        .body(body)
                         .retrieve()
                         .toEntity(Accepted.class);
         if (response.getStatusCode() != HttpStatus.ACCEPTED
@@ -62,6 +70,8 @@ class AgentRuns {
             UUID purchaseRequestLineId,
             JsonNode input,
             boolean resume) {}
+
+    private record Stop(String reason) {}
 
     private record Accepted(UUID taskRunId) {}
 }

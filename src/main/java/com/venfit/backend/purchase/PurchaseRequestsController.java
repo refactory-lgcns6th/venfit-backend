@@ -69,4 +69,10 @@ class PurchaseRequestsController {
             @RequestParam(required = false) UUID evalRunId) {
         return new Data<>(recommendations.read(purchaseRequestLineId, evalRunId));
     }
+
+    /** U-141 */
+    @PostMapping("/eval-runs/{evalRunId}/fallback-review/acknowledge")
+    Data<Recommendations.FallbackAcked> acknowledgeFallback(@PathVariable UUID evalRunId) {
+        return new Data<>(recommendations.acknowledgeFallback(evalRunId));
+    }
 }

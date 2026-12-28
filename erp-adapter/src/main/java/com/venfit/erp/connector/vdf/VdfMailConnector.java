@@ -23,6 +23,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
@@ -34,6 +36,7 @@ import tools.jackson.databind.JsonNode;
         "'VDF_MAIL'.equals('${venfit.mail.connector:}') || ('${venfit.mail.connector:}'.isEmpty() && 'VDF'.equals('${venfit.erp.connector:}'))")
 class VdfMailConnector implements MailConnector {
 
+    private static final Logger log = LoggerFactory.getLogger(VdfMailConnector.class);
     private static final Pattern OUTBOUND_MESSAGE_ID =
             Pattern.compile("<([1-9][0-9]{0,17})\\.[^@<>]+@mail\\.vdf\\.example>");
 
@@ -352,18 +355,18 @@ class VdfMailConnector implements MailConnector {
         }
     }
 
-    /** 메일은 나갔지만 발행되지 않은 견적요청이 있다. 그 번호로는 견적을 전송할 수 없다. */
+    /** 메일은 나갔지만 발행되지 않은 견적요청의 번호로는 견적을 전송할 수 없다. 확인하지 못하면 번호만 비우고 메일이 나간 결과는 살린다. */
     private boolean published(String auth, String rfqNo) {
-        JsonNode rfq;
         try {
-            rfq = vdf.rfq(rfqNo, auth);
-        } catch (HttpClientErrorException.NotFound e) {
-            throw unavailable(); // 메일은 있으므로 메일의 404로 답하지 않는다
+            JsonNode rfq = vdf.rfq(rfqNo, auth);
+            return rfq != null && "Published".equals(field(rfq.path("d"), "RFQLifecycleStatus"));
+        } catch (HttpClientErrorException.Unauthorized e) {
+            // 토큰이 만료됐으면 백엔드가 새 토큰으로 다시 조회하게 그대로 알린다.
+            throw e;
+        } catch (RestClientException | ApiException e) {
+            log.warn("견적요청 발행을 확인하지 못했다. 원인={}", e.getClass().getSimpleName());
+            return false;
         }
-        if (rfq == null) {
-            throw unavailable();
-        }
-        return "Published".equals(field(rfq.path("d"), "RFQLifecycleStatus"));
     }
 
     private List<Map<String, Object>> contacts(String auth, String supplier) {

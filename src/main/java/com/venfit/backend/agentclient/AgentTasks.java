@@ -79,6 +79,7 @@ class AgentTasks {
     private record Start(
             UUID taskRunId,
             String task,
+            UUID purchaseRequestId,
             UUID purchaseRequestLineId,
             String payload,
             int attemptCount) {}
@@ -119,7 +120,7 @@ class AgentTasks {
                         WHERE t.task_run_id = :run AND l.purchase_request_line_id = t.purchase_request_line_id
                         """
                                 + NOT_HELD
-                                + "RETURNING t.task_run_id, t.task, t.purchase_request_line_id, t.payload::text AS payload, t.attempt_count")
+                                + "RETURNING t.task_run_id, t.task, p.purchase_request_id, t.purchase_request_line_id, t.payload::text AS payload, t.attempt_count")
                 .param("run", taskRunId)
                 .query(Start.class)
                 .optional();
@@ -143,6 +144,7 @@ class AgentTasks {
             agent.start(
                     start.taskRunId(),
                     start.task(),
+                    start.purchaseRequestId(),
                     start.purchaseRequestLineId(),
                     input.retain(names),
                     resume);

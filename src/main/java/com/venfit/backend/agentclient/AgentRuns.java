@@ -31,8 +31,17 @@ class AgentRuns {
         this.tokenFile = tokenFile;
     }
 
-    void start(UUID taskRunId, String task, UUID lineId, JsonNode input, boolean resume) {
-        accepted(taskRunId, "/agent/v1/runs", new Start(taskRunId, task, lineId, input, resume));
+    void start(
+            UUID taskRunId,
+            String task,
+            UUID requestId,
+            UUID lineId,
+            JsonNode input,
+            boolean resume) {
+        accepted(
+                taskRunId,
+                "/agent/v1/runs",
+                new Start(taskRunId, task, requestId, lineId, input, resume));
     }
 
     void stop(UUID taskRunId, String reason) {
@@ -67,6 +76,7 @@ class AgentRuns {
     private record Start(
             UUID taskRunId,
             String task,
+            UUID purchaseRequestId,
             UUID purchaseRequestLineId,
             JsonNode input,
             boolean resume) {}

@@ -28,6 +28,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -39,6 +41,8 @@ import tools.jackson.databind.json.JsonMapper;
 /** 메일 승인·발송(U-054), 결과 조회(U-057), 확인·복구(U-058), 수동 해소. 어댑터는 트랜잭션 밖에서 부른다. */
 @Service
 class MailSends {
+
+    private static final Logger log = LoggerFactory.getLogger(MailSends.class);
 
     private static final String REMINDER = "REMINDER_MAIL";
 
@@ -303,6 +307,12 @@ class MailSends {
         if ("WRITING".equals(version.status())) {
             throw new ApiException(ErrorCode.VERSION_MISMATCH, "거절했거나 아직 쓰고 있는 초안입니다. 다시 확인해 주세요.");
         }
+        // 삭제로 닫힌 초안은 메일 종류별 이유보다 품목행이 끝난 것을 먼저 알린다.
+        if ("CLOSED".equals(version.status())
+                && !"NOTICE_MAIL".equals(version.kind())
+                && lines.get(version.purchaseRequestLineId()).closed()) {
+            throw new ApiException(ErrorCode.LINE_CLOSED, "종료된 품목행입니다.");
+        }
         if ("RFQ_MAIL".equals(version.kind()) && "CLOSED".equals(version.status())) {
             throw new ApiException(ErrorCode.VENDOR_NOT_ELIGIBLE, "업체를 해제해 닫힌 초안입니다.");
         }
@@ -371,7 +381,8 @@ class MailSends {
     private void requireSendable(
             Line line, String kind, UUID rfqVendorId, List<String> to, UUID draftVersionId) {
         lines.requireMailable(line, kind, rfqVendorId);
-        if (line.held()) {
+        // 통지는 끝난 품목행에서만 쓰므로 보류를 보지 않는다.
+        if (line.held() && !"NOTICE_MAIL".equals(kind)) {
             throw new ApiException(ErrorCode.BUYER_HOLD, "보류 중인 품목행입니다.");
         }
         if (to.isEmpty() || to.stream().anyMatch(drafts::internal)) {
@@ -616,15 +627,18 @@ class MailSends {
                                 "UPDATE venfit.approval SET effect_status = 'VOID', updated_at = now() WHERE approval_id = ?")
                         .param(send.approvalId())
                         .update();
-                // 보내는 동안 회신이 왔거나 기한이 지난 업체의 독촉과 목표가 바뀐 협상 메일은 다시 보내지 않는다.
+                // 보내는 동안 품목행이 끝났거나, 회신이 왔거나 기한이 지난 업체의 독촉이거나, 목표가 바뀐 협상 메일이면 다시 보내지 않는다.
                 jdbc.sql(
                                 """
                                 UPDATE venfit.draft d SET updated_at = now(),
-                                       status = CASE WHEN d.kind = 'REMINDER_MAIL' AND v.status NOT IN ('REPLY_WAIT', 'REPLY_CHECK_WAIT') THEN 'CLOSED'
+                                       status = CASE WHEN d.kind <> 'NOTICE_MAIL' AND l.closed_at IS NOT NULL THEN 'CLOSED'
+                                                     WHEN d.kind = 'REMINDER_MAIL' AND v.status NOT IN ('REPLY_WAIT', 'REPLY_CHECK_WAIT') THEN 'CLOSED'
                                                      WHEN d.kind = 'NEGOTIATION_MAIL' AND NOT EXISTS (SELECT 1 FROM venfit.approval a WHERE a.draft_version_id = d.basis_draft_version_id
                                                                                                       AND a.effect_status = 'VALID') THEN 'SUPERSEDED'
                                                      ELSE 'APPROVAL_WAIT' END
-                                FROM venfit.rfq_vendor v WHERE v.rfq_vendor_id = d.rfq_vendor_id AND d.draft_id = ?\
+                                FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+                                JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = r.purchase_request_line_id
+                                WHERE v.rfq_vendor_id = d.rfq_vendor_id AND d.draft_id = ?\
                                 """)
                         .param(send.draftId())
                         .update();
@@ -740,6 +754,12 @@ class MailSends {
         try {
             mail = erp.mail(readToken, send.externalRef()).data();
         } catch (ApiException | RestClientException e) {
+            log.warn(
+                    "견적요청 번호를 확인하지 못했다. executionId={} 원인={}",
+                    send.executionId(),
+                    e instanceof ApiException failure
+                            ? failure.code()
+                            : e.getClass().getSimpleName());
             return;
         }
         if (status(mail) == ExecutionStatus.SUCCEEDED

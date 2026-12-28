@@ -196,7 +196,7 @@ class DodamPurchaseRequestsTests {
                         ex,
                         200,
                         """
-                        {"request_no":"%s","approval_state":"%s","closed":%s,
+                        {"request_no":"%s","approval_state":"%s","closed":%s,%s
                         "history":[%s],
                         "lines":[%s]}
                         """
@@ -204,6 +204,12 @@ class DodamPurchaseRequestsTests {
                                         PR_NO,
                                         state,
                                         closed,
+                                        switch (scenario) {
+                                            case CLOSED -> "\"buyer_emp_no\":\"E2001\",";
+                                            case DELETED_LINE -> "\"buyer_emp_no\":null,";
+                                            case NO_HISTORY -> "\"buyer_emp_no\":\"\",";
+                                            default -> "";
+                                        },
                                         scenario == Scenario.NO_HISTORY
                                                 ? ""
                                                 : "{\"seq\":1,\"action\":\"submit\",\"happened_at\":\""
@@ -380,11 +386,13 @@ class DodamPurchaseRequestsTests {
         // ERP가 시각을 주지 않으면 만들어 넣지 않는다.
         scenario = Scenario.NO_HISTORY;
         detail().andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.buyerEmpNo").doesNotExist())
                 .andExpect(jsonPath("$.data.updatedAt").value(org.hamcrest.Matchers.nullValue()));
 
         scenario = Scenario.APPROVED;
         detail().andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.lines[0].deleted").doesNotExist())
+                .andExpect(jsonPath("$.data.buyerEmpNo").doesNotExist())
                 .andExpect(jsonPath("$.data.erpCondition.ready").value(true))
                 .andExpect(jsonPath("$.data.erpCondition.reason").doesNotExist());
 
@@ -392,12 +400,14 @@ class DodamPurchaseRequestsTests {
         detail().andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("approved"))
                 .andExpect(jsonPath("$.data.closed.by").value("E2001"))
+                .andExpect(jsonPath("$.data.buyerEmpNo").value("E2001"))
                 .andExpect(jsonPath("$.data.erpCondition.ready").value(false))
                 .andExpect(jsonPath("$.data.erpCondition.reason").value("CLOSED"));
 
         scenario = Scenario.DELETED_LINE;
         detail().andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.lines[0].deleted").value(true))
+                .andExpect(jsonPath("$.data.buyerEmpNo").doesNotExist())
                 .andExpect(jsonPath("$.data.erpCondition.ready").value(false))
                 .andExpect(jsonPath("$.data.erpCondition.reason").value("DELETED"));
 

@@ -65,7 +65,7 @@ class PrRegisteredWorkflow {
             String erpSystem,
             List<UUID> purchaseRequestLineIds) {}
 
-    private record Request(String buyerEmpNo, boolean deleted) {}
+    private record Request(boolean deleted) {}
 
     private record Line(UUID id, String erpLineRef, boolean closed) {}
 
@@ -166,7 +166,7 @@ class PrRegisteredWorkflow {
         Request request =
                 jdbc.sql(
                                 """
-                                SELECT buyer_emp_no, deleted_at IS NOT NULL AS deleted
+                                SELECT deleted_at IS NOT NULL AS deleted
                                 FROM venfit.purchase_request WHERE tenant_id = ? AND purchase_request_id = ? AND erp_pr_no = ?
                                   AND status IN ('REGISTERED', 'DELETED') FOR UPDATE
                                 """)
@@ -193,12 +193,29 @@ class PrRegisteredWorkflow {
         }
         for (Line line : lines) {
             if (!line.closed()) {
-                prepareLine(tenant, request, line, event);
+                prepareLine(tenant, line, event);
             }
         }
+        openBuyerConversations(jdbc, tenant, payload.purchaseRequestId());
     }
 
-    private void prepareLine(UUID tenant, Request request, Line line, Event event) {
+    /** 담당 구매자의 품목별 대화 중 빠진 것만 만든다. 구매요청 행을 잠근 트랜잭션에서 부른다. */
+    static void openBuyerConversations(JdbcClient jdbc, UUID tenant, UUID purchaseRequestId) {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.conversation (tenant_id, emp_no, channel, purchase_request_line_id, session_key, status)
+                        SELECT p.tenant_id, p.buyer_emp_no, 'BUYER', l.purchase_request_line_id, p.erp_pr_no || '-' || l.erp_line_ref, 'OPEN'
+                        FROM venfit.purchase_request p JOIN venfit.purchase_request_line l
+                          ON l.tenant_id = p.tenant_id AND l.purchase_request_id = p.purchase_request_id
+                        WHERE p.tenant_id = ? AND p.purchase_request_id = ? AND p.buyer_emp_no IS NOT NULL AND p.deleted_at IS NULL
+                          AND l.closed_at IS NULL AND l.erp_line_ref IS NOT NULL
+                        ORDER BY l.line_no ON CONFLICT DO NOTHING
+                        """)
+                .params(tenant, purchaseRequestId)
+                .update();
+    }
+
+    private void prepareLine(UUID tenant, Line line, Event event) {
         if (line.erpLineRef() == null) {
             throw new IllegalArgumentException("ERP 원본 품목행 참조가 없습니다.");
         }
@@ -222,19 +239,6 @@ class PrRegisteredWorkflow {
                                         .params(tenant, line.id(), event.eventId().toString())
                                         .query(Evaluation.class)
                                         .single());
-        if (request.buyerEmpNo() != null) {
-            jdbc.sql(
-                            """
-                            INSERT INTO venfit.conversation (tenant_id, emp_no, channel, purchase_request_line_id, session_key, status)
-                            VALUES (?, ?, 'BUYER', ?, ?, 'OPEN') ON CONFLICT DO NOTHING
-                            """)
-                    .params(
-                            tenant,
-                            request.buyerEmpNo(),
-                            line.id(),
-                            event.payload().erpPrNo() + "-" + line.erpLineRef())
-                    .update();
-        }
         // task_run의 고유 키는 event_id와 task라서 행별 실행은 원 사건과 품목행을 함께 쓴다.
         String lineEvent = evaluation.key() + "/" + line.id();
         if (!List.of("DONE", "FAILED", "STOPPED").contains(evaluation.status())) {

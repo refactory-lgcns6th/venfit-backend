@@ -72,7 +72,7 @@ class HoldTests extends RfqApiTest {
     void resumesTheSameRunFromWhereItStopped() {
         UUID run = recommendation();
         tasks.startNext();
-        verify(agent).start(any(), any(), any(), any(), eq(false));
+        verify(agent).start(any(), any(), any(), any(), any(), eq(false));
 
         var held = write(LINE_PATH + "/hold", key(), Map.of("reason", "규격 확인"));
         assertThat(held.status()).isEqualTo(200);
@@ -95,14 +95,21 @@ class HoldTests extends RfqApiTest {
         doThrow(new ResourceAccessException("시간 초과"))
                 .doNothing()
                 .when(agent)
-                .start(any(), any(), any(), any(), eq(true));
+                .start(any(), any(), any(), any(), any(), eq(true));
         tasks.startNext();
         jdbc.sql("UPDATE venfit.task_run SET updated_at = now() - interval '301 seconds'").update();
         tasks.startNext();
         var input =
                 json.valueToTree(
                         Map.of("evalRunId", value("SELECT eval_run_id FROM venfit.eval_run")));
-        verify(agent, times(2)).start(run, "VENDOR_RECOMMEND", UUID.fromString(LINE), input, true);
+        verify(agent, times(2))
+                .start(
+                        run,
+                        "VENDOR_RECOMMEND",
+                        UUID.fromString(REQUEST),
+                        UUID.fromString(LINE),
+                        input,
+                        true);
 
         // 재개한 뒤에 멈췄다는 알림이 늦게 와도 다시 이어 간다
         for (int i = 0; i < 2; i++) { // 응답을 잃고 다시 알려도 같다
@@ -110,7 +117,14 @@ class HoldTests extends RfqApiTest {
             assertThat(state()).isEqualTo("PENDING/null");
         }
         tasks.startNext();
-        verify(agent, times(3)).start(run, "VENDOR_RECOMMEND", UUID.fromString(LINE), input, true);
+        verify(agent, times(3))
+                .start(
+                        run,
+                        "VENDOR_RECOMMEND",
+                        UUID.fromString(REQUEST),
+                        UUID.fromString(LINE),
+                        input,
+                        true);
         finishes.finish(run, RunFinishes.Status.DONE, null);
         assertThat(count("eval_run WHERE status = 'DONE'")).isEqualTo(1);
     }

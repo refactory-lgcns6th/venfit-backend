@@ -66,7 +66,7 @@ public class RfqLines {
     }
 
     /** 보류는 같은 범위(품목행 또는 구매요청 전체)의 HOLD 뒤에 RESUME이 없는 것이다. */
-    Line get(UUID purchaseRequestLineId) {
+    public Line get(UUID purchaseRequestLineId) {
         return jdbc.sql(
                         """
                         SELECT l.purchase_request_line_id, p.buyer_emp_no, p.erp_pr_no, l.erp_line_ref,

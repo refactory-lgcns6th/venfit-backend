@@ -376,6 +376,33 @@ class ChatTests {
     }
 
     @Test
+    void lineConversationDoesNotExpire() throws Exception {
+        login("P20101", Role.BUYER);
+        String conversation =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.conversation (tenant_id, emp_no, channel, purchase_request_line_id, session_key, status, created_at)
+                                SELECT tenant_id, 'P20101', 'BUYER', purchase_request_line_id, 'PR-1', 'OPEN', now() - interval '200 days'
+                                FROM venfit.purchase_request_line LIMIT 1 RETURNING conversation_id::text\
+                                """)
+                        .query(String.class)
+                        .single();
+        String id = UUID.randomUUID().toString();
+        assertThat(send(conversation, id, TEXT).getContentAsString()).contains("turn.completed");
+
+        age("last_turn_at = now() - interval '90 days'");
+        assertThat(send(conversation, id, TEXT).getContentAsString()).contains("turn.completed");
+        assertThat(AGENT.calls).hasSize(1);
+        age("status = 'CLOSED'");
+        assertThat(code(send(conversation, UUID.randomUUID().toString(), TEXT)))
+                .isEqualTo("409 SESSION_READ_ONLY");
+
+        // 품목행에 연결되지 않은 구매 담당자 대화는 만료한다.
+        age("status = 'OPEN', purchase_request_line_id = NULL");
+        assertThat(code(send(conversation, id, TEXT))).isEqualTo("410 RETENTION_EXPIRED");
+    }
+
+    @Test
     void sendingAgainAfterFailureExtendsRetention() throws Exception {
         String conversation = open();
         String id = UUID.randomUUID().toString();

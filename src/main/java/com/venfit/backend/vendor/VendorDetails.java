@@ -41,6 +41,9 @@ class VendorDetails {
                             SELECT r.listing_item_id, r.role_code, max(e.captured_at) AS captured_at
                             FROM common_mirror.supply_relation r JOIN common_mirror.evidence e ON e.evidence_id = r.evidence_id
                             WHERE r.vendor_id = :vendor GROUP BY r.listing_item_id, r.role_code
+                        ), specs AS ( -- 미러의 규격 표에는 색인이 없어 품목마다 찾지 않고 한 번에 읽는다
+                            SELECT listing_item_id, jsonb_agg(jsonb_build_object('name', spec_name, 'value', raw_value) ORDER BY product_spec_id) AS specs
+                            FROM common_mirror.product_spec WHERE listing_item_id IN (SELECT listing_item_id FROM listed) GROUP BY listing_item_id
                         ), received AS (
                             SELECT DISTINCT ON (item_code, item_name, spec) item_code, item_name, spec, completed_on, checked_at
                             FROM venfit.receipt_record
@@ -60,10 +63,9 @@ class VendorDetails {
                             'items', COALESCE((SELECT jsonb_agg(jsonb_build_object(
                                 'listingItemId', l.listing_item_id, 'rawName', i.raw_item_name, 'supplyKind', l.role_code, 'collectionOrigin', 'BASE',
                                 'checkedAt', to_char(l.captured_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-                                'specs', COALESCE((SELECT jsonb_agg(jsonb_build_object('name', p.spec_name, 'value', p.raw_value) ORDER BY p.product_spec_id)
-                                                   FROM common_mirror.product_spec p WHERE p.listing_item_id = l.listing_item_id), '[]'::jsonb)
+                                'specs', COALESCE(p.specs, '[]'::jsonb)
                             ) ORDER BY l.listing_item_id, l.role_code)
-                                FROM listed l JOIN common_mirror.listing_item i ON i.listing_item_id = l.listing_item_id), '[]'::jsonb)
+                                FROM listed l JOIN common_mirror.listing_item i ON i.listing_item_id = l.listing_item_id LEFT JOIN specs p ON p.listing_item_id = l.listing_item_id), '[]'::jsonb)
                             || COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
                                 'termId', (SELECT min(m.term_id::text) FROM venfit.tenant_code_map m
                                            WHERE m.tenant_id = :tenant AND m.map_kind = 'ERP_ITEM_CODE' AND m.source_key = r.item_code

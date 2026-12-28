@@ -4,18 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.rfq.RfqApiTest;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.annotation.Transactional;
 
 /** 업체 상세(U-047). 1014는 제조, 1001은 판매로 같은 게시 품목에 이어져 있다. */
+@Transactional
 class VendorDetailTests extends RfqApiTest {
 
     private static final String TERM = "20000000-0000-4000-8000-000000000047";
 
     @BeforeEach
     void seedDetails() {
-        removeDetails();
         run(
                 """
                 INSERT INTO common_mirror.source_vendor (source_vendor_id, source_id, vendor_id, raw_vendor_name)
@@ -68,27 +68,6 @@ class VendorDetailTests extends RfqApiTest {
                 jdbc.sql(statement).update();
             }
         }
-    }
-
-    @AfterEach
-    void removeDetails() {
-        run(
-                """
-                DELETE FROM venfit.receipt_record WHERE order_no LIKE 'U047-%';
-                DELETE FROM venfit.tenant_code_map WHERE source_key IN ('MAT-047', 'V14-2');
-                DELETE FROM venfit.app_config WHERE config_key = 'mirror/applied/aurora';
-                DELETE FROM common_mirror.expression WHERE term_id = '20000000-0000-4000-8000-000000000047';
-                DELETE FROM common_mirror.supply_summary WHERE summary_id::text LIKE '20000000-0000-4000-8000-00000000047%';
-                DELETE FROM common_mirror.business_status WHERE business_status_id IN (900000471, 900000472);
-                DELETE FROM common_mirror.business_registration WHERE registration_no = '0000009014';
-                DELETE FROM common_mirror.supply_relation WHERE supply_relation_id IN (900000471, 900000472);
-                DELETE FROM common_mirror.product_spec WHERE product_spec_id = 900000047;
-                DELETE FROM common_mirror.graph_schema_version WHERE graph_schema_version_id = 900000047;
-                DELETE FROM common_mirror.evidence WHERE evidence_id = 900000047;
-                DELETE FROM common_mirror.listing_item WHERE listing_item_id = 900000047;
-                DELETE FROM common_mirror.listing WHERE listing_id = 900000047;
-                DELETE FROM common_mirror.source_vendor WHERE source_vendor_id IN (900000471, 900000472);
-                """);
     }
 
     @Test

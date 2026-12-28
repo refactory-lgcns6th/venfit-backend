@@ -715,7 +715,9 @@ class MailSends {
                 roles.contains(Role.ADMIN) || roles.contains(Role.OPERATOR)
                         ? load(executionId)
                         : owned(executionId);
-        if (send.unsettled()) {
+        if (send.status() == ExecutionStatus.SUCCEEDED && send.rfq() && send.erpRfqNo() == null) {
+            fillRfqNo(buyer ? access.erpToken(false) : access.erpReadToken(), send);
+        } else if (send.unsettled()) {
             MailResult mail =
                     find(buyer ? access.erpToken(false) : access.erpReadToken(), buyer, send);
             if (mail != null || send.status() == ExecutionStatus.STARTED) {
@@ -727,6 +729,24 @@ class MailSends {
                 send.status(),
                 send.result() == null ? null : json.readTree(send.result()),
                 send.lastCheckedAt());
+    }
+
+    /** 담당자가 발송됨으로 확인한 견적요청은 ERP 번호가 비어 있다. 조회만 하고, 확인하지 못하면 그대로 둔다. */
+    private void fillRfqNo(String readToken, Send send) {
+        MailResult mail;
+        try {
+            mail = erp.mail(readToken, send.externalRef()).data();
+        } catch (ApiException | RestClientException e) {
+            return;
+        }
+        if (status(mail) == ExecutionStatus.SUCCEEDED
+                && mail.rfqNo() != null
+                && send.requestKey().equals(mail.requestKey())) {
+            jdbc.sql(
+                            "UPDATE venfit.rfq_vendor SET erp_rfq_no = ?, updated_at = now() WHERE rfq_vendor_id = ? AND erp_rfq_no IS NULL")
+                    .params(mail.rfqNo(), send.rfqVendorId())
+                    .update();
+        }
     }
 
     /** 확인하지 못하면 null이다. 메일 번호를 모르면 요청 키로 찾는다. 도담은 요청 키가 메일 번호이고 VDF는 찾지 못한다. */

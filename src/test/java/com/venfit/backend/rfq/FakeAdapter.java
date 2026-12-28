@@ -63,6 +63,9 @@ public class FakeAdapter {
     /** VDF의 A-11은 보낸 시각을 주지 않는다. */
     volatile boolean noSentAt;
 
+    /** VDF가 메일은 보냈지만 견적요청을 발행하지 않았다. */
+    volatile boolean unpublished;
+
     /** VDF가 A-11에 주는 요청 키. 비어 있으면 마지막 A-10의 키, 빈 글자면 주지 않는다. */
     volatile String mailKey;
 
@@ -134,6 +137,7 @@ public class FakeAdapter {
         send = "SENT";
         result = "SENT";
         noSentAt = false;
+        unpublished = false;
         mailKey = null;
         supplierDown = false;
         registered = true;
@@ -320,7 +324,9 @@ public class FakeAdapter {
             data(ex, "{\"messageId\":\"" + last + "\",\"status\":\"UNKNOWN\"}");
         } else {
             String rfqNoField =
-                    "SENT".equals(result) && !dodam ? ",\"rfqNo\":\"700000000" + last + "\"" : "";
+                    "SENT".equals(result) && !dodam && !unpublished
+                            ? ",\"rfqNo\":\"700000000" + last + "\""
+                            : "";
             String owner =
                     mailKey != null || sends().isEmpty()
                             ? Objects.toString(mailKey, "")

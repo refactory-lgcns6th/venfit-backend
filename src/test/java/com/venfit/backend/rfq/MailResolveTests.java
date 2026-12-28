@@ -73,6 +73,57 @@ class MailResolveTests extends RfqApiTest {
         assertThat(approve(draft, key()).code()).isEqualTo("ALREADY_SENT");
     }
 
+    /** 발송됨으로 풀 때 몰랐던 견적요청 번호는 다시 확인해 채운다. */
+    @Test
+    void theRfqNumberIsFilledWhenTheErpKnowsItLater() {
+        String execution = lost(draft());
+        ADAPTER.result = "UNKNOWN";
+        resolve(execution, key(), sent("7"));
+        String missing = "rfq_vendor WHERE status = 'REPLY_WAIT' AND erp_rfq_no IS NULL";
+
+        // 결과를 모르거나, 조회가 안 되거나, 발행 전이거나, 다른 메일의 번호이면 비워 둔다.
+        reconciled(execution);
+        ADAPTER.result = "DOWN";
+        reconciled(execution);
+        ADAPTER.result = "403 ERP_FORBIDDEN";
+        reconciled(execution);
+        ADAPTER.result = "SENT";
+        ADAPTER.unpublished = true;
+        reconciled(execution);
+        ADAPTER.unpublished = false;
+        ADAPTER.mailKey = key();
+        reconciled(execution);
+        ADAPTER.mailKey = "";
+        reconciled(execution);
+        assertThat(count(missing)).isEqualTo(1);
+
+        ADAPTER.mailKey = null;
+        String before = value("SELECT last_checked_at::text FROM venfit.execution");
+        login("A00001", Role.OPERATOR);
+        reconciled(execution);
+        assertThat(count("rfq_vendor WHERE status = 'REPLY_WAIT' AND erp_rfq_no = '7000000007'"))
+                .isEqualTo(1);
+        assertThat(value("SELECT last_checked_at::text FROM venfit.execution")).isEqualTo(before);
+
+        // 번호가 있으면 다시 묻지 않는다.
+        ADAPTER.calls.clear();
+        reconciled(execution);
+        assertThat(ADAPTER.calls).isEmpty();
+        assertThat(count("mail_message WHERE direction = 'OUT'")).isEqualTo(1);
+    }
+
+    @Test
+    void lookingForTheRfqNumberNeverSendsAgain() {
+        String execution = lost(draft());
+        ADAPTER.result = "UNKNOWN";
+        resolve(execution, key(), sent("7"));
+        for (String result : List.of("QUEUED", "FAILED", "UNKNOWN", "SENT")) {
+            ADAPTER.result = result;
+            reconciled(execution);
+        }
+        assertThat(ADAPTER.sends()).hasSize(1);
+    }
+
     /** 담당자의 입력과 달라도 ERP에서 확인된 결과를 저장한다. */
     @Test
     void theErpResultWinsOverTheInput() {
@@ -272,6 +323,10 @@ class MailResolveTests extends RfqApiTest {
                         .toList();
         assertThat(codes).containsExactlyInAnyOrder(200, 409);
         assertThat(count("work_record WHERE target_type = 'EXECUTION'")).isEqualTo(1);
+    }
+
+    private void reconciled(String execution) {
+        assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
     }
 
     private void assertStillUnknown() {

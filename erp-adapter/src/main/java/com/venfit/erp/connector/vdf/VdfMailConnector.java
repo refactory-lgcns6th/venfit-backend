@@ -110,7 +110,18 @@ class VdfMailConnector implements MailConnector {
             if (!messageId.equals(documentId(document))) {
                 throw unavailable();
             }
-            return result(messageId, document, true);
+            MailResult result = result(messageId, document, true);
+            if (result.rfqNo() == null
+                    || !"RFQ".equals(document.path("kind").stringValue(null))
+                    || published(auth, result.rfqNo())) {
+                return result;
+            }
+            return new MailResult(
+                    result.messageId(),
+                    result.status(),
+                    null,
+                    result.sentAt(),
+                    result.requestKey());
         } catch (HttpClientErrorException.NotFound e) {
             throw new ApiException(404, "NOT_FOUND", "메일을 찾을 수 없습니다.");
         } catch (HttpClientErrorException e) {
@@ -339,6 +350,18 @@ class VdfMailConnector implements MailConnector {
                 .noneMatch(contact -> recipient.equals(contact.get("EmailAddress")))) {
             throw badRecipient();
         }
+    }
+
+    /** 메일은 나갔지만 발행되지 않은 견적요청이 있다. 그 번호로는 견적을 전송할 수 없다. */
+    private boolean published(String auth, String rfqNo) {
+        return vdf
+                .read(
+                        "API_RFQ_PROCESS_SRV",
+                        "A_RequestForQuotation",
+                        auth,
+                        equal("RequestForQuotation", rfqNo))
+                .stream()
+                .anyMatch(rfq -> "Published".equals(rfq.get("RFQLifecycleStatus")));
     }
 
     private List<Map<String, Object>> contacts(String auth, String supplier) {

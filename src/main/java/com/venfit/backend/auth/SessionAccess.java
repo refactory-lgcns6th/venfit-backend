@@ -6,7 +6,9 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ToolRun;
 import java.text.ParseException;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
@@ -23,10 +25,17 @@ class SessionAccess implements Access {
 
     private final Idp idp;
 
-    SessionAccess(@Value("${venfit.tenant-id}") UUID tenantId, LoginSessions sessions, Idp idp) {
+    private final LiveLogins logins;
+
+    SessionAccess(
+            @Value("${venfit.tenant-id}") UUID tenantId,
+            LoginSessions sessions,
+            Idp idp,
+            LiveLogins logins) {
         this.tenantId = tenantId;
         this.sessions = sessions;
         this.idp = idp;
+        this.logins = logins;
     }
 
     @Override
@@ -64,13 +73,22 @@ class SessionAccess implements Access {
     }
 
     @Override
+    public String erpToken(ToolRun run) {
+        return run.automatic() ? erpReadToken() : logins.erpToken(run.actor());
+    }
+
+    @Override
     public String renewErpToken(String refused) {
         try {
             // 우리가 방금 받아 쓴 토큰이라 서명은 다시 보지 않고 종류만 읽는다
             var claims = JWTParser.parse(refused).getJWTClaimsSet();
-            return idp.registration().getClientId().equals(claims.getStringClaim("azp"))
+            if (!idp.registration().getClientId().equals(claims.getStringClaim("azp"))) {
+                return erpReadToken();
+            }
+            // 도구 요청에는 화면 로그인이 없으므로 거절된 토큰의 직원으로 다시 받는다
+            return current().isPresent()
                     ? erpToken(Idp.canWrite(claims.getStringClaim("scope")))
-                    : erpReadToken();
+                    : logins.erpToken(claims.getStringClaim("empNo"));
         } catch (ParseException e) {
             throw new IllegalArgumentException("ERP용 토큰이 아닙니다."); // 토큰이 로그에 남지 않게 원인을 붙이지 않는다
         }
@@ -88,11 +106,14 @@ class SessionAccess implements Access {
     }
 
     private static Login login() {
+        return current().orElseThrow(SessionAccess::required);
+    }
+
+    private static Optional<Login> current() {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (authentication != null && authentication.getPrincipal() instanceof Login login) {
-            return login;
-        }
-        throw required();
+        return authentication != null && authentication.getPrincipal() instanceof Login login
+                ? Optional.of(login)
+                : Optional.empty();
     }
 
     private static ApiException required() {

@@ -135,7 +135,7 @@ class RfqRequests {
                                 lineId,
                                 buyer,
                                 Map.of("rfqId", rfq.rfqId, "rfqVendorIds", ids)));
-        records.add(
+        records.addAtClock(
                 "RFQ_TARGET_CONFIRMED",
                 "USER",
                 buyer,

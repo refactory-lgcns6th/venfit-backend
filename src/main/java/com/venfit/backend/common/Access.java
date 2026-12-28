@@ -18,6 +18,9 @@ public interface Access {
     /** 사람이 없는 조회 작업용. 쓰기에는 쓸 수 없다. */
     String erpReadToken();
 
+    /** 도구 요청의 조회용. 자동 작업이면 조회 전용 계정, 직원이 시작한 실행이면 그 직원의 토큰이다. 직원의 로그인이 끝났으면 AUTH_REQUIRED. */
+    String erpToken(ToolRun run);
+
     /** ERP가 401로 거절한 토큰과 같은 종류를 새로 받는다. 직원 토큰을 조회 작업용으로 바꾸지 않는다. */
     String renewErpToken(String refused);
 }

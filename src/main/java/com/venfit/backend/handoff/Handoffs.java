@@ -780,7 +780,7 @@ public class Handoffs {
             return new RevokeOutcome(false, new RevokeResponse(existingWithdrawn, "WITHDRAWN"));
         }
 
-        // 접수로 푼 뒤 ERP가 거절한 것으로 밝혀져도 끝난 실행의 상태는 바뀌지 않으므로, 접수된 업체가 남았는지 보고 판단한다.
+        // 예전에는 접수로 푼 뒤 ERP가 거절한 것으로 밝혀져도 실행이 SUCCEEDED로 남았다. 그런 행이 있으므로 접수된 업체가 남았는지 보고 판단한다.
         String execStatus =
                 jdbc.sql(
                                 """
@@ -2112,7 +2112,8 @@ public class Handoffs {
                 } else {
                     execStatus = Executions.ExecutionStatus.FAILED;
                 }
-                executions.finish(
+                // 담당자가 접수로 풀어 끝난 실행도 ERP의 답에 맞춘다.
+                executions.correct(
                         executionId, execStatus, null, Map.of("draftStatus", newDraftStatus));
             }
         }

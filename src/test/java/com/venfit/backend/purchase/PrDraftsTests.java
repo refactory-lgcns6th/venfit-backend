@@ -131,6 +131,7 @@ class PrDraftsTests {
                 "\"requestedDeliveryDate\":\"2027-03-01\" | READY            | M8-1 | 200.000 | CONFIRM_WAIT",
                 "\"requestedQty\":\"200\"                 | READY            | M8-1 | 200.000 | CONFIRM_WAIT",
                 "\"specs\":{\"specList\":[{\"specName\":\"호칭\",\"value\":8}]} | READY | M8-1 | 200.000 | CONFIRM_WAIT",
+                "\"specs\":{\"specList\":[{\"specName\":\"재질\",\"categorical\":\"SUS304\"}]} | READY | M8-1 | 200.000 | CONFIRM_WAIT",
                 "\"requestedQty\":\"300\"                 | QTY_HOLD         | M8-1 | -       | ANSWER_WAIT",
                 "\"requestedUom\":\"BOX\"                 | QTY_HOLD         | M8-1 | -       | ANSWER_WAIT",
                 "\"itemName\":\"너트\"                    | ITEM_LOOKUP_WAIT | -    | -       | ANSWER_WAIT",
@@ -146,6 +147,34 @@ class PrDraftsTests {
         assertThat(count("conversion_evidence IS NOT NULL")).isEqualTo("-".equals(qty) ? 0 : 1);
         assertThat(count("item_lookup_ref IS NOT NULL")).isEqualTo("-".equals(code) ? 0 : 1);
         assertThat(request()).isEqualTo(status + " 3");
+    }
+
+    @Test
+    void oneSideOfARangeKeepsTheOther() {
+        String line =
+                "{\"lineNo\":1,\"rawText\":\"x\",\"missingFields\":[],\"specs\":{\"specList\":[{\"specName\":\"압력\",%s}]}}";
+        save(1, line.formatted("\"unit\":\"bar\",\"minValue\":10,\"maxValue\":20"));
+        save(2, line.formatted("\"maxValue\":30"));
+        assertThat(specs(1)).contains("\"minValue\": 10", "\"maxValue\": 30", "\"unit\": \"bar\"");
+        // 단위가 바뀌면 이전 경계와 섞지 않는다
+        save(3, line.formatted("\"unit\":\"MPa\",\"maxValue\":2"));
+        assertThat(specs(1)).contains("\"maxValue\": 2").doesNotContain("minValue");
+        save(4, line.formatted("\"value\":1"));
+        assertThat(specs(1)).contains("\"value\": 1").doesNotContain("maxValue");
+    }
+
+    @Test
+    void missingSpecsStayMissingUntilAnswered() {
+        save(1, VALVE);
+        String rest =
+                "{\"lineNo\":2,\"rawText\":\"x\",\"requestedQty\":3,\"requestedUom\":\"EA\",\"requestedDeliveryDate\":\"2027-02-01\",\"missingFields\":[]%s}";
+        save(2, rest.formatted(""));
+        assertThat(line(2)).contains("|{specs,erpItemCode}|NEEDS_ANSWER|");
+        save(3, rest.formatted(",\"specs\":{\"specList\":[{\"specName\":\"구경\",\"value\":30}]}"));
+        assertThat(line(2)).contains("|{erpItemCode}|ITEM_LOOKUP_WAIT|");
+        save(4, VALVE);
+        save(5, rest.formatted(",\"itemName\":\"장갑\""));
+        assertThat(line(2)).contains("|{erpItemCode}|ITEM_LOOKUP_WAIT|");
     }
 
     @Test

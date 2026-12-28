@@ -1,14 +1,25 @@
 package com.venfit.backend.rfq;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.ToolRun;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 class PrSubmissionTests extends RfqApiTest {
 
@@ -16,6 +27,8 @@ class PrSubmissionTests extends RfqApiTest {
             "/api/v1/purchase-requests/10000000-0000-4000-8000-000000000001";
     private static final String RECOMMENDATION =
             "/api/v1/purchase-request-lines/" + LINE + "/recommendation";
+
+    @Autowired PlatformTransactionManager transactions;
 
     @BeforeEach
     void confirmedDemoDraft() {
@@ -399,6 +412,83 @@ class PrSubmissionTests extends RfqApiTest {
         assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
         assertThat(rejected.data().path("lines").size()).isZero();
         assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isZero();
+    }
+
+    /** U-017과 T-03이 같은 초안을 동시에 잡으면 먼저 잠근 쪽만 통과한다. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void onlyOneOfSubmitAndDraftSavePasses(boolean submitFirst) {
+        UUID run =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, actor, purchase_request_id)
+                                SELECT tenant_id, 'CHAT_TURN', 'race', 'CHAT', 'RUNNING', requester_emp_no, purchase_request_id FROM venfit.purchase_request
+                                RETURNING task_run_id
+                                """)
+                        .query(UUID.class)
+                        .single();
+        var replies =
+                new TransactionTemplate(transactions)
+                        .execute(tx -> {
+                            jdbc.sql("SELECT 1 FROM venfit.purchase_request FOR UPDATE")
+                                    .query(Integer.class)
+                                    .single();
+                            var submit = submitFirst ? async(() -> submit(key(), 1)) : null;
+                            waitForLocks(submitFirst ? 1 : 0);
+                            var save = async(() -> saveDraft(run));
+                            waitForLocks(submitFirst ? 2 : 1);
+                            if (submit == null) {
+                                submit = async(() -> submit(key(), 1));
+                                waitForLocks(2);
+                            }
+                            return List.of(submit, save);
+                        });
+        Reply submitted = replies.get(0).join();
+        Reply saved = replies.get(1).join();
+        if (submitFirst) {
+            assertThat(submitted.status()).isEqualTo(202);
+            assertThat(saved.code()).isEqualTo("DRAFT_NOT_EDITABLE");
+        } else {
+            assertThat(saved.status()).isEqualTo(200);
+            assertThat(submitted.code()).isEqualTo("VERSION_MISMATCH");
+        }
+        assertThat(count("purchase_request_line WHERE requested_qty = 5"))
+                .isEqualTo(submitFirst ? 0 : 1);
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests"))
+                .isEqualTo(submitFirst ? 1 : 0);
+    }
+
+    private static CompletableFuture<Reply> async(Supplier<Reply> call) {
+        return CompletableFuture.supplyAsync(call);
+    }
+
+    private void waitForLocks(int waiting) {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (locksWaiting() < waiting) {
+            assertThat(System.nanoTime()).as("잠금을 기다리는 요청 " + waiting + "건").isLessThan(end);
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        }
+    }
+
+    private int locksWaiting() {
+        // 트랜잭션 안에서는 접속 목록이 처음 읽은 때로 고정돼 새 연결이 보이지 않는다
+        jdbc.sql("SELECT pg_stat_clear_snapshot()::text").query(String.class).list();
+        return jdbc.sql(
+                        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()")
+                .query(Integer.class)
+                .single();
+    }
+
+    private Reply saveDraft(UUID run) {
+        String id = PR.substring(PR.lastIndexOf('/') + 1);
+        return call(
+                put("/tools/v1/purchase-requests/" + id + "/draft")
+                        .requestAttr(ToolRun.NAME, new ToolRun(run, "CHAT", "M20101"))
+                        .header("X-Pr-Id", id)
+                        .header("If-Match", "1")
+                        .contentType("application/json")
+                        .content(
+                                "{\"versionNo\":1,\"lines\":[{\"lineNo\":1,\"rawText\":\"x\",\"requestedQty\":5,\"missingFields\":[]}]}"));
     }
 
     private Reply submit(String key, int version) {

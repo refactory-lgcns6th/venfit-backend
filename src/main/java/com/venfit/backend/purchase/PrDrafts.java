@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -80,6 +81,24 @@ public class PrDrafts {
             return filled(value) || filled(minValue) || filled(maxValue) || filled(categorical);
         }
 
+        /** 보내지 않은 단위와, 같은 단위의 범위에서 보내지 않은 쪽 경계는 저장된 값을 지킨다. */
+        Spec over(Spec old) {
+            String newUnit = kept(text(unit), old == null ? null : old.unit());
+            boolean sameRange =
+                    old != null && range() && old.range() && Objects.equals(newUnit, old.unit());
+            return new Spec(
+                    specName,
+                    newUnit,
+                    orNull(value),
+                    kept(orNull(minValue), sameRange ? old.minValue() : null),
+                    kept(orNull(maxValue), sameRange ? old.maxValue() : null),
+                    orNull(categorical));
+        }
+
+        private boolean range() {
+            return !filled(value) && !filled(categorical) && answered();
+        }
+
         private static boolean filled(JsonNode node) {
             return node != null
                     && !node.isNull()
@@ -105,6 +124,7 @@ public class PrDrafts {
             LocalDate requestedDeliveryDate,
             UUID termId,
             String lineStatus,
+            boolean specsMissing,
             boolean closed) {}
 
     /**
@@ -160,7 +180,8 @@ public class PrDrafts {
                 jdbc.sql(
                                 """
                                 SELECT purchase_request_line_id AS id, line_no, raw_text, item_name, specs::text, erp_item_code, requested_qty, requested_uom, erp_qty,
-                                       requested_delivery_date, term_id, line_status, closed_at IS NOT NULL AS closed
+                                       requested_delivery_date, term_id, line_status,
+                                       COALESCE('specs' = ANY (missing_fields), false) AS specs_missing, closed_at IS NOT NULL AS closed
                                 FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ?\
                                 """)
                         .params(access.tenantId(), id)
@@ -260,7 +281,17 @@ public class PrDrafts {
             requireTerm(termId);
         }
 
-        List<String> missing = missing(sent, itemName, qty, uom, date, code);
+        // 규격을 답하지 않고 다른 항목만 보완하면 규격은 여전히 누락이다
+        boolean specsMissing =
+                sent.missingFields().contains("specs")
+                        || old != null
+                                && old.specsMissing()
+                                && !renamed
+                                && (sent.specs() == null
+                                        || sent.specs().specList() == null
+                                        || sent.specs().specList().stream()
+                                                .noneMatch(Spec::answered));
+        List<String> missing = missing(sent, itemName, specsMissing, qty, uom, date, code);
         String status;
         if (sameItem && "ITEM_UNREGISTERED".equals(old.lineStatus())) {
             status = "ITEM_UNREGISTERED";
@@ -331,26 +362,21 @@ public class PrDrafts {
                         ? new Specs(null, null)
                         : json.treeToValue(old, Specs.class);
         List<Spec> before = base.specList() == null ? List.of() : base.specList();
+        // 같은 값을 다시 보내도 바뀐 것으로 보이지 않게 저장된 순서를 지킨다
         var merged = new ArrayList<Spec>();
-        for (Spec spec : answered) {
-            String unit =
-                    before.stream()
-                            .filter(b -> b.specName().equals(spec.specName()) && b.unit() != null)
-                            .map(Spec::unit)
-                            .findFirst()
-                            .orElse(null);
-            merged.add(
-                    new Spec(
-                            spec.specName(),
-                            kept(text(spec.unit()), unit),
-                            Spec.orNull(spec.value()),
-                            Spec.orNull(spec.minValue()),
-                            Spec.orNull(spec.maxValue()),
-                            Spec.orNull(spec.categorical())));
-        }
-        before.stream()
-                .filter(b -> answered.stream().noneMatch(a -> a.specName().equals(b.specName())))
-                .forEach(merged::add);
+        Stream.concat(before.stream(), answered.stream())
+                .map(Spec::specName)
+                .distinct()
+                .forEach(name -> {
+                    List<Spec> olds = named(before, name);
+                    List<Spec> news = named(answered, name);
+                    for (int i = 0; i < news.size(); i++) {
+                        merged.add(news.get(i).over(i < olds.size() ? olds.get(i) : null));
+                    }
+                    if (news.isEmpty()) {
+                        merged.addAll(olds);
+                    }
+                });
         var specs =
                 new Specs(
                         category.isEmpty() && base.category() != null ? base.category() : category,
@@ -359,10 +385,15 @@ public class PrDrafts {
         return json.readTree(json.writeValueAsString(specs));
     }
 
+    private static List<Spec> named(List<Spec> specs, String name) {
+        return specs.stream().filter(s -> s.specName().equals(name)).toList();
+    }
+
     /** 값이 없는 필수 항목. 규격이 필수인지는 품목마다 달라 에이전트의 판단을 따르고, 나머지는 저장할 값으로 정한다. */
     private static List<String> missing(
             SaveLine sent,
             String itemName,
+            boolean specsMissing,
             BigDecimal qty,
             String uom,
             LocalDate date,
@@ -380,7 +411,7 @@ public class PrDrafts {
         if (itemName == null) {
             missing.add("itemName");
         }
-        if (told.contains("specs")) {
+        if (specsMissing) {
             missing.add("specs");
         }
         if (qty == null) {

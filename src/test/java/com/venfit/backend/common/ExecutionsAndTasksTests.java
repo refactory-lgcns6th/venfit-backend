@@ -81,6 +81,23 @@ class ExecutionsAndTasksTests {
                 .isEqualTo("1");
     }
 
+    /** 담당자가 접수로 확정한 뒤 ERP의 거절이 온 경우. */
+    @ParameterizedTest
+    @EnumSource(names = {"SUCCEEDED", "REJECTED"})
+    void finishedExecutionCanBeCorrected(ExecutionStatus done) {
+        UUID id = executions.start(command("hash")).executionId();
+        executions.finish(id, done, "ref-1", Map.of("n", 1));
+        assertThat(executions.correct(id, ExecutionStatus.FAILED, null, Map.of("n", 2)))
+                .isEqualTo(new ExecutionResult(id, ExecutionStatus.FAILED, "ref-1", false));
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT result ->> 'n' FROM venfit.execution WHERE execution_id = ?")
+                                .param(id)
+                                .query(String.class)
+                                .single())
+                .isEqualTo("2");
+    }
+
     @Test
     void otherTenantsExecutionIsNotTouched() {
         UUID id = executions.start(command("hash")).executionId();
@@ -88,6 +105,8 @@ class ExecutionsAndTasksTests {
                 .param(id)
                 .update();
         assertThatThrownBy(() -> executions.finish(id, ExecutionStatus.SUCCEEDED, null, null))
+                .isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> executions.correct(id, ExecutionStatus.SUCCEEDED, null, null))
                 .isInstanceOf(RuntimeException.class);
         assertThat(
                         jdbc.sql("SELECT status FROM venfit.execution WHERE execution_id = ?")

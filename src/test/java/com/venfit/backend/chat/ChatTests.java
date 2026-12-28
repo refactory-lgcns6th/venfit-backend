@@ -376,6 +376,25 @@ class ChatTests {
     }
 
     @Test
+    void sendingAgainAfterFailureExtendsRetention() throws Exception {
+        String conversation = open();
+        String id = UUID.randomUUID().toString();
+        AGENT.status = 503;
+        send(conversation, id, TEXT);
+        age("last_turn_at = now() - interval '89 days'");
+
+        AGENT.status = 200;
+        assertThat(send(conversation, id, TEXT).getContentAsString()).contains("turn.completed");
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT last_turn_at > now() - interval '1 minute' FROM venfit.conversation WHERE conversation_id = ?::uuid")
+                                .param(conversation)
+                                .query(Boolean.class)
+                                .single())
+                .isTrue();
+    }
+
+    @Test
     void badRequestsLeaveNothing() throws Exception {
         String conversation = open();
         String path = "/api/v1/chat/sessions/" + conversation + "/messages";

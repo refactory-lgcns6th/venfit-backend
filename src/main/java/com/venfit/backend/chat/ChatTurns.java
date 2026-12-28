@@ -157,6 +157,10 @@ class ChatTurns {
                         """)
                 .params(traceId, attempt, taskRunId)
                 .update();
+        jdbc.sql(
+                        "UPDATE venfit.conversation SET last_turn_at = now(), updated_at = now() WHERE conversation_id = ?")
+                .param(conversationId)
+                .update();
         return new Turn(turnId, taskRunId, conversation.channel(), attempt);
     }
 
@@ -173,10 +177,6 @@ class ChatTurns {
                                 Map.of("conversationId", conversationId)));
         jdbc.sql("UPDATE venfit.task_run SET chat_message_id = ? WHERE task_run_id = ?")
                 .params(question, taskRunId)
-                .update();
-        jdbc.sql(
-                        "UPDATE venfit.conversation SET last_turn_at = now(), updated_at = now() WHERE conversation_id = ?")
-                .param(conversationId)
                 .update();
         return taskRunId;
     }

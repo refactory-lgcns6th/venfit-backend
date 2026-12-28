@@ -423,11 +423,27 @@ class ToolAccessTests {
         refused(call(run), 403, "ACTION_NOT_ALLOWED");
     }
 
+    /** 후보가 없어 T-13을 한 번도 부르지 않은 추천도 끝난다. */
     @ParameterizedTest
-    @CsvSource({"DONE, RANKING", "FAILED, FAILED", "STOPPED, STOPPED"})
-    void automaticRecommendationClosesItsEvaluation(String state, String evaluation)
-            throws Exception {
-        jdbc.sql("UPDATE venfit.eval_run SET status = 'RANKING', completed_at = NULL").update();
+    @CsvSource(
+            nullValues = "-",
+            value = {
+                "DONE, RECOMMENDABLE, RECOMMENDED, -",
+                "DONE, EXCLUDED, NONE, -",
+                "DONE, -, NONE, NO_CANDIDATE",
+                "FAILED, -, -, -",
+                "STOPPED, RECOMMENDABLE, -, -"
+            })
+    void automaticRecommendationClosesItsEvaluation(
+            String state, String candidate, String result, String noneReason) throws Exception {
+        jdbc.sql(
+                        "UPDATE venfit.eval_run SET status = 'RANKING', result = NULL, none_reason = NULL, completed_at = NULL")
+                .update();
+        if (candidate == null) {
+            jdbc.sql("DELETE FROM venfit.eval_candidate").update();
+        } else {
+            jdbc.sql("UPDATE venfit.eval_candidate SET status = ?").param(candidate).update();
+        }
         UUID run = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
         jdbc.sql(
                         "UPDATE venfit.task_run SET payload = jsonb_build_object('evalRunId', (SELECT eval_run_id FROM venfit.eval_run))")
@@ -438,9 +454,15 @@ class ToolAccessTests {
                         "{\"status\":\"" + state + "\",\"reason\":\"TIME_LIMIT\"}",
                         "recommendation")
                 .andExpect(status().isOk());
-        assertThat(jdbc.sql("SELECT status FROM venfit.eval_run").query(String.class).single())
-                // 끝난 추천의 결과는 평가를 저장하는 쪽이 정한다
-                .isEqualTo(evaluation);
+        var closed =
+                jdbc.sql(
+                                "SELECT status, result, none_reason FROM venfit.eval_run WHERE completed_at IS NOT NULL")
+                        .query()
+                        .singleRow();
+        assertThat(closed)
+                .containsEntry("status", state)
+                .containsEntry("result", result)
+                .containsEntry("none_reason", noneReason);
     }
 
     @Test

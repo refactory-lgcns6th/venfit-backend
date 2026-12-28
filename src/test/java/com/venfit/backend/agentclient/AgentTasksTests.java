@@ -106,9 +106,16 @@ class AgentTasksTests extends RfqApiTest {
         assertThat(count("task_run WHERE status = 'PENDING'")).isEqualTo(2);
     }
 
-    @Test
-    void failsWhenTheInputIsIncomplete() {
-        enqueue("RFQ_DRAFT", "{\"rfqId\":\"a\"}");
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"rfqId\":\"a\"}",
+                "{\"rfqId\":null,\"rfqVendorIds\":[\"b\"]}",
+                "null",
+                "[]"
+            })
+    void failsWhenTheInputIsIncomplete(String payload) {
+        enqueue("RFQ_DRAFT", payload);
         agentTasks.startNext();
         verifyNoMoreInteractions(agent);
         assertThat(value("SELECT result ->> 'reason' FROM venfit.task_run"))

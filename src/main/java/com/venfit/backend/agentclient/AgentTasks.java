@@ -109,12 +109,16 @@ class AgentTasks {
         var names = INPUTS.get(start.task());
         if (!(json.readTree(start.payload() == null ? "{}" : start.payload())
                         instanceof ObjectNode input)
-                || input.retain(names).size() != names.size()) {
+                || names.stream().anyMatch(name -> !input.hasNonNull(name))) {
             fail(start, "INPUT_MISSING");
             return;
         }
         try {
-            agent.start(start.taskRunId(), start.task(), start.purchaseRequestLineId(), input);
+            agent.start(
+                    start.taskRunId(),
+                    start.task(),
+                    start.purchaseRequestLineId(),
+                    input.retain(names));
             // 답이 오기 전에 T-34로 끝났으면 그대로 둔다
             jdbc.sql(
                             """

@@ -93,13 +93,18 @@ class RunFinishes {
                 .single();
     }
 
-    /** 실행이 끝난 뒤 함께 닫을 것. 끝난 추천(DONE)의 결과는 평가를 저장하는 쪽(T-13)이 정한다. */
+    /** 실행이 끝난 뒤 함께 닫을 것. T-13은 업체마다 저장할 뿐이라 추천이 끝났다는 것은 여기서 남긴다. */
     static void cleanUp(JdbcClient jdbc, UUID taskRunId) {
         jdbc.sql(
                         """
-                        UPDATE venfit.eval_run e SET status = t.status, stop_reason = t.stop_reason, completed_at = now(), updated_at = now()
-                        FROM venfit.task_run t
-                        WHERE t.task_run_id = ? AND t.task = 'VENDOR_RECOMMEND' AND t.status IN ('FAILED', 'STOPPED')
+                        UPDATE venfit.eval_run e SET status = t.status, stop_reason = t.stop_reason, completed_at = now(), updated_at = now(),
+                            result = CASE WHEN t.status <> 'DONE' THEN e.result WHEN c.recommended THEN 'RECOMMENDED' ELSE 'NONE' END,
+                            -- shortcut: 후보가 모두 제외된 이유는 정하지 않는다. 여러 이유가 섞일 때의 기준이 정해지면 채운다
+                            none_reason = CASE WHEN t.status = 'DONE' AND c.total = 0 THEN 'NO_CANDIDATE' ELSE e.none_reason END
+                        FROM venfit.task_run t CROSS JOIN LATERAL (
+                            SELECT count(*) AS total, COALESCE(bool_or(k.status = 'RECOMMENDABLE'), false) AS recommended
+                            FROM venfit.eval_candidate k WHERE k.eval_run_id = (t.payload ->> 'evalRunId')::uuid) c
+                        WHERE t.task_run_id = ? AND t.task = 'VENDOR_RECOMMEND'
                           AND e.tenant_id = t.tenant_id AND e.eval_run_id = (t.payload ->> 'evalRunId')::uuid
                           AND e.status NOT IN ('DONE', 'FAILED', 'STOPPED')
                         """)

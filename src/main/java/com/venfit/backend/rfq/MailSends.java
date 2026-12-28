@@ -303,6 +303,9 @@ class MailSends {
         if ("WRITING".equals(version.status())) {
             throw new ApiException(ErrorCode.VERSION_MISMATCH, "거절했거나 아직 쓰고 있는 초안입니다. 다시 확인해 주세요.");
         }
+        if ("RFQ_MAIL".equals(version.kind()) && "CLOSED".equals(version.status())) {
+            throw new ApiException(ErrorCode.VENDOR_NOT_ELIGIBLE, "업체를 해제해 닫힌 초안입니다.");
+        }
         if (REMINDER.equals(version.kind()) && "CLOSED".equals(version.status())) {
             requireAwaitingReply(version.rfqVendorId());
             throw new ApiException(ErrorCode.VERSION_MISMATCH, "종료된 독촉 초안입니다. 다시 확인해 주세요.");

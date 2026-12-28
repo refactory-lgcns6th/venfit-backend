@@ -8,12 +8,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -176,6 +179,48 @@ class RfqRaceTests extends RfqApiTest {
                 });
         assertThat(running.join().data().path("replyType").asString()).isEqualTo("QUOTE");
         assertThat(count("quote")).isEqualTo(2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void releaseAndApprovalOfOneVendorDoNotBothSucceed(boolean releaseFirst) {
+        Draft draft =
+                draft(
+                        write(path(LINE), key(), rfqBody(1014L))
+                                .data()
+                                .path("rfqVendorIds")
+                                .get(0)
+                                .asString(),
+                        "견적 요청");
+        Supplier<Reply> release =
+                () ->
+                        write(
+                                "/api/v1/purchase-request-lines/" + LINE + "/rfq-target-choices",
+                                null,
+                                Map.of(
+                                        "vendorId",
+                                        1014,
+                                        "action",
+                                        "REMOVED",
+                                        "evalCandidateId",
+                                        "10000000-0000-4000-8000-000000000031"));
+        Supplier<Reply> approval = () -> approve(draft, key());
+        var running =
+                tx.execute(status -> {
+                    // 먼저 온 요청은 업체를 바꾸다가, 나중 요청은 품목행에서 기다린다.
+                    jdbc.sql("LOCK TABLE venfit.rfq_vendor IN SHARE MODE").update();
+                    var first = CompletableFuture.supplyAsync(releaseFirst ? release : approval);
+                    await(() -> waiting() == 1);
+                    var second = CompletableFuture.supplyAsync(releaseFirst ? approval : release);
+                    await(() -> waiting() == 2);
+                    return List.of(first, second);
+                });
+        var first = running.get(0).join();
+        var second = running.get(1).join();
+        assertThat(first.status()).isEqualTo(releaseFirst ? 200 : 202);
+        assertThat(second.code())
+                .isEqualTo(releaseFirst ? "VENDOR_NOT_ELIGIBLE" : "RFQ_ALREADY_SENT");
+        assertThat(ADAPTER.sends()).hasSize(releaseFirst ? 0 : 1);
     }
 
     private Reply classify(String mail, String line) {

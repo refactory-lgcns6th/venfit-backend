@@ -116,6 +116,62 @@ class RfqTargetChoiceTests extends RfqApiTest {
         assertThat(count("rfq_vendor WHERE status = 'REPLY_WAIT'")).isEqualTo(1);
     }
 
+    /** 다시 고른 업체는 U-050 확정을 새로 받아야 초안을 쓸 수 있다. */
+    @Test
+    void releasesDraftedVendorAndClosesItsDraft() {
+        choose(1014, "SELECTED", CANDIDATE);
+        Draft old = draft(confirm(), "견적 요청");
+
+        assertThat(choose(1014, "REMOVED", CANDIDATE).status()).isEqualTo(200);
+        assertThat(count("rfq_vendor WHERE status = 'REMOVED'")).isEqualTo(1);
+        assertThat(count("draft WHERE status = 'CLOSED'")).isEqualTo(1);
+        assertThat(approve(old, key()).code()).isEqualTo("VENDOR_NOT_ELIGIBLE");
+        assertThat(tool("RFQ_MAIL", old.rfqVendorId()).code()).isEqualTo("VENDOR_NOT_ELIGIBLE");
+
+        assertThat(choose(1014, "SELECTED", CANDIDATE).status()).isEqualTo(200);
+        assertThat(tool("RFQ_MAIL", old.rfqVendorId()).code()).isEqualTo("VENDOR_NOT_ELIGIBLE");
+        Draft renewed = draft(confirm(), "견적 요청");
+        assertThat(renewed.draftId()).isNotEqualTo(old.draftId());
+        assertThat(approve(old, key()).code()).isEqualTo("VENDOR_NOT_ELIGIBLE");
+        assertThat(ADAPTER.sends()).isEmpty();
+        assertThat(approve(renewed, key()).data().path("status").asString()).isEqualTo("SUCCEEDED");
+        assertThat(ADAPTER.sends()).hasSize(1);
+    }
+
+    @Test
+    void selectingDraftedVendorAgainKeepsItsDraft() {
+        choose(1014, "SELECTED", CANDIDATE);
+        Draft draft = draft(confirm(), "견적 요청");
+        var again = choose(1014, "SELECTED", CANDIDATE);
+        assertThat(again.status()).isEqualTo(200);
+        assertThat(again.data().path("rfqVendorId").asString()).isEqualTo(draft.rfqVendorId());
+        assertThat(again.data().path("selectedVendorIds").toString()).isEqualTo("[]");
+        var added = choose(1001, "SELECTED", "10000000-0000-4000-8000-000000000032");
+        assertThat(added.data().path("selectedVendorIds").toString()).isEqualTo("[1001]");
+        assertThat(write(RfqRequestTests.PATH, key(), rfqBody(1001L)).status()).isEqualTo(202);
+        assertThat(count("rfq_vendor WHERE status = 'DRAFT_APPROVAL_WAIT'")).isEqualTo(1);
+        assertThat(approve(draft, key()).data().path("status").asString()).isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    void vendorWithUnknownSendResultCannotBeReleased() {
+        choose(1014, "SELECTED", CANDIDATE);
+        Draft draft = draft(confirm(), "견적 요청");
+        ADAPTER.send = "UNKNOWN";
+        assertThat(approve(draft, key()).data().path("status").asString()).isEqualTo("UNKNOWN");
+        assertThat(choose(1014, "REMOVED", CANDIDATE).code()).isEqualTo("RFQ_ALREADY_SENT");
+        assertThat(count("rfq_vendor WHERE status = 'SEND_RESULT_WAIT'")).isEqualTo(1);
+        assertThat(count("draft WHERE status = 'CLOSED'")).isZero();
+    }
+
+    private String confirm() {
+        return write(RfqRequestTests.PATH, key(), rfqBody(1014L))
+                .data()
+                .path("rfqVendorIds")
+                .get(0)
+                .asString();
+    }
+
     private Reply choose(long vendorId, String action, String candidateId) {
         return write(
                 PATH,

@@ -7,7 +7,6 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,11 +18,11 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class RfqTargets {
 
-    /** U-050에서 확정했거나 이미 보낸 업체인지. rfq r, rfq_vendor v와 함께 쓴다. 끝난 견적요청의 기록은 보지 않는다. */
+    /** U-050에서 확정했거나 이미 보낸 업체인지. rfq r, rfq_vendor v와 함께 쓴다. 끝난 견적요청의 기록과 다시 고르기 전의 확정은 보지 않는다. */
     public static final String CONFIRMED =
             """
             (v.sent_at IS NOT NULL OR EXISTS (SELECT 1 FROM venfit.work_record c WHERE c.tenant_id = r.tenant_id
-                 AND c.purchase_request_line_id = r.purchase_request_line_id AND c.kind = 'RFQ_TARGET_CONFIRMED' AND c.created_at >= r.created_at
+                 AND c.purchase_request_line_id = r.purchase_request_line_id AND c.kind = 'RFQ_TARGET_CONFIRMED' AND c.created_at >= GREATEST(r.created_at, v.selected_at)
                  AND c.detail -> 'vendor_ids' @> to_jsonb(v.vendor_id)))\
             """;
 
@@ -114,7 +113,9 @@ public class RfqTargets {
             UUID purchaseRequestLineId, long vendorId, UUID evalCandidateId, String empNo) {
         lock(purchaseRequestLineId);
         UUID tenant = access.tenantId();
-        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        // 확정 기록과 잠금 뒤의 앞뒤를 가리므로 트랜잭션 시작 시각(now) 대신 현재 시각을 쓴다.
+        OffsetDateTime now =
+                jdbc.sql("SELECT clock_timestamp()").query(OffsetDateTime.class).single();
         OffsetDateTime deadline = now.plusDays(defaultReplyDays);
         Rfq rfq =
                 rfqs.findByPurchaseRequestLineIdAndStatus(purchaseRequestLineId, "OPEN")
@@ -123,6 +124,9 @@ public class RfqTargets {
         RfqVendor vendor =
                 vendors.findByRfqIdAndVendorId(rfq.rfqId, vendorId)
                         .orElseGet(() -> new RfqVendor(tenant, rfq.rfqId, vendorId, deadline));
+        if (drafted(vendor)) {
+            return target(vendor);
+        }
         requireChangeable(vendor);
         if (!"SELECTED".equals(vendor.status)) {
             vendor.status = "SELECTED";
@@ -134,13 +138,22 @@ public class RfqTargets {
         return target(vendor);
     }
 
+    /** 보내기 전이면 초안이 있어도 해제한다. 남은 초안은 승인하지 못하게 함께 닫는다. */
     @Transactional
     public RfqTarget remove(UUID purchaseRequestLineId, long vendorId, String empNo) {
         lock(purchaseRequestLineId);
         return rfqs.findByPurchaseRequestLineIdAndStatus(purchaseRequestLineId, "OPEN")
                 .flatMap(rfq -> vendors.findByRfqIdAndVendorId(rfq.rfqId, vendorId))
                 .map(vendor -> {
-                    requireChangeable(vendor);
+                    if (drafted(vendor)) {
+                        jdbc.sql(
+                                        "UPDATE venfit.draft SET status = 'CLOSED', updated_at = now() WHERE rfq_vendor_id = ? AND kind = 'RFQ_MAIL' AND status"
+                                                + MailDrafts.LIVE)
+                                .param(vendor.rfqVendorId)
+                                .update();
+                    } else {
+                        requireChangeable(vendor);
+                    }
                     if (!"REMOVED".equals(vendor.status)) {
                         vendor.status = "REMOVED";
                         vendors.saveAndFlush(vendor);
@@ -171,6 +184,11 @@ public class RfqTargets {
                 .query(Integer.class)
                 .optional()
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "품목행을 찾을 수 없습니다."));
+    }
+
+    /** 초안만 있고 보내지 않은 업체. 보내는 중이거나 결과를 모르면 SEND_RESULT_WAIT다. */
+    private static boolean drafted(RfqVendor vendor) {
+        return vendor.sentAt == null && "DRAFT_APPROVAL_WAIT".equals(vendor.status);
     }
 
     private static void requireChangeable(RfqVendor vendor) {

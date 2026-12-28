@@ -6,10 +6,13 @@ import com.venfit.backend.rfq.FakeAdapter.Mail;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /** 회신 기한이 지난 업체(RFQ-06, E-06) */
@@ -128,6 +131,30 @@ class ReplyDeadlineTests extends RfqApiTest {
         assertThat(count("quote WHERE late_decision = 'PENDING'")).isEqualTo(1);
     }
 
+    /** 수집한 때가 아니라 받은 시각으로 본다. 정각까지 받은 회신은 기한이 지난 뒤에 수집해도 늦지 않다. */
+    @ParameterizedTest
+    @CsvSource({"-1, null", "0, null", "1, PENDING"})
+    void onlyAReplyReceivedAfterTheDeadlineIsLate(int millisAfterDeadline, String lateDecision) {
+        Instant deadline = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MILLIS);
+        jdbc.sql(
+                        "UPDATE venfit.rfq_vendor SET reply_deadline = ?::timestamptz WHERE rfq_vendor_id = ?::uuid")
+                .params(deadline.toString(), vendors.get(0))
+                .update();
+        reply("7", "sales@v14.example", "1", deadline.plusMillis(millisAfterDeadline));
+        collector.collect();
+        assertThat(statuses()).containsExactly("REPLIED_NO_QUOTE", "REPLY_WAIT");
+        write(
+                "/tools/v1/received-messages/"
+                        + value(
+                                "SELECT mail_message_id FROM venfit.mail_message WHERE message_id = 'IN:7'")
+                        + "/classify",
+                null,
+                Map.of());
+        assertThat(value("SELECT is_late::text FROM venfit.mail_message WHERE message_id = 'IN:7'"))
+                .isEqualTo(String.valueOf(millisAfterDeadline > 0));
+        assertThat(value("SELECT late_decision FROM venfit.quote")).isEqualTo(lateDecision);
+    }
+
     /** 늦게 온 회신을 연결한 뒤 기한을 늘려도 그 견적은 늦은 것이고, 늘린 뒤에 온 회신은 늦지 않다. */
     @Test
     void extendingTheDeadlineDoesNotMakeALateReplyOnTime() {
@@ -199,6 +226,10 @@ class ReplyDeadlineTests extends RfqApiTest {
     }
 
     static void reply(String id, String from, String inReplyTo) {
+        reply(id, from, inReplyTo, Instant.now());
+    }
+
+    private static void reply(String id, String from, String inReplyTo, Instant receivedAt) {
         ADAPTER.inbox.add(
                 new Mail(
                         id,
@@ -206,7 +237,7 @@ class ReplyDeadlineTests extends RfqApiTest {
                         inReplyTo,
                         "Subject: RE\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n\n견적 합계 100원"
                                 .getBytes(StandardCharsets.UTF_8),
-                        Instant.now().toString()));
+                        receivedAt.toString()));
     }
 
     private List<String> statuses() {

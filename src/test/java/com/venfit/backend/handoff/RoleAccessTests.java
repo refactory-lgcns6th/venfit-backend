@@ -215,7 +215,7 @@ class RoleAccessTests extends TenantIsolationTests {
         assertThat(replies)
                 .hasSizeGreaterThan(200)
                 .allSatisfy((api, reply) -> {
-                    boolean chat = api.startsWith(CHAT);
+                    boolean chat = api.startsWith(CHAT + " ");
                     assertThat(reply.status()).isEqualTo(chat ? 404 : 403);
                     assertThat(reply.code()).isEqualTo(chat ? "NOT_FOUND" : "FORBIDDEN");
                 });
@@ -290,7 +290,7 @@ class RoleAccessTests extends TenantIsolationTests {
     /** 요청자의 자료는 요청자가, 나머지는 담당자가 본인이다. 대화는 역할마다 따로 있어 역할에 맞춘다. */
     private Reply callAsOwner(String api, HttpMethod method) {
         boolean requester =
-                roles.equals(Set.of(Role.REQUESTER)) && !api.contains("/operations/")
+                roles.equals(Set.of(Role.REQUESTER)) && !api.equals(OPERATION)
                         || rolesOf(api).equals(Set.of(Role.REQUESTER));
         empNo = requester ? "M20101" : "P20101";
         ids.put("channel", requester ? "REQUESTER" : "BUYER");
@@ -306,12 +306,10 @@ class RoleAccessTests extends TenantIsolationTests {
                 .update();
     }
 
-    /** 로그인과 내 정보는 역할과 상관없이 부른다. */
+    /** 도구 API와 역할이 필요 없는 API만 뺀다. 나머지는 모두 역할 표에 있어야 한다. */
     private Map<String, HttpMethod> screenApis() {
         var apis = apis();
-        apis.keySet()
-                .removeIf(api ->
-                        !api.contains(" /api/") || api.contains("/auth/") || api.endsWith("/me"));
+        apis.keySet().removeIf(api -> api.contains(" /tools/") || NO_ROLE.contains(api));
         return apis;
     }
 

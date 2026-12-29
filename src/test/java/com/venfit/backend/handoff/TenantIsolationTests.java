@@ -43,6 +43,10 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     "POST /api/v1/admin/signal-permission",
                     "POST /api/v1/auth/logout");
 
+    /** U-143·U-145·U-119. 역할과 상관없이 부르고 남의 자료가 없다. */
+    static final Set<String> NO_ROLE =
+            Set.of("GET /api/v1/auth/login", "POST /api/v1/auth/logout", "GET /api/v1/me");
+
     /** 시험에 없는 ERP와 에이전트를 부르는 곳까지 가서 503이 나는 API. 다른 API의 503은 실패다. */
     private static final Set<String> NEEDS_SERVER =
             Set.of(
@@ -363,7 +367,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
             String path = api.substring(api.indexOf(' ') + 1);
             if ((path.contains("{") || method != HttpMethod.GET && !NO_ID.contains(api))
                     && !path.equals("/api/v1/vendors/{vendorId}")
-                    && !path.startsWith("/tools/v1/runs/")
+                    && !api.equals("POST /tools/v1/runs/{taskRunId}/finish")
                     && !shared().contains(api)) {
                 prepare();
                 replies.put(api, callApi(method, path));
@@ -392,8 +396,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
         apis().forEach((api, method) -> {
             if (method == HttpMethod.GET
                     && !api.contains("{")
-                    && !api.endsWith("/me")
-                    && !api.contains("/auth/")
+                    && !NO_ROLE.contains(api)
                     && !shared().contains(api)) {
                 replies.put(api, callApi(method, api.substring(4)));
             }

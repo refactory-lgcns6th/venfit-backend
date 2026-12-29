@@ -344,7 +344,9 @@ class TransferReconcileTests {
     @Test
     void dropOnSendThenReconcileRecoversReceiptNosUsesReadOnlyTokenAndRecordsDoneOnce() {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // 로그에 금액·사유·토큰이 남지 않는지 확인
         Logger handoffLogger = (Logger) LoggerFactory.getLogger("com.venfit.backend.handoff");
@@ -432,7 +434,9 @@ class TransferReconcileTests {
                     .params(ExposureTests.UNIT_PRICE, ExposureTests.AMOUNT)
                     .update();
         }
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         rejectSend = outcome.equals("REJECTED");
         dropOnSend = outcome.equals("QUOTE_REJECTED") || outcome.equals("LOST");
         failSubmissions = outcome.equals("LOST");
@@ -478,7 +482,9 @@ class TransferReconcileTests {
     @Test
     void mixedReceivedRejectedNotFoundBecomesCorrectionWaitAndNotFoundStaysUnknown() {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         dropOnSend = true;
         submissionOverrides.put(
@@ -535,7 +541,9 @@ class TransferReconcileTests {
     @Test
     void mismatchedReceivedAmountSetsMatchedFalseAndNotDone() {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         Map<String, Object> badContent = new LinkedHashMap<>();
         badContent.put("supplierCode", "V14");
@@ -672,12 +680,14 @@ class TransferReconcileTests {
                 .andExpect(status().isForbidden());
     }
 
-    /** 구매 담당자가 시작한 조회는 본인 토큰을 쓰고, ERP의 권한 거절을 장애로 바꾸지 않는다. 도구 호출은 조회 전용 계정을 쓴다. */
+    /** 구매 담당자가 시작한 조회와 도구 호출은 본인 토큰을 쓰고, ERP의 권한 거절을 장애로 바꾸지 않는다. */
     @Test
     void lookupsStartedByTheBuyerUseTheBuyersOwnToken() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
-        assertThat(supplierAndPreflightTokens).containsOnly("token-VENFIT_COMM");
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
+        assertThat(supplierAndPreflightTokens).containsOnly("token-P20101");
 
         supplierAndPreflightTokens.clear();
         var patched =
@@ -735,7 +745,9 @@ class TransferReconcileTests {
     void u098ReconcilesUnknownUsesReadOnlyTokenHandles503NotFoundPreApprovalAndRoles()
             throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // 승인 전 묶음(APPROVAL_WAIT): ERP를 부르지 않고 현재 상태를 돌려준다.
         mvc.perform(
@@ -861,7 +873,9 @@ class TransferReconcileTests {
     void correctionWaitU129SendsOnlyRejectedMismatchedAndChangedWithPreviousThenU131ReachesDone()
             throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // 1차 전송: V14 정상 접수·일치, V01 접수됐으나 금액 불일치(matched=false), V16 ERP 거절(REJECTED)
         Map<String, Object> mismatchedV01 = new LinkedHashMap<>();
@@ -1003,7 +1017,9 @@ class TransferReconcileTests {
     @Test
     void correctionWaitU129IncludesChangedQuoteAfterReceiptWithPrevious() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         submissionOverrides.put("V16", Map.of("status", "REJECTED", "rejectReason", "RETRY"));
         handoffs.selectAndApprove(
@@ -1061,7 +1077,9 @@ class TransferReconcileTests {
     void patchTwiceBeforeApproveKeepsPreviousInA07AndU131BlocksMissingOrStalePrevious()
             throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // 1차 전송: V14·V01 정상 접수·일치, V16 거절 -> CORRECTION_WAIT
         submissionOverrides.put(
@@ -1158,7 +1176,9 @@ class TransferReconcileTests {
     @Test
     void lateReconcileOfOldVersionSavesReceiptButKeepsUnapprovedNewVersionApprovalWait() {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // v1 전송 중 응답 유실 + 초기 reconcile 실패 -> v1 접수 3건 모두 UNKNOWN
         dropOnSend = true;
@@ -1215,7 +1235,9 @@ class TransferReconcileTests {
     void u129ExcludingAllRejectedVendorsMarksDraftDoneAndAllowsLaterU130ForExcludedVendor()
             throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // 승인 전(접수 0건)에 모두 제외하면 APPROVAL_WAIT를 유지한다.
         var excludeAll =
@@ -1873,7 +1895,9 @@ class TransferReconcileTests {
     }
 
     private UUID send(HandoffFixtures.ReadySetup setup, String expected) {
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         handoffs.selectAndApprove(
                 HandoffFixtures.LINE,
                 KEY_1,

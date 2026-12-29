@@ -9,6 +9,7 @@ import java.util.EnumSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 
@@ -24,7 +25,7 @@ class RoleAccessTests extends TenantIsolationTests {
     /** U-116은 모든 역할이 본인 작업을 본다. 역할이 없어도 막지 않고, 남의 작업은 404다. */
     private static final String OPERATION = "GET /api/v1/operations/{operationId}";
 
-    /** 명세의 호출 역할. 여기 없는 화면 API는 모두 구매 담당자만 부른다. */
+    /** 명세의 호출 역할. 구매 담당자만 부르는 화면 API는 BUYER_ONLY에 둔다. */
     private static final Map<String, Set<Role>> ROLES =
             Map.ofEntries(
                     entry("POST /api/v1/chat/sessions", Set.of(Role.REQUESTER, Role.BUYER)),
@@ -62,6 +63,72 @@ class RoleAccessTests extends TenantIsolationTests {
                     entry("POST /api/v1/admin/signal-permission", Set.of(Role.ADMIN)),
                     entry("GET /api/v1/ops/runs", Set.of(Role.ADMIN, Role.OPERATOR)),
                     entry("GET /api/v1/ops/runs/{taskRunId}", Set.of(Role.ADMIN, Role.OPERATOR)));
+
+    /** 명세의 호출 역할이 구매 담당자뿐인 화면 API. */
+    private static final Set<String> BUYER_ONLY =
+            Set.of(
+                    "GET /api/v1/approvals",
+                    "GET /api/v1/comparisons/{quoteComparisonId}",
+                    "POST /api/v1/comparisons/{quoteComparisonId}/fallback-review/acknowledge",
+                    "POST /api/v1/draft-versions/{draftVersionId}/fallback-review/acknowledge",
+                    "GET /api/v1/erp-code-mappings",
+                    "POST /api/v1/erp-code-mappings/{tenantCodeMapId}/confirm",
+                    "GET /api/v1/erp-transfers/{draftId}",
+                    "PATCH /api/v1/erp-transfers/{draftId}",
+                    "POST /api/v1/erp-transfers/{draftId}/approve",
+                    "POST /api/v1/erp-transfers/{draftId}/receipts/{handoffReceiptId}/resolve",
+                    "POST /api/v1/erp-transfers/{draftId}/revoke",
+                    "POST /api/v1/eval-runs/{evalRunId}/fallback-review/acknowledge",
+                    "GET /api/v1/final-reviews/{quoteComparisonId}",
+                    "POST /api/v1/mail-approvals/{approvalId}/revoke",
+                    "GET /api/v1/mail-drafts/{draftId}",
+                    "PATCH /api/v1/mail-drafts/{draftId}",
+                    "POST /api/v1/mail-drafts/{draftId}/approve",
+                    "POST /api/v1/mail-drafts/{draftId}/legal-review",
+                    "POST /api/v1/mail-drafts/{draftId}/legal-review/acknowledge",
+                    "POST /api/v1/mail-drafts/{draftId}/reject",
+                    "GET /api/v1/mail-sends/{executionId}",
+                    "POST /api/v1/mail-sends/{executionId}/resolve",
+                    "POST /api/v1/negotiation-targets/{draftVersionId}/approve",
+                    "POST /api/v1/negotiation-targets/{draftVersionId}/drafts",
+                    "GET /api/v1/notifications",
+                    "POST /api/v1/notifications/{notificationId}/read",
+                    "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}",
+                    "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons",
+                    "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons",
+                    "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-drafts",
+                    "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-targets",
+                    "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/erp-transfers",
+                    "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/final-reviews",
+                    "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/final-reviews",
+                    "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/negotiation-targets",
+                    "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/post-handoff-quotes",
+                    "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation",
+                    "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/reinquiries",
+                    "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/rfq-target-choices",
+                    "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/rfqs",
+                    "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/vendors/{vendorId}/trade-history",
+                    "GET /api/v1/quotes/{quoteId}",
+                    "PATCH /api/v1/quotes/{quoteId}/fields",
+                    "POST /api/v1/quotes/{quoteId}/late-decision",
+                    "POST /api/v1/quotes/{quoteId}/rehandoff-decision",
+                    "GET /api/v1/quotes/{quoteId}/source",
+                    "PUT /api/v1/quotes/{quoteId}/source-selection",
+                    "GET /api/v1/received-messages",
+                    "GET /api/v1/received-messages/{mailMessageId}",
+                    "GET /api/v1/received-messages/{mailMessageId}/attachments/{index}",
+                    "POST /api/v1/received-messages/{mailMessageId}/candidate-exclusions",
+                    "POST /api/v1/received-messages/{mailMessageId}/links",
+                    "POST /api/v1/rfq-vendors/{rfqVendorId}/buyer-reply/complete",
+                    "PUT /api/v1/rfq-vendors/{rfqVendorId}/latest-quote",
+                    "POST /api/v1/rfq-vendors/{rfqVendorId}/negotiation-closure",
+                    "GET /api/v1/rfq-vendors/{rfqVendorId}/negotiation-targets",
+                    "POST /api/v1/rfq-vendors/{rfqVendorId}/negotiation-targets",
+                    "GET /api/v1/rfqs/{rfqId}",
+                    "POST /api/v1/rfqs/{rfqId}/deadline-decisions",
+                    "POST /api/v1/rfqs/{rfqId}/notice-drafts",
+                    "GET /api/v1/rfqs/{rfqId}/replies",
+                    "GET /api/v1/vendors/{vendorId}");
 
     /** 담당이 따로 없어 다른 구매 담당자도 쓰는 API. 업체 상세(U-047)는 callWithIds가 이미 뺀다. */
     private static final Set<String> SHARED =
@@ -118,6 +185,16 @@ class RoleAccessTests extends TenantIsolationTests {
         assertThat(search.body().toString()).doesNotContain(ids.get("conversationId"));
     }
 
+    /** 새 화면 API는 명세의 역할을 표에 적어야 통과한다. */
+    @Test
+    void everyScreenApiHasItsRoles() {
+        var classified = new TreeSet<>(ROLES.keySet());
+        classified.remove(SEARCH);
+        assertThat(BUYER_ONLY).doesNotContainAnyElementsOf(classified);
+        classified.addAll(BUYER_ONLY);
+        assertThat(screenApis().keySet()).containsExactlyInAnyOrderElementsOf(classified);
+    }
+
     /** 담당자나 요청자 본인이어도 역할이 하나도 없거나 맞지 않으면 거절한다. */
     @Test
     void wrongRoleIsForbidden() {
@@ -142,6 +219,30 @@ class RoleAccessTests extends TenantIsolationTests {
                     assertThat(reply.status()).isEqualTo(chat ? 404 : 403);
                     assertThat(reply.code()).isEqualTo(chat ? "NOT_FOUND" : "FORBIDDEN");
                 });
+        assertThat(rows()).isEqualTo(before);
+        assertThat(ADAPTER.calls).isEmpty();
+    }
+
+    /** U-001·U-002. 채널에 맞는 역할이 없으면 본인이어도 막는다. 반대 방향은 ChatTests가 본다. */
+    @Test
+    void roleMustMatchTheChannel() {
+        ownConversation("M20101", "BUYER");
+        var before = rows();
+
+        empNo = "P20101";
+        roles = Set.of(Role.BUYER);
+        ids.put("channel", "REQUESTER");
+        var opened = callApi(HttpMethod.POST, "/api/v1/chat/sessions");
+        assertThat(opened.status()).isEqualTo(403);
+        assertThat(opened.code()).isEqualTo("FORBIDDEN");
+
+        empNo = "M20101";
+        roles = Set.of(Role.REQUESTER);
+        var sent = callApi(HttpMethod.POST, "/api/v1/chat/sessions/{conversationId}/messages");
+        // 에이전트 주소가 비어 있어 에이전트를 부르면 503이다
+        assertThat(sent.status()).isEqualTo(404);
+        assertThat(sent.code()).isEqualTo("NOT_FOUND");
+
         assertThat(rows()).isEqualTo(before);
         assertThat(ADAPTER.calls).isEmpty();
     }
@@ -215,10 +316,12 @@ class RoleAccessTests extends TenantIsolationTests {
     }
 
     private static Set<Role> rolesOf(String api) {
-        return ROLES.getOrDefault(api, Set.of(Role.BUYER));
+        return BUYER_ONLY.contains(api) ? Set.of(Role.BUYER) : ROLES.get(api);
     }
 
+    /** 도구 API는 사람의 역할 표에 없고 관리자 전용도 없다. */
     private static boolean adminOnly(String api) {
-        return Collections.disjoint(rolesOf(api), Set.of(Role.REQUESTER, Role.BUYER));
+        return !api.contains(" /tools/")
+                && Collections.disjoint(rolesOf(api), Set.of(Role.REQUESTER, Role.BUYER));
     }
 }

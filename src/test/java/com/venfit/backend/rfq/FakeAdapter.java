@@ -85,7 +85,7 @@ public class FakeAdapter {
 
     volatile boolean losePrRequest;
     volatile boolean prLookupDown;
-    volatile boolean losePrResponse;
+    public volatile boolean losePrResponse;
     volatile boolean partialPrLookup;
     volatile boolean rejectPr;
     volatile boolean refusePrToken;
@@ -94,6 +94,9 @@ public class FakeAdapter {
     volatile String failRaw;
     volatile boolean inboxDown;
     volatile String submissionsJson;
+
+    /** 오류 응답의 message */
+    volatile String errorMessage;
 
     /** 다른 사업장의 메일이라 ERP가 보여 주지 않는 것. "사번/메일 번호" */
     final Set<String> hidden = ConcurrentHashMap.newKeySet();
@@ -162,6 +165,7 @@ public class FakeAdapter {
         failRaw = null;
         inboxDown = false;
         submissionsJson = "{\"results\":[]}";
+        errorMessage = "거절";
         hidden.clear();
         forbidden.clear();
         duringRaw = null;
@@ -530,11 +534,11 @@ public class FakeAdapter {
                 ("{\"data\":" + json + "}").getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void error(HttpExchange ex, int status, String code) throws IOException {
+    private void error(HttpExchange ex, int status, String code) throws IOException {
         error(ex, status, code, "");
     }
 
-    private static void error(HttpExchange ex, int status, String code, String details)
+    private void error(HttpExchange ex, int status, String code, String details)
             throws IOException {
         reply(
                 ex,
@@ -542,7 +546,9 @@ public class FakeAdapter {
                 "application/json",
                 ("{\"error\":{\"code\":\""
                                 + code
-                                + "\",\"message\":\"거절\",\"details\":["
+                                + "\",\"message\":\""
+                                + errorMessage
+                                + "\",\"details\":["
                                 + details
                                 + "],\"traceId\":\"\"}}")
                         .getBytes(StandardCharsets.UTF_8));

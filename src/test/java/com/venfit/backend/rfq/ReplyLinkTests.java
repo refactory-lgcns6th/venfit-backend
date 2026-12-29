@@ -264,6 +264,23 @@ class ReplyLinkTests extends RfqApiTest {
         assertThat(link(mail, "ACK", vendors.get(1)).status()).isEqualTo(200);
     }
 
+    @Test
+    void excludingAgainAfterLinkingAnotherVendorIsRefused() {
+        approve(draft(vendors.get(1), "견적 요청"), key());
+        jdbc.sql("UPDATE venfit.rfq_vendor SET sent_at = '2026-12-26T02:00:00Z'").update();
+        String mail = receive("sales@hangyeol.example", "1");
+        assertThat(exclude(mail, vendors.get(0), "다른 건의 회신").status()).isEqualTo(200);
+        assertThat(exclude(mail, vendors.get(0), "연결 전 다시").data().path("processStatus").asString())
+                .isEqualTo("LINK_WAIT");
+        assertThat(link(mail, "ACK", vendors.get(1)).status()).isEqualTo(200);
+
+        assertThat(exclude(mail, vendors.get(0), "연결 뒤 다시").code()).isEqualTo("ALREADY_ATTRIBUTED");
+        assertThat(value("SELECT rfq_vendor_id FROM venfit.mail_message_link"))
+                .isEqualTo(vendors.get(1));
+        assertThat(count("work_record WHERE detail ->> 'excluded_rfq_vendor_id' IS NOT NULL"))
+                .isEqualTo(1);
+    }
+
     /** 발송 결과를 늦게 확인해 새 단서가 생겨도 제외한 업체에는 자동으로 연결하지 않고 후보로만 다시 올린다. */
     @Test
     void aNewClueOnlyListsTheExcludedVendorAgain() {

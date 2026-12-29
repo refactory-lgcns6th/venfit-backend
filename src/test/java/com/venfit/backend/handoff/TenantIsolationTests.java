@@ -108,6 +108,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 "/api/v1/quotes/{quoteId}/late-decision", "{'decision':'DECLINED','reason':'시험'}");
         BODIES.put(
+                "/api/v1/quotes/{quoteId}/rehandoff-decision", "{'decision':'KEEP','reason':'시험'}");
+        BODIES.put(
                 "/api/v1/rfq-vendors/{rfqVendorId}/latest-quote",
                 "{'quoteId':'{quoteId}','reason':'시험'}");
         BODIES.put(line + "/final-reviews", "{'basisQuoteComparisonId':'{quoteComparisonId}'}");
@@ -166,14 +168,16 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         "quoteComparisonId", s.comparisonId().toString(),
                         "finalReviewId", s.finalReviewId().toString()));
         ids.putAll(Map.of("vendorId", "1014", "businessRegNo", "0000001014", "index", "0"));
-        String mail = draft("RFQ_MAIL", "rfq_vendor_id", "rfqVendorId");
+        String mail = waitingDraft("RFQ_MAIL", "rfq_vendor_id", "rfqVendorId");
         ids.put("mailDraftId", mail);
-        ids.put("waitingDraftId", draft("NOTICE_MAIL", "rfq_vendor_id", "rfqVendorId"));
+        ids.put("waitingDraftId", waitingDraft("NOTICE_MAIL", "rfq_vendor_id", "rfqVendorId"));
         ids.put("draftVersionId", versionOf(mail));
-        ids.put("targetVersionId", versionOf(draft("NEGO_TARGET", "rfq_vendor_id", "rfqVendorId")));
+        ids.put(
+                "targetVersionId",
+                versionOf(waitingDraft("NEGO_TARGET", "rfq_vendor_id", "rfqVendorId")));
         ids.put(
                 "transferId",
-                draft("ERP_TRANSFER", "purchase_request_line_id", "purchaseRequestLineId"));
+                waitingDraft("ERP_TRANSFER", "purchase_request_line_id", "purchaseRequestLineId"));
         approve(versionOf(ids.get("transferId")));
         ids.put("approvalId", approve(ids.get("draftVersionId")));
         ids.put(
@@ -249,7 +253,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         "'USER_ACTION', 'e', 'RFQ_DRAFT', 'RUNNING', '{purchaseRequestLineId}', 'P20101'"));
     }
 
-    private String draft(String kind, String column, String id) {
+    private String waitingDraft(String kind, String column, String id) {
         String draft =
                 insert(
                         "draft (tenant_id, kind, " + column + ", status, current_version_no)",
@@ -314,22 +318,27 @@ abstract class TenantIsolationTests extends RfqApiTest {
         return path;
     }
 
-    /** API를 부를 직원. */
-    void loginFor(boolean requester) {
+    /** API를 부를 직원으로 로그인하고, 도구를 부를 에이전트를 돌려준다. */
+    String loginFor(boolean requester) {
         login(requester ? "M20101" : "P20101", Role.values());
+        return requester ? "requester" : "buyer";
     }
 
     Reply callApi(HttpMethod method, String api) {
         // 요청자의 API는 요청자 본인의 것만 준다
         boolean requester =
-                api.contains("/chat/") || api.endsWith("/submit") || api.endsWith("/submission");
-        loginFor(requester);
+                api.contains("/chat/")
+                        || api.equals("/tools/v1/sessions")
+                        || api.endsWith("/submit")
+                        || api.endsWith("/submission");
+        String agent = loginFor(requester);
         String key = key();
         return call(
                 MockMvcRequestBuilders.request(method, path(api))
                         .header("Idempotency-Key", key)
                         .header("If-Match", "h")
                         .header("X-Pr-Line-Id", toolLine)
+                        .header("X-Agent-Id", agent)
                         .requestAttr(
                                 ToolRun.NAME,
                                 new ToolRun(
@@ -429,12 +438,14 @@ abstract class TenantIsolationTests extends RfqApiTest {
         return Map.of(
                 "GET /api/v1/admin/signal-permission", ids.get("consentBy"),
                 "GET /api/v1/approvals", ids.get("waitingDraftId"),
+                "GET /api/v1/chat/sessions", ids.get("conversationId"),
                 "GET /api/v1/erp-code-mappings", ids.get("tenantCodeMapId"),
                 "GET /api/v1/executions", ids.get("executionId"),
                 "GET /api/v1/notifications", ids.get("notificationId"),
                 "GET /api/v1/ops/runs", ids.get("taskRunId"),
                 "GET /api/v1/purchase-requests", ids.get("purchaseRequestId"),
-                "GET /api/v1/received-messages", ids.get("mailMessageId"));
+                "GET /api/v1/received-messages", ids.get("mailMessageId"),
+                "GET /tools/v1/sessions", ids.get("conversationId"));
     }
 
     @TestPropertySource(properties = "venfit.tenant-id=00000000-0000-4000-8000-0000000000c2")

@@ -174,11 +174,13 @@ class PrRegisteredWorkflow {
                         .query(Request.class)
                         .optional()
                         .orElseThrow();
+        // 등록 전 초안에서 지운 행은 ERP에 보낸 적이 없어 이벤트에도 없다
         List<Line> lines =
                 jdbc.sql(
                                 """
                                 SELECT purchase_request_line_id AS id, erp_line_ref, closed_at IS NOT NULL AS closed
-                                FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? ORDER BY line_no
+                                FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ?
+                                  AND (closed_at IS NULL OR erp_line_ref IS NOT NULL) ORDER BY line_no
                                 """)
                         .params(tenant, payload.purchaseRequestId())
                         .query(Line.class)

@@ -129,9 +129,10 @@ public class PrDeletions {
                         .list()) {
             rfqLines.lock(id);
         }
+        // 등록 전 초안에서 지운 행은 ERP에 없으므로 전체 삭제인지 볼 때 뺀다
         List<Line> lines =
                 jdbc.sql(
-                                "SELECT purchase_request_line_id AS id, erp_line_ref, closed_at IS NOT NULL AS closed FROM venfit.purchase_request_line WHERE purchase_request_id = ? ORDER BY line_no")
+                                "SELECT purchase_request_line_id AS id, erp_line_ref, closed_at IS NOT NULL AS closed FROM venfit.purchase_request_line WHERE purchase_request_id = ? AND (closed_at IS NULL OR erp_line_ref IS NOT NULL) ORDER BY line_no")
                         .param(requestId)
                         .query(Line.class)
                         .list();

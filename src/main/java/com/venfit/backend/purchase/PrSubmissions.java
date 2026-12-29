@@ -667,7 +667,7 @@ class PrSubmissions {
                         """
                         SELECT purchase_request_line_id AS id, line_no AS number, line_status AS state, erp_item_code AS item_code,
                             item_name AS name, specs::text, erp_qty AS qty, erp_uom AS unit, requested_delivery_date AS desired_date
-                        FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? ORDER BY line_no
+                        FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? AND closed_at IS NULL ORDER BY line_no
                         """
                                 + (lock ? " FOR UPDATE" : ""))
                 .params(access.tenantId(), id)

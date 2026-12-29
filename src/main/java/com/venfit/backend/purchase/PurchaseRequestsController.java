@@ -10,6 +10,7 @@ import java.time.LocalDate;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -28,16 +29,19 @@ class PurchaseRequestsController {
     private final Recommendations recommendations;
     private final Approvals approvals;
     private final PurchaseRequestDetails details;
+    private final PrDrafts drafts;
 
     PurchaseRequestsController(
             PrSubmissions submissions,
             Recommendations recommendations,
             Approvals approvals,
-            PurchaseRequestDetails details) {
+            PurchaseRequestDetails details,
+            PrDrafts drafts) {
         this.submissions = submissions;
         this.recommendations = recommendations;
         this.approvals = approvals;
         this.details = details;
+        this.drafts = drafts;
     }
 
     record Submit(@NotNull @Positive Integer confirmedVersionNo) {}
@@ -57,6 +61,23 @@ class PurchaseRequestsController {
             @RequestParam(required = false) Integer limit) {
         return details.list(
                 new PurchaseRequestDetails.Filter(mine, q, prNo, stage, from, to), cursor, limit);
+    }
+
+    /** U-010 */
+    @GetMapping("/purchase-requests/{purchaseRequestId}/draft")
+    Data<PrDrafts.Detail> draft(@PathVariable UUID purchaseRequestId) {
+        return new Data<>(drafts.read(purchaseRequestId, drafts.requester()));
+    }
+
+    /** U-012 */
+    @DeleteMapping("/purchase-requests/{purchaseRequestId}/lines/{purchaseRequestLineId}")
+    Data<PrDrafts.Draft> deleteLine(
+            @PathVariable UUID purchaseRequestId,
+            @PathVariable UUID purchaseRequestLineId,
+            @RequestHeader("If-Match") String ifMatch) {
+        return new Data<>(
+                drafts.deleteLine(
+                        purchaseRequestId, purchaseRequestLineId, drafts.requester(), ifMatch));
     }
 
     /** U-017 */

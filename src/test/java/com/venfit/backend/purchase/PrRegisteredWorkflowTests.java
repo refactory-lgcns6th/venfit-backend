@@ -51,6 +51,13 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
     @NullSource
     @ValueSource(strings = "P20101")
     void registrationPublishesAndRegistersTheRecommendationOnce(String buyer) {
+        // 등록 전 초안에서 지운 행은 ERP에 없다
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, line_status, closed_at, closed_reason)
+                        SELECT tenant_id, purchase_request_id, 9, 'x', 'NEEDS_ANSWER', now(), 'LINE_DELETED' FROM venfit.purchase_request\
+                        """)
+                .update();
         ADAPTER.buyerEmpNo = buyer;
         submitDraft();
         String envelope = value("SELECT payload::text FROM venfit.task_run WHERE task = 'PUBLISH'");

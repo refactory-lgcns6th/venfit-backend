@@ -30,7 +30,7 @@ public class QuoteComparisons {
     static final String REPLIED_WITHOUT_QUOTE = "견적 없는 회신";
 
     /** mail_message_link 연결이 있으면 그 연결을, 없으면 mail_message.rfq_vendor_id를 본다. */
-    static String mailLinkedTo(String mailAlias, String vendorExpr) {
+    public static String mailLinkedTo(String mailAlias, String vendorExpr) {
         return " (EXISTS (SELECT 1 FROM venfit.mail_message_link ml WHERE ml.mail_message_id = "
                 + mailAlias
                 + ".mail_message_id AND ml.rfq_vendor_id = "
@@ -45,7 +45,7 @@ public class QuoteComparisons {
     }
 
     /** 담당자가 PDF를 바꿔 같은 회신의 새 견적판으로 대체한 견적. 읽은 값과 근거를 보여 주려고 남길 뿐 다시 쓰지 않는다. */
-    static String replaced(String quote) {
+    public static String replaced(String quote) {
         return " EXISTS (SELECT 1 FROM venfit.quote rq WHERE rq.rfq_vendor_id = "
                 + quote
                 + ".rfq_vendor_id AND rq.mail_message_id = "

@@ -287,6 +287,23 @@ class PurchaseRequestDetails {
                                         AND r.work_record_id > h.work_record_id))\
             """;
 
+    /** 품목행 l(id)에 담당자가 고를 수 있는 추천 업체가 있는지. */
+    static final String SELECTABLE =
+            """
+            EXISTS (SELECT 1 FROM venfit.eval_run e JOIN venfit.eval_candidate c ON c.eval_run_id = e.eval_run_id
+                    WHERE e.purchase_request_line_id = l.id AND e.status = 'DONE' AND e.result = 'RECOMMENDED'
+                      AND c.status = 'RECOMMENDABLE' AND c.shown_round IS NOT NULL)\
+            """;
+
+    /** 품목행 l(id)의 견적요청 대상을 이미 확정했는지. */
+    static final String TARGET_CONFIRMED =
+            """
+            EXISTS (SELECT 1 FROM venfit.rfq r JOIN venfit.rfq_vendor v ON v.rfq_id = r.rfq_id
+                    WHERE r.purchase_request_line_id = l.id AND r.status = 'OPEN' AND v.status <> 'REMOVED' AND\s\
+            """
+                    + RfqTargets.CONFIRMED
+                    + ")";
+
     /**
      * 품목행 l과 그 단계 s.stage. 품목행마다 도달한 가장 앞선 단계. ERP 전송은 접수를 모두 확인해 끝난 묶음이 있고, 보낸 뒤 아직 끝나지 않은 묶음이 없을
      * 때다. 담당자가 뺀 업체와 견적 일치는 묶음을 DONE으로 바꿀 때 이미 따졌다.
@@ -502,19 +519,19 @@ class PurchaseRequestDetails {
                                 action AS (
                                     SELECT 1 AS step, 'SELECT_RFQ_TARGET' AS type, l.id AS target, l.id, l.line_no, NULL::timestamptz AS created_at
                                     FROM line l
-                                    WHERE l.open AND NOT l.selected
-                                      AND EXISTS (SELECT 1 FROM venfit.eval_run e JOIN venfit.eval_candidate c ON c.eval_run_id = e.eval_run_id
-                                                  WHERE e.purchase_request_line_id = l.id AND e.status = 'DONE' AND e.result = 'RECOMMENDED'
-                                                    AND c.status = 'RECOMMENDABLE' AND c.shown_round IS NOT NULL)
-                                      AND NOT EXISTS (SELECT 1 FROM venfit.rfq r JOIN venfit.rfq_vendor v ON v.rfq_id = r.rfq_id
-                                                      WHERE r.purchase_request_line_id = l.id AND r.status = 'OPEN' AND v.status <> 'REMOVED' AND\s\
+                                    WHERE l.open AND NOT l.selected AND\s\
                                 """
-                                + RfqTargets.CONFIRMED
+                                + SELECTABLE
+                                + " AND NOT "
+                                + TARGET_CONFIRMED
                                 + """
-                                )
+
                                     UNION ALL
-                                    SELECT CASE kind WHEN 'NEGO_TARGET' THEN 3 WHEN 'ERP_TRANSFER' THEN 5 ELSE 2 END,
-                                           CASE kind WHEN 'NEGO_TARGET' THEN 'APPROVE_NEGOTIATION_TARGET' WHEN 'ERP_TRANSFER' THEN 'APPROVE_ERP_TRANSFER' ELSE 'APPROVE_MAIL' END,
+                                    SELECT CASE kind WHEN 'NEGO_TARGET' THEN 3 WHEN 'ERP_TRANSFER' THEN 5 ELSE 2 END,\s\
+                                """
+                                + Approvals.ACTION
+                                + """
+                                ,
                                            CASE kind WHEN 'NEGO_TARGET' THEN draft_version_id ELSE draft_id END, id, line_no, created_at
                                     FROM waiting
                                     UNION ALL

@@ -61,6 +61,10 @@ class Approvals {
                       AND jsonb_array_length(n.content -> 'quotes') > 0\
                     """;
 
+    /** WAITING의 항목을 승인하는 일의 이름. */
+    static final String ACTION =
+            "CASE kind WHEN 'NEGO_TARGET' THEN 'APPROVE_NEGOTIATION_TARGET' WHEN 'ERP_TRANSFER' THEN 'APPROVE_ERP_TRANSFER' ELSE 'APPROVE_MAIL' END";
+
     private final RfqLines lines;
     private final Access access;
     private final JdbcClient jdbc;

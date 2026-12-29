@@ -120,7 +120,7 @@ class VendorTables {
                 addPrimaryKey("new_" + table, table);
             }
         }
-        try (Connection duckdb = duckdb()) {
+        try (Connection duckdb = duckdb(directory)) {
             for (int i = 0; i < files.size(); i++) {
                 boolean firstFull = startsWithFull && i == 0;
                 Set<String> found = firstFull ? full : extractDelta(files.get(i));
@@ -383,7 +383,7 @@ class VendorTables {
                 "DELETE FROM common_mirror.graph_spec_schema WHERE graph_schema_version_id NOT IN (SELECT graph_schema_version_id FROM new_graph_schema_version)");
     }
 
-    private Connection duckdb() throws SQLException {
+    static Connection duckdb(Path directory) throws SQLException {
         Connection connection = DriverManager.getConnection("jdbc:duckdb:");
         try (Statement statement = connection.createStatement()) {
             // 확장을 인터넷에서 내려받지 않게 한다. Parquet은 드라이버에 들어 있다

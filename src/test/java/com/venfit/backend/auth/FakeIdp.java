@@ -22,6 +22,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /** Keycloak을 흉내 낸 로그인 서버. */
@@ -51,6 +53,9 @@ class FakeIdp {
 
     /** 있으면 토큰과 로그인 확인 요청에 failure 상태와 이 본문으로 답한다. */
     volatile String rawBody;
+
+    /** 있으면 토큰과 로그인 확인 요청의 답을 이것이 풀릴 때까지 미룬다. */
+    volatile CountDownLatch slow;
 
     /** 참이면 갱신은 되지만 로그인 확인에는 끝났다고 답한다. */
     volatile boolean revoked;
@@ -82,6 +87,7 @@ class FakeIdp {
                 x -> {
                     var form = form(x);
                     tokenCalls.add(form);
+                    pause();
                     if (rawBody != null) {
                         reply(x, failure, rawBody);
                         return;
@@ -149,6 +155,7 @@ class FakeIdp {
         server.createContext(
                 base + "/token/introspect",
                 x -> {
+                    pause();
                     if (rawBody != null) {
                         reply(x, failure, rawBody);
                         return;
@@ -190,9 +197,22 @@ class FakeIdp {
         failureText = "";
         refusedLogin = null;
         rawBody = null;
+        slow = null;
         revoked = false;
         erpWrite = true;
         erpAudience = List.of("erp-vdf");
+    }
+
+    /** 제한 시간이 없어도 시험이 멈추지 않고 실패하게 20초 뒤에는 답한다. */
+    private void pause() {
+        var waiting = slow;
+        try {
+            if (waiting != null) {
+                waiting.await(20, TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private String access(int seconds) {

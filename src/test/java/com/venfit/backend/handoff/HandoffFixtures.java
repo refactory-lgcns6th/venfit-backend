@@ -1,5 +1,6 @@
 package com.venfit.backend.handoff;
 
+import com.venfit.backend.common.ToolRun;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -13,6 +14,11 @@ final class HandoffFixtures {
     static final UUID TENANT = UUID.fromString("00000000-0000-4000-8000-0000000000c1");
     static final UUID PR = UUID.fromString("10000000-0000-4000-8000-000000000001");
     static final UUID LINE = UUID.fromString("10000000-0000-4000-8000-000000000011");
+    static final ToolRun TOOL_RUN =
+            new ToolRun(
+                    UUID.fromString("10000000-0000-4000-8000-000000000099"),
+                    "FINAL_REVIEW",
+                    "P20101");
 
     private HandoffFixtures() {}
 

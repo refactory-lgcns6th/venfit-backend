@@ -1,6 +1,8 @@
 package com.venfit.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -232,6 +234,12 @@ class ToolAccessTests {
     void unknownRunAndOtherLineAreNotFound() throws Exception {
         refused(call(UUID.randomUUID()), 404, "NOT_FOUND");
         UUID run = run("RUNNING", "P20101", LINE);
+        UUID otherTenant = run("RUNNING", "P20101", null);
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET tenant_id = '00000000-0000-4000-8000-0000000000c2' WHERE task_run_id = ?")
+                .param(otherTenant)
+                .update();
+        refused(call(otherTenant), 404, "NOT_FOUND");
         // 같은 담당자의 다른 품목행
         UUID second = secondLine();
         MockHttpServletRequestBuilder other =
@@ -802,6 +810,81 @@ class ToolAccessTests {
         jdbc.sql("UPDATE venfit.conversation SET " + change).update();
         refused(items(run), 403, "ACTION_NOT_ALLOWED");
         assertThat(erpQuery).isNull();
+    }
+
+    /** 화면의 검색과 조건, 결과가 같고, 실행을 시작한 직원의 그 채팅만 찾는다. */
+    @Test
+    void orchestratorsSearchOnlyTheEmployeesOwnConversations() throws Exception {
+        requesterLogin("REQUESTER", "BUYER");
+        UUID buyer = chat("BUYER", null, null);
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'M20101'").update();
+        UUID requester = chat("REQUESTER", null, null);
+        jdbc.sql(
+                        "INSERT INTO venfit.conversation (tenant_id, emp_no, channel, status) SELECT tenant_id, 'M99999', channel, 'OPEN' FROM venfit.conversation")
+                .update();
+        for (var run : Map.of("requester", requester, "buyer", buyer).entrySet()) {
+            String[] mine =
+                    jdbc.sql(
+                                    "SELECT conversation_id::text FROM venfit.conversation WHERE emp_no = 'M20101' AND channel = upper(?)")
+                            .param(run.getKey())
+                            .query(String.class)
+                            .list()
+                            .toArray(String[]::new);
+            assertThat(mine).isNotEmpty();
+            sessions(run.getValue(), run.getKey(), "")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data[*].conversationId", containsInAnyOrder(mine)));
+        }
+        sessions(requester, "requester", "?prNo=PR-NONE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+        String line =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.conversation (tenant_id, emp_no, channel, status, purchase_request_line_id, session_key)
+                                SELECT tenant_id, 'M20101', 'BUYER', 'OPEN', purchase_request_line_id, 'tool-test'
+                                FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid RETURNING conversation_id::text
+                                """)
+                        .param(LINE)
+                        .query(String.class)
+                        .single();
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET erp_item_code = 'CODE-1', item_name = '볼트' WHERE purchase_request_line_id = ?::uuid")
+                .param(LINE)
+                .update();
+        for (String query : List.of("?itemCode=CODE-1", "?itemName=볼트")) {
+            sessions(buyer, "buyer", query)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data[*].conversationId", contains(line)));
+        }
+        sessions(buyer, "buyer", "?prNo=CODE-1").andExpect(jsonPath("$.data").isEmpty());
+        // 헤더로 온 품목행은 담당인지 확인하고, 담당이 바뀐 품목행의 대화는 찾지 않는다
+        mvc.perform(sessionTool(buyer, "buyer", "").header("X-Pr-Line-Id", LINE))
+                .andExpect(status().isOk());
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P30101'").update();
+        refused(
+                mvc.perform(sessionTool(buyer, "buyer", "").header("X-Pr-Line-Id", LINE)),
+                404,
+                "NOT_FOUND");
+        sessions(buyer, "buyer", "?itemCode=CODE-1").andExpect(jsonPath("$.data").isEmpty());
+        rejected(sessions(requester, "requester", "?from=yesterday"), 400, "INVALID_QUERY");
+        for (String agent : List.of("intake", "quotation", "REQUESTER")) {
+            refused(sessions(requester, agent, ""), 403, "ACTION_NOT_ALLOWED");
+        }
+        refused(sessions(buyer, "requester", ""), 403, "ACTION_NOT_ALLOWED");
+        refused(sessions(requester, "buyer", ""), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    private ResultActions sessions(UUID run, String agent, String query) throws Exception {
+        return mvc.perform(sessionTool(run, agent, query));
+    }
+
+    private MockHttpServletRequestBuilder sessionTool(UUID run, String agent, String query) {
+        return onToolPort(
+                get("/tools/v1/sessions" + query)
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", agent));
     }
 
     private static void erp(int status, String answer) {

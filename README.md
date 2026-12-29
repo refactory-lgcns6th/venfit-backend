@@ -22,16 +22,22 @@
    docker compose exec postgres psql -U venfit -c "SHOW server_version;"
    ```
 
-4. **업무 표 넣기**: 저장소가 공개라 DB v5.6 설계 SQL은 올리지 않는다. `bash .github/scripts/db-sql.sh <DB 설계 폴더>`를 실행하면 아래 작업을 한 번에 한다(Windows는 Git Bash). 직접 하려면 따로 받은 고객사용 02·03·04를 아래 이름으로 `src/test/resources/db/migration/`에 넣고, 파일 안의 `BEGIN;`과 `COMMIT;` 줄을 지운다. `.gitignore`에 있어 커밋되지 않는다. 이 SQL이 없으면 5번의 DB 시험과 6번이 실패한다.
-   - 02 → `V202612250001__temp_mirror_v56.sql`
-   - 03 → `V202612250002__temp_business_v56.sql`
-   - 04 → `V202612250003__temp_login_v56.sql`
+4. **시험용 DB v6.0 신규 설치 준비**: 새 로컬 PostgreSQL의 빈 `venfit_test`를 사용한다. 기존 DB에 신규 설치 SQL을 덧씌우거나 이력 파일을 수정하지 않는다. 설치 대상과 포트를 먼저 확인한다.
+
+   ```sh
+   bash .github/scripts/db-sql.sh ../venfit-docs/db
+   bash .github/scripts/db-sql.sh --check
+   ```
+
+   02·03·04를 시험용 Flyway 판본 `202612290001`부터 `202612290003`까지 순서대로 만든다. 생성한 SQL은 커밋하지 않는다. CI는 같은 도구의 `--pack`으로 만든 `TEST_DB_SQL`을 사용한다. 판본이 다르면 빌드 전에 중단한다.
 
 5. **빌드와 시험**: 시험은 `venfit_test`에 붙으므로 DB가 떠 있어야 한다. `SPRING_DATASOURCE_URL` 환경 변수를 만들어 두었다면 먼저 지운다. 남아 있으면 시험이 그 DB의 데이터를 바꾼다.
 
    ```sh
    ./gradlew clean build
    ```
+
+   통합 시험은 실행마다 공동 데이터를 초기화한다. 별도 시연이 필요하면 시험 종료 후 새 시험 DB에만 `src/test/resources/seed/common-test.sql`을 적용한다. 앱 기동만으로 시드를 생성하지 않는다.
 
 6. **앱 실행**: 로그인 화면 없이 임시 사용자로 띄운다. DB는 시험과 같은 `venfit_test`이고 8080에 뜬다.
 
@@ -130,7 +136,7 @@
 - 부른 쪽: `Authorization: Bearer`의 토큰을 쿠버네티스 TokenReview로 확인한다. 대상은 `venfit-backend-tools`, 주체는 `venfit-agent`의 서비스 계정 `agent`여야 한다. 확인할 수 없으면 503 `POLICY_UNAVAILABLE`로 막는다.
 - 실행: `X-Run-Id`의 실행이 진행 중이고, `X-Pr-Line-Id`가 그 실행의 품목행이고, 실행을 시작한 직원이 지금 로그인한 구매 담당자이며 그 품목행의 담당자여야 한다. 에이전트의 호출은 직원의 로그인을 연장하지 않는다.
 - 자동 작업: 실행의 `actor`가 `SYSTEM`이면 직원 권한 대신 그 작업(`task`)에 허용된 도구인지 본다. 백엔드가 이벤트나 예약으로 시작한 실행만 해당한다. 직원이 시작한 실행은 로그인이 끝나도 `SYSTEM`으로 바꾸지 않는다.
-- 도구: 새 도구에는 `@ToolCallers`로 부를 수 있는 에이전트(`X-Agent-Id`)를 적는다. 적지 않으면 아무도 부를 수 없다. 자동 작업도 써야 하면 `systemTasks`에 작업 이름을 적는다. 시작한 직원의 사번은 `@RequestAttribute(ToolRun.NAME) ToolRun`으로 받는다.
+- 도구: 새 도구에는 `@ToolCallers`로 부를 수 있는 에이전트(`X-Agent-Id`)를 적는다. 적지 않으면 아무도 부를 수 없다. 자동 작업도 써야 하면 `systemTasks`에 작업 이름을 적는다. 품목행이 없는 구매 담당자 채팅에서도 써야 하면 `lineOptional`을 켠다. 시작한 직원의 사번은 `@RequestAttribute(ToolRun.NAME) ToolRun`으로 받는다.
 - 노트북(`bootRun`)에는 쿠버네티스가 없어 `.env`의 `TOOLS_LOCAL_TOKEN`과 같은 토큰만 받는다. 비어 있으면 모두 거절한다. 다른 프로필에서는 이 값을 읽지 않는다. 포트는 `TOOLS_PORT`로 바꾼다.
 - `bootTestRun`과 시험은 확인 없이 8080에서도 도구를 부를 수 있다. 실제 확인은 `ToolAccessTests`가 본다.
 

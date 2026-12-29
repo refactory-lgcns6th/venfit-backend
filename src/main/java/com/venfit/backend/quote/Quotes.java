@@ -2247,7 +2247,7 @@ public class Quotes {
                             delivery_date = ?, lead_time_days = ?, lead_time_basis = ?, delivery_raw = ?,
                             moq = ?, price_terms = ?, payment_terms = ?, valid_until = ?,
                             source_locations = ?::jsonb, field_status = ?::jsonb, missing_fields = ?, convert_status = 'CONVERTED',
-                            md_raw_doc_id = COALESCE(md_raw_doc_id, ?), status = ?, is_latest = ?, updated_at = clock_timestamp()
+                            md_raw_doc_id = COALESCE(?::uuid, md_raw_doc_id), status = ?, is_latest = ?, updated_at = clock_timestamp()
                         WHERE quote_id = ? AND tenant_id = ?\
                         """)
                 .params(

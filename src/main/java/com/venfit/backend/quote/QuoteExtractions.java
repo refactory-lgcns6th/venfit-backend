@@ -69,11 +69,11 @@ class QuoteExtractions {
         }
     }
 
-    /** 처리 중인 작업이 끝나기를 기다린다. 그래도 남은 작업은 다른 파드가 다시 가져간다. */
+    /** 요청을 끝내는 25초 뒤에 이어지므로 30초를 넘지 않게 짧게 기다린다. 끝내지 못한 작업은 15분 뒤 다시 가져온다. */
     @PreDestroy
     void stop() throws InterruptedException {
         executor.shutdown();
-        executor.awaitTermination(20, TimeUnit.SECONDS);
+        executor.awaitTermination(4, TimeUnit.SECONDS);
     }
 
     /** 처리한 작업이 있으면 true. */

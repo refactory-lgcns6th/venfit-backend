@@ -105,6 +105,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 "/api/v1/quotes/{quoteId}/late-decision", "{'decision':'DECLINED','reason':'시험'}");
         BODIES.put(
+                "/api/v1/quotes/{quoteId}/rehandoff-decision", "{'decision':'KEEP','reason':'시험'}");
+        BODIES.put(
                 "/api/v1/rfq-vendors/{rfqVendorId}/latest-quote",
                 "{'quoteId':'{quoteId}','reason':'시험'}");
         BODIES.put(line + "/final-reviews", "{'basisQuoteComparisonId':'{quoteComparisonId}'}");
@@ -314,18 +316,22 @@ abstract class TenantIsolationTests extends RfqApiTest {
     private Reply callApi(HttpMethod method, String api) {
         // 요청자의 API는 요청자 본인의 것만 준다
         boolean requester =
-                api.contains("/chat/") || api.endsWith("/submit") || api.endsWith("/submission");
-        login(requester ? "M20101" : "P20101", Role.values());
+                api.contains("/chat/")
+                        || api.equals("/tools/v1/sessions")
+                        || api.endsWith("/submit")
+                        || api.endsWith("/submission");
+        String actor = requester ? "M20101" : "P20101";
+        login(actor, Role.values());
         String key = key();
         return call(
                 MockMvcRequestBuilders.request(method, path(api))
                         .header("Idempotency-Key", key)
                         .header("If-Match", "h")
                         .header("X-Pr-Line-Id", LINE)
+                        .header("X-Agent-Id", requester ? "requester" : "buyer")
                         .requestAttr(
                                 ToolRun.NAME,
-                                new ToolRun(
-                                        UUID.fromString(ids.get("taskRunId")), "CHAT", "P20101"))
+                                new ToolRun(UUID.fromString(ids.get("taskRunId")), "CHAT", actor))
                         .contentType("application/json")
                         .content(
                                 fill(
@@ -406,12 +412,14 @@ abstract class TenantIsolationTests extends RfqApiTest {
         return Map.of(
                 "GET /api/v1/admin/signal-permission", ids.get("consentBy"),
                 "GET /api/v1/approvals", ids.get("waitingDraftId"),
+                "GET /api/v1/chat/sessions", ids.get("conversationId"),
                 "GET /api/v1/erp-code-mappings", ids.get("tenantCodeMapId"),
                 "GET /api/v1/executions", ids.get("executionId"),
                 "GET /api/v1/notifications", ids.get("notificationId"),
                 "GET /api/v1/ops/runs", ids.get("taskRunId"),
                 "GET /api/v1/purchase-requests", ids.get("purchaseRequestId"),
-                "GET /api/v1/received-messages", ids.get("mailMessageId"));
+                "GET /api/v1/received-messages", ids.get("mailMessageId"),
+                "GET /tools/v1/sessions", ids.get("conversationId"));
     }
 
     @TestPropertySource(properties = "venfit.tenant-id=00000000-0000-4000-8000-0000000000c2")

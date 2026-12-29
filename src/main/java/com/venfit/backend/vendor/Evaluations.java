@@ -26,6 +26,29 @@ class Evaluations {
 
     private static final int SHOWN_PER_ROUND = 5;
 
+    /** evidence()가 공통 자료에 붙이는 항목 코드. 관측의 코드는 정해진 목록이 없어 보낸 근거에서 찾는다. */
+    private static final Set<String> ITEM_CODES =
+            Set.of(
+                    "company_name",
+                    "business_no",
+                    "business_status",
+                    "headquarters_address",
+                    "site_address",
+                    "manufacturing_process",
+                    "processable_material",
+                    "production_equipment_type",
+                    "production_equipment_spec",
+                    "inspection_equipment",
+                    "management_certification",
+                    "product_certification",
+                    "revenue",
+                    "operating_profit",
+                    "total_assets",
+                    "total_liabilities",
+                    "total_equity",
+                    "supply_kind",
+                    "product_spec");
+
     private final JdbcClient jdbc;
     private final Access access;
     private final JsonMapper json;
@@ -131,10 +154,19 @@ class Evaluations {
     /** 평가한 등록번호와 공통 자료의 영업 상태. 번호를 정하지 못했으면 모두 null이다. */
     private record Business(String regNo, String status, OffsetDateTime asOf) {}
 
-    /** 저장할 때의 근거. expired는 이 근거로 확인되는 것이 만료된 인증뿐이라는 뜻이다. */
+    /** 공통 자료의 인증은 만료만 확인할 수 있고, 기한이 남아도 지금 효력은 알 수 없다(UNCONFIRMED). */
+    private enum Effect {
+        VALID,
+        EXPIRED,
+        UNCONFIRMED
+    }
+
+    private record Item(String code, Effect effect) {}
+
+    /** 저장할 때의 근거. 한 근거에 여러 항목이 있을 수 있어 효력은 항목마다 둔다(effects는 Item의 JSON 배열). */
     private record Evidence(
             String id,
-            boolean expired,
+            String effects,
             String sourceKind,
             String evidenceRef,
             String sourceVersions,
@@ -273,7 +305,7 @@ class Evaluations {
         }
     }
 
-    /** 추천과 충족·미충족 판정에는 근거가 있어야 하고, 적은 근거는 모두 이 업체의 것이어야 한다. 만료된 인증은 미충족 판정의 근거로만 쓴다. */
+    /** 추천과 충족·미충족 판정에는 근거가 있어야 하고, 적은 근거는 모두 이 업체의 것이어야 한다. */
     private List<Evidence> requireEvidence(UUID lineId, long vendorId, Evaluation e) {
         if (e.status() == Status.RECOMMENDABLE && e.reasonEvidenceIds().isEmpty()) {
             throw noEvidence("reasonEvidenceIds");
@@ -291,24 +323,52 @@ class Evaluations {
         Set<String> ids = new HashSet<>(e.reasonEvidenceIds());
         e.judgments().forEach(j -> ids.addAll(j.evidenceIds()));
         List<Evidence> evidence = ids.isEmpty() ? List.of() : evidence(lineId, vendorId, ids);
-        Set<String> known = new HashSet<>();
-        Set<String> valid = new HashSet<>();
+        Map<String, List<Item>> items = new HashMap<>();
         for (Evidence x : evidence) {
-            known.add(x.id());
-            if (!x.expired()) {
-                valid.add(x.id());
-            }
+            items.put(x.id(), List.of(json.readValue(x.effects(), Item[].class)));
         }
-        if (!valid.containsAll(e.reasonEvidenceIds())) {
+        // 추천 이유에는 항목이 없어, 인증 말고 쓸 수 있는 자료가 하나는 있는지만 본다
+        if (!e.reasonEvidenceIds().stream()
+                .allMatch(id ->
+                        items.getOrDefault(id, List.of()).stream()
+                                .anyMatch(i -> i.effect() == Effect.VALID))) {
             throw noEvidence("reasonEvidenceIds");
         }
-        if (!e.judgments().stream()
-                .allMatch(j ->
-                        (j.verdict() == Verdict.UNMET ? known : valid)
-                                .containsAll(j.evidenceIds()))) {
+        if (!e.judgments().stream().allMatch(j -> supported(j, items))) {
             throw noEvidence("judgments.evidenceIds");
         }
         return evidence;
+    }
+
+    /**
+     * 조건 키가 항목 코드이면 그 항목의 자료로만, 아니면 근거의 자료 전부로 본다. 효력이 섞여 무엇으로 판정했는지 모르면 충족·미충족의 근거로 쓰지 않는다.
+     * shortcut: 근거가 적용되는 제품·사업장은 대조하지 않는다. appliesTo의 형식이 정해지면 더한다
+     */
+    private static boolean supported(Judgment j, Map<String, List<Item>> items) {
+        String key = j.criterionKey();
+        boolean itemKey =
+                ITEM_CODES.contains(key)
+                        || j.evidenceIds().stream()
+                                .flatMap(id -> items.getOrDefault(id, List.of()).stream())
+                                .anyMatch(i -> key.equals(i.code()));
+        for (String id : j.evidenceIds()) {
+            List<Item> all = items.getOrDefault(id, List.of());
+            List<Item> same = all.stream().filter(i -> key.equals(i.code())).toList();
+            boolean unknown = j.verdict() == Verdict.UNKNOWN;
+            Set<Effect> effects = new HashSet<>();
+            (unknown && same.isEmpty() || !itemKey ? all : same)
+                    .forEach(i -> effects.add(i.effect()));
+            boolean ok =
+                    unknown
+                            ? effects.contains(Effect.VALID) || effects.contains(Effect.UNCONFIRMED)
+                            : effects.equals(Set.of(Effect.VALID))
+                                    || j.verdict() == Verdict.UNMET
+                                            && effects.equals(Set.of(Effect.EXPIRED));
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -318,21 +378,21 @@ class Evaluations {
     private List<Evidence> evidence(UUID lineId, long vendorId, Set<String> ids) {
         return jdbc.sql(
                         """
-                        WITH facts (kind, id, code, value, valid_from, valid_until, meta_version, checked_at, expired) AS (
-                            SELECT 'BASE', evidence_id::text, 'company_name', to_jsonb(vendor_name), NULL::date, NULL::date, NULL::int, NULL::timestamptz, false
+                        WITH facts (kind, id, code, value, valid_from, valid_until, meta_version, checked_at, effect) AS (
+                            SELECT 'BASE', evidence_id::text, 'company_name', to_jsonb(vendor_name), NULL::date, NULL::date, NULL::int, NULL::timestamptz, 'VALID'
                             FROM common_mirror.vendor WHERE vendor_id = :vendor
                             UNION ALL
-                            SELECT 'BASE', evidence_id::text, 'business_no', to_jsonb(registration_no), NULL, NULL, NULL, NULL, false
+                            SELECT 'BASE', evidence_id::text, 'business_no', to_jsonb(registration_no), NULL, NULL, NULL, NULL, 'VALID'
                             FROM common_mirror.business_registration WHERE vendor_id = :vendor
                             UNION ALL
-                            SELECT 'BASE', x.evidence_id::text, 'business_status', to_jsonb(x.status_name), NULL, NULL, NULL, x.checked_at, false
+                            SELECT 'BASE', x.evidence_id::text, 'business_status', to_jsonb(x.status_name), NULL, NULL, NULL, x.checked_at, 'VALID'
                             FROM common_mirror.business_status x JOIN common_mirror.business_registration b USING (registration_no) WHERE b.vendor_id = :vendor
                             UNION ALL
                             SELECT 'BASE', evidence_id::text, CASE WHEN is_head_office THEN 'headquarters_address' ELSE 'site_address' END, to_jsonb(address),
-                                   NULL, NULL, NULL, NULL, false
+                                   NULL, NULL, NULL, NULL, 'VALID'
                             FROM common_mirror.site WHERE vendor_id = :vendor
                             UNION ALL
-                            SELECT 'BASE', x.evidence_id::text, c.code, to_jsonb(c.value), NULL, NULL, NULL, NULL, false
+                            SELECT 'BASE', x.evidence_id::text, c.code, to_jsonb(c.value), NULL, NULL, NULL, NULL, 'VALID'
                             FROM common_mirror.site_capability x JOIN common_mirror.site s USING (site_id)
                             CROSS JOIN LATERAL (VALUES ('manufacturing_process', x.process_name), ('processable_material', x.processable_material),
                                 ('production_equipment_type', x.equipment_type), ('production_equipment_spec', x.equipment_spec),
@@ -342,37 +402,41 @@ class Evaluations {
                             SELECT 'BASE', evidence_id::text,
                                    CASE WHEN listing_item_id IS NULL AND product_id IS NULL THEN 'management_certification' ELSE 'product_certification' END,
                                    jsonb_build_object('type', certification_type, 'name', certification_name, 'certificateNo', certificate_no),
-                                   valid_from, valid_until, NULL, NULL, coalesce(valid_until < (now() AT TIME ZONE 'Asia/Seoul')::date, false)
+                                   valid_from, valid_until, NULL, NULL, CASE WHEN valid_until < (now() AT TIME ZONE 'Asia/Seoul')::date THEN 'EXPIRED' ELSE 'UNCONFIRMED' END
                             FROM common_mirror.certification WHERE vendor_id = :vendor AND (valid_from IS NULL OR valid_from <= (now() AT TIME ZONE 'Asia/Seoul')::date)
                             UNION ALL
                             SELECT 'BASE', x.evidence_id::text, c.code,
                                    CASE WHEN c.amount IS NOT NULL THEN
                                        jsonb_build_object('amount', c.amount, 'unit', x.amount_unit, 'periodStart', x.period_start, 'periodEnd', x.period_end) END,
-                                   NULL, NULL, NULL, NULL, false
+                                   NULL, NULL, NULL, NULL, 'VALID'
                             FROM common_mirror.financial_record x
                             CROSS JOIN LATERAL (VALUES ('revenue', x.revenue), ('operating_profit', x.operating_profit), ('total_assets', x.total_assets),
                                 ('total_liabilities', x.total_liabilities), ('total_equity', x.total_equity)) c (code, amount)
                             WHERE x.vendor_id = :vendor
                             UNION ALL
-                            SELECT 'BASE', evidence_id::text, 'supply_kind', to_jsonb(role_code), NULL, NULL, NULL, NULL, false
+                            SELECT 'BASE', evidence_id::text, 'supply_kind', to_jsonb(role_code), NULL, NULL, NULL, NULL, 'VALID'
                             FROM common_mirror.supply_relation WHERE vendor_id = :vendor
                             UNION ALL
-                            SELECT 'BASE', evidence_id::text, meta_code, value, valid_from, valid_until, meta_version, checked_at, false
+                            SELECT 'BASE', evidence_id::text, meta_code, value, valid_from, valid_until, meta_version, checked_at,
+                                   CASE WHEN meta_code IN ('management_certification', 'product_certification') THEN 'UNCONFIRMED' ELSE 'VALID' END
                             FROM common_mirror.metadata_fact WHERE vendor_id = :vendor AND (valid_from IS NULL OR valid_from <= (now() AT TIME ZONE 'Asia/Seoul')::date)
                               AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date) AND (reuse_until IS NULL OR reuse_until > now())
                             UNION ALL
                             -- 같은 게시 품목을 여러 업체가 공급할 수 있어 품목 근거는 규격에 쓰인 것만 함께 쓴다
-                            SELECT 'BASE', evidence_id::text, 'product_spec', jsonb_build_object('name', spec_name, 'value', raw_value), NULL, NULL, NULL, NULL, false
+                            SELECT 'BASE', evidence_id::text, 'product_spec', jsonb_build_object('name', spec_name, 'value', raw_value), NULL, NULL, NULL, NULL, 'VALID'
                             FROM common_mirror.product_spec
                             WHERE listing_item_id IN (SELECT listing_item_id FROM common_mirror.supply_relation WHERE vendor_id = :vendor)
                             UNION ALL
-                            SELECT 'CUSTOMER', evidence_id::text, meta_code, value, NULL, valid_until, meta_version, NULL, false
+                            SELECT 'CUSTOMER', evidence_id::text, meta_code, value, NULL, valid_until, meta_version, NULL, 'VALID'
                             FROM venfit.vendor_meta WHERE tenant_id = :tenant AND vendor_id = :vendor AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date)
                               AND revoked_at IS NULL AND meta_version IS NOT NULL
                               AND (collection_origin = 'CUSTOMER' OR collection_origin = 'REQUEST' AND reuse_pr_id =
                                   (SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = :line))
                         ), used AS (
-                            SELECT kind, id, bool_and(expired) AS expired, string_agg(DISTINCT meta_version::text, ',') AS meta_version,
+                            SELECT kind, id,
+                                   -- 값이 없는 항목은 코드를 비워 그 항목의 근거로 쓰지 않는다
+                                   jsonb_agg(DISTINCT jsonb_build_object('code', CASE WHEN value IS NOT NULL THEN code END, 'effect', effect)) AS effects,
+                                   string_agg(DISTINCT meta_version::text, ',') AS meta_version,
                                    coalesce(jsonb_agg(DISTINCT jsonb_build_object('code', code, 'value', value, 'validFrom', valid_from, 'validUntil', valid_until,
                                        'metaVersion', meta_version, 'checkedAt', checked_at)) FILTER (WHERE value IS NOT NULL), '[]') AS items
                             FROM facts WHERE id IN (:ids) GROUP BY kind, id
@@ -388,7 +452,7 @@ class Evaluations {
                             FROM used u JOIN venfit.local_evidence l ON l.tenant_id = :tenant AND l.evidence_id::text = u.id
                             WHERE u.kind = 'CUSTOMER'
                         )
-                        SELECT id, expired, kind AS source_kind,
+                        SELECT id, effects::text AS effects, kind AS source_kind,
                                kind || ':' || id || '@' || CASE kind WHEN 'BASE' THEN bundle_version ELSE meta_version END AS evidence_ref,
                                jsonb_strip_nulls(jsonb_build_object('bundleVersion', bundle_version, 'metaVersion', meta_version, 'checkedAt', checked_at))::text AS source_versions,
                                (jsonb_build_object('vendorName', (SELECT vendor_name FROM common_mirror.vendor WHERE vendor_id = :vendor), 'items', items) || source)::text AS snapshot

@@ -80,7 +80,7 @@ class EvaluationTests extends RfqApiTest {
         jdbc.sql(
                         """
                         DELETE FROM common_mirror.metadata_fact WHERE fact_id = 7208;
-                        DELETE FROM common_mirror.certification WHERE certification_id = 7208;
+                        DELETE FROM common_mirror.certification WHERE certification_id IN (7208, 7209);
                         DELETE FROM common_mirror.product_spec WHERE product_spec_id = 900000001;
                         DELETE FROM common_mirror.graph_schema_version WHERE graph_schema_version_id = 900000001;
                         DELETE FROM common_mirror.supply_relation WHERE source_id = 900000001;
@@ -546,7 +546,7 @@ class EvaluationTests extends RfqApiTest {
                                     + "%1$s + %2$s::int, %1$s + %3$s::int)"
                                             .formatted(today, from, until))
                     .update();
-            var reply = save(1014, with("reasonEvidenceIds", List.of("7208")));
+            var reply = saveJudgment("UNKNOWN", "7208");
             assertThat(reply.status()).as(insert).isEqualTo(expected);
             if (expected == 422) {
                 assertThat(reply.code()).isEqualTo("EVIDENCE_REQUIRED");
@@ -559,14 +559,18 @@ class EvaluationTests extends RfqApiTest {
                         """
                         INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', 7201);
                         INSERT INTO common_mirror.certification (certification_id, vendor_id, certification_type, certification_name, evidence_id, valid_until)
-                            VALUES (7208, 1014, 'ISO', 'ISO 9001', 7208, '%s');
+                            VALUES (7208, 1014, 'ISO', 'ISO 9001', 7208, %s);
                         """
-                                .formatted(validUntil))
+                                .formatted(validUntil == null ? "NULL" : "'" + validUntil + "'"))
                 .update();
     }
 
     private Reply saveJudgment(String verdict, String evidenceId) {
-        var judgment = judgment("cert", verdict, false);
+        return saveJudgment("cert", verdict, evidenceId);
+    }
+
+    private Reply saveJudgment(String key, String verdict, String evidenceId) {
+        var judgment = judgment(key, verdict, false);
         judgment.put("evidenceIds", List.of(evidenceId));
         return save(1014, with("judgments", List.of(judgment)));
     }
@@ -588,6 +592,71 @@ class EvaluationTests extends RfqApiTest {
                         value(
                                 "SELECT snapshot #>> '{items,0,validUntil}' FROM venfit.eval_evidence WHERE evidence_ref = 'BASE:7208@101'"))
                 .isEqualTo("2020-01-01");
+    }
+
+    /** 기한이 남았거나 종료일을 모르는 인증은 지금 효력을 알 수 없다. */
+    @ParameterizedTest
+    @CsvSource(
+            nullValues = "-",
+            value = {
+                "2999-01-01, cert",
+                "2999-01-01, management_certification",
+                "-, cert",
+                "-, management_certification"
+            })
+    void certificateNotKnownToBeExpiredIsEvidenceOnlyForUnknown(String validUntil, String key) {
+        insertCertificate(validUntil);
+        for (String verdict : List.of("MET", "UNMET")) {
+            assertThat(saveJudgment(key, verdict, "7208").code())
+                    .as(verdict)
+                    .isEqualTo("EVIDENCE_REQUIRED");
+        }
+        assertThat(save(1014, with("reasonEvidenceIds", List.of("7208"))).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+        assertThat(count("eval_evidence")).isZero();
+        assertThat(saveJudgment(key, "UNKNOWN", "7208").status()).isEqualTo(200);
+    }
+
+    /** 한 근거에 경영시스템 인증과 홈페이지가 함께 있다. 조건 키가 항목 코드이면 그 항목만 본다. */
+    @ParameterizedTest
+    @CsvSource({
+        "2020-01-01, cert, 422, 422",
+        "2020-01-01, management_certification, 422, 200",
+        "2020-01-01, official_homepage, 200, 200",
+        "2020-01-01, product_certification, 422, 422",
+        "2999-01-01, cert, 422, 422",
+        "2999-01-01, management_certification, 422, 422",
+        "2999-01-01, official_homepage, 200, 200"
+    })
+    void mixedEvidenceIsJudgedByTheItemOfTheCriterion(
+            String validUntil, String key, int met, int unmet) {
+        insertCertificate(validUntil);
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.metadata_fact (fact_id, vendor_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id)
+                            VALUES (7208, 1014, 'official_homepage', 1, 'VENDOR', '1', now(), 7208)
+                        """)
+                .update();
+        assertThat(saveJudgment(key, "MET", "7208").status()).isEqualTo(met);
+        assertThat(saveJudgment(key, "UNMET", "7208").status()).isEqualTo(unmet);
+        assertThat(save(1014, with("reasonEvidenceIds", List.of("7208"))).status()).isEqualTo(200);
+    }
+
+    @Test
+    void expiredCertificateDoesNotSpeakForAnotherCertificateOfTheSameEvidence() {
+        insertCertificate("2020-01-01");
+        assertThat(saveJudgment("management_certification", "UNMET", "7208").status())
+                .isEqualTo(200);
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.certification (certification_id, vendor_id, certification_type, certification_name, evidence_id, valid_until)
+                            VALUES (7209, 1014, 'ISO', 'ISO 14001', 7208, '2999-01-01')
+                        """)
+                .update();
+        for (String verdict : List.of("MET", "UNMET")) {
+            assertThat(saveJudgment("management_certification", verdict, "7208").code())
+                    .isEqualTo("EVIDENCE_REQUIRED");
+        }
     }
 
     /** 관측의 기한이 지난 것은 지금 효력을 모른다는 뜻일 뿐 미충족의 근거가 아니다. */
@@ -652,7 +721,7 @@ class EvaluationTests extends RfqApiTest {
     @Test
     void savingAgainKeepsTheEvidenceOfTheEarlierEvaluation() {
         insertCertificate("2999-01-01");
-        saveJudgment("MET", "7208");
+        assertThat(saveJudgment("UNKNOWN", "7208").status()).isEqualTo(200);
         String all =
                 "SELECT string_agg(e::text, ';' ORDER BY evidence_ref) FROM venfit.eval_evidence e WHERE evidence_ref LIKE '%@101'";
         String before = value(all);

@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -220,6 +221,65 @@ class LoginTests {
         assertThat(sessionCount()).isOne();
         IDP.failure = 400;
         IDP.failureCode = "invalid_grant";
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isUnauthorized());
+        assertThat(sessionCount()).isZero();
+    }
+
+    /** 토큰이 만료되기 전이라도 관리자가 세션을 철회하면 다음 요청부터 막는다. */
+    @Test
+    void revokedLoginIsRefusedOnTheNextRequest() throws Exception {
+        Cookie session = login();
+        mvc.perform(get("/api/v1/data/mirror/status").cookie(session)).andExpect(status().isOk());
+        IDP.failure = 400;
+        mvc.perform(get("/api/v1/data/mirror/status").cookie(session))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
+        assertThat(sessionCount()).isZero();
+
+        IDP.failure = 0;
+        IDP.roles = List.of("offline_access");
+        mvc.perform(get("/api/v1/data/mirror/status").cookie(login()))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void requestStopsButTheSessionStaysWhenTheIdpCannotBeAsked() throws Exception {
+        Cookie session = login();
+        IDP.failure = 500;
+        IDP.failureCode = "server_error";
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isServiceUnavailable());
+        IDP.failure = 401;
+        IDP.failureCode = "invalid_client";
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isServiceUnavailable());
+        assertThat(sessionCount()).isOne();
+        IDP.failure = 0;
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isOk());
+    }
+
+    /** 앞단 프록시가 대신 답한 경우. 확인할 때와 갱신할 때 모두 요청만 막고 세션은 둔다. */
+    @ParameterizedTest
+    @CsvSource({"400, <html>", "400, ''", "200, <html>", "200, ''", "204, ''", "302, ''"})
+    void unreadableIdpAnswerStopsOnlyTheRequest(int status, String body) throws Exception {
+        for (int life : new int[] {300, -1}) {
+            IDP.reset();
+            IDP.life = life;
+            Cookie session = login();
+            IDP.failure = status;
+            IDP.rawBody = body;
+            mvc.perform(get("/api/v1/me").cookie(session))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
+        }
+        assertThat(sessionCount()).isEqualTo(2);
+    }
+
+    /** 다른 요청이 철회 직전에 갱신한 토큰을 받아 와도 통과하지 않는다. */
+    @Test
+    void renewedTokenOfARevokedLoginIsRefused() throws Exception {
+        IDP.life = -1;
+        Cookie session = login();
+        IDP.life = 300;
+        IDP.revoked = true;
         mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isUnauthorized());
         assertThat(sessionCount()).isZero();
     }

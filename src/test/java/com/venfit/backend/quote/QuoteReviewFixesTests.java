@@ -14,6 +14,7 @@ import com.venfit.backend.IntegrationTest;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.Data;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.handoff.TransferDrafts;
 import com.venfit.backend.quote.QuoteExtractor.Extracted;
@@ -441,7 +442,11 @@ class QuoteReviewFixesTests {
                 QuoteFixtures.LINE,
                 "00000000000000000000000000000151",
                 new FinalReviews.FinalReviewRequest(compA.quoteComparisonId(), null));
-        var draftA = transferDrafts.prepareForTool(QuoteFixtures.LINE, QuoteFixtures.LINE);
+        var draftA =
+                transferDrafts.prepareForTool(
+                        new ToolRun(UUID.randomUUID(), "FINAL_REVIEW", "P20101"),
+                        QuoteFixtures.LINE,
+                        QuoteFixtures.LINE);
         assertThat(draftA.targets()).hasSize(1);
         assertThat(draftA.targets().getFirst().deliveryDate()).isNull();
         assertThat(draftA.targets().getFirst().leadTimeDays()).isEqualTo(5);

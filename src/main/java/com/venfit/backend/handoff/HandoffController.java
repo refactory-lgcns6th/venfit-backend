@@ -3,6 +3,7 @@ package com.venfit.backend.handoff;
 import com.venfit.backend.common.Data;
 import com.venfit.backend.common.Page;
 import com.venfit.backend.rfq.RfqLines;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -25,16 +26,19 @@ class HandoffController {
     private final Handoffs handoffs;
     private final CodeMappings codeMappings;
     private final ExecutionQueries executionQueries;
+    private final PostHandoffQuotes postHandoffQuotes;
 
     HandoffController(
             TransferDrafts transferDrafts,
             Handoffs handoffs,
             CodeMappings codeMappings,
-            ExecutionQueries executionQueries) {
+            ExecutionQueries executionQueries,
+            PostHandoffQuotes postHandoffQuotes) {
         this.transferDrafts = transferDrafts;
         this.handoffs = handoffs;
         this.codeMappings = codeMappings;
         this.executionQueries = executionQueries;
+        this.postHandoffQuotes = postHandoffQuotes;
     }
 
     @GetMapping("/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-targets")
@@ -124,6 +128,20 @@ class HandoffController {
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @RequestBody Handoffs.RevokeRequest body) {
         return new Data<>(handoffs.revokeForBuyer(draftId, RfqLines.key(idempotencyKey), body));
+    }
+
+    @GetMapping("/purchase-request-lines/{purchaseRequestLineId}/post-handoff-quotes")
+    Data<List<PostHandoffQuotes.PostHandoffQuote>> postHandoffQuotes(
+            @PathVariable UUID purchaseRequestLineId) {
+        return new Data<>(postHandoffQuotes.list(purchaseRequestLineId));
+    }
+
+    @PostMapping("/quotes/{quoteId}/rehandoff-decision")
+    Data<PostHandoffQuotes.DecisionResponse> decideRehandoff(
+            @PathVariable UUID quoteId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @RequestBody(required = false) PostHandoffQuotes.DecisionRequest body) {
+        return new Data<>(postHandoffQuotes.decide(quoteId, RfqLines.key(idempotencyKey), body));
     }
 
     @GetMapping("/erp-code-mappings")

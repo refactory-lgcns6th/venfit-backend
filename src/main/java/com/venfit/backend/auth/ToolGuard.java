@@ -24,8 +24,8 @@ import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 /**
- * 도구를 부른 실행이 진행 중인지, 품목행과 작업에 맞는 에이전트인지, 시작한 직원에게 지금 권한이 있는지(자동 작업이면 그 작업에 허용된 도구인지) 확인한다. 요청자 도구는
- * 대상 없이도 부를 수 있지만, 헤더로 왔거나 실행에 연결된 대상은 모두 확인한다.
+ * 도구를 부른 실행이 진행 중인지, 품목행과 작업에 맞는 에이전트인지, 시작한 직원에게 지금 권한이 있는지(자동 작업이면 그 작업에 허용된 도구인지) 확인한다. 요청자 도구와
+ * lineOptional인 도구는 대상 없이도 부를 수 있지만, 헤더로 왔거나 실행에 연결된 대상은 모두 확인한다.
  */
 @Component
 class ToolGuard implements HandlerInterceptor {
@@ -82,7 +82,9 @@ class ToolGuard implements HandlerInterceptor {
         ToolCallers callers = method.getMethodAnnotation(ToolCallers.class);
         boolean requester = callers != null && callers.role() == Role.REQUESTER;
         UUID runId = id(request, "X-Run-Id");
-        UUID lineId = requester ? optionalId(request, "X-Pr-Line-Id") : id(request, "X-Pr-Line-Id");
+        boolean lineOptional = requester || callers != null && callers.lineOptional();
+        UUID lineId =
+                lineOptional ? optionalId(request, "X-Pr-Line-Id") : id(request, "X-Pr-Line-Id");
         UUID requestId = requester ? optionalId(request, "X-Pr-Id") : null;
         Run run =
                 jdbc.sql(
@@ -97,9 +99,11 @@ class ToolGuard implements HandlerInterceptor {
                         .query(Run.class)
                         .optional()
                         .orElseThrow(ToolGuard::notFound);
+        // 헤더를 빼도 실행에 연결된 대상은 확인한다
+        if (lineOptional && lineId == null) {
+            lineId = run.lineId();
+        }
         if (requester) {
-            // 헤더를 빼도 실행에 연결된 대상은 확인한다
-            lineId = lineId == null ? run.lineId() : lineId;
             requestId = requestId == null ? run.requestId() : requestId;
         }
         if (!"RUNNING".equals(run.status()) && (callers == null || !callers.endedRuns())) {
@@ -119,9 +123,9 @@ class ToolGuard implements HandlerInterceptor {
                 .noneMatch(a -> a.name().toLowerCase(Locale.ROOT).equals(agent))) {
             throw notAllowed("이 작업을 맡은 에이전트가 아닙니다.");
         }
-        // 두 역할을 모두 가진 직원의 구매 담당자 채팅도 요청자 도구를 쓸 수 없다
-        if (requester && !Role.REQUESTER.name().equals(run.channel())) {
-            throw notAllowed("요청자 채팅에서만 쓸 수 있는 도구입니다.");
+        // 두 역할을 모두 가진 직원도 다른 역할의 채팅에서는 쓸 수 없다
+        if (lineOptional && !callers.role().name().equals(run.channel())) {
+            throw notAllowed((requester ? "요청자" : "구매 담당자") + " 채팅에서만 쓸 수 있는 도구입니다.");
         }
         if (SYSTEM.equals(run.actor())) {
             // 직원이 시작한 실행은 사번이 SYSTEM이어도 자동 작업이 되지 않는다
@@ -134,16 +138,22 @@ class ToolGuard implements HandlerInterceptor {
             }
         } else if (run.actor() == null
                 || !logins.roles(run.actor()).contains(callers.role())
-                || !owns(run, requester ? requestId : run.requestId(), lineId, requester)) {
+                || !owns(
+                        run,
+                        requester ? requestId : run.requestId(),
+                        lineId,
+                        requester,
+                        lineOptional)) {
             throw notFound();
         }
         request.setAttribute(ToolRun.NAME, new ToolRun(runId, run.task(), run.actor()));
         return true;
     }
 
-    private boolean owns(Run run, UUID requestId, UUID lineId, boolean requester) {
+    private boolean owns(
+            Run run, UUID requestId, UUID lineId, boolean requester, boolean lineOptional) {
         if (requestId == null && lineId == null) {
-            return requester; // 아직 초안이 없는 요청자 채팅
+            return lineOptional; // 아직 대상이 없는 채팅
         }
         return jdbc.sql(
                         """

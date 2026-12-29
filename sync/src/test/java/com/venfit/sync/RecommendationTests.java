@@ -145,6 +145,19 @@ class RecommendationTests {
     }
 
     @Test
+    void rejectsCoercedAndDuplicateNumbers() {
+        for (String broken :
+                List.of(
+                        PAYLOAD.replace("\"dimension\":2", "\"dimension\":2.9"),
+                        PAYLOAD.replace("\"version\":7", "\"version\":7.9"),
+                        PAYLOAD.replace("\"node_count\":2", "\"node_count\":-0.2"),
+                        PAYLOAD.replace("\"dimension\":2", "\"dimension\":\"2\""),
+                        PAYLOAD.replace("\"dimension\":2", "\"dimension\":9,\"dimension\":2"))) {
+            assertThatThrownBy(() -> parse(broken)).isInstanceOf(SyncException.class);
+        }
+    }
+
+    @Test
     void rejectsEmbeddingDeltas() {
         String bad = PAYLOAD.replace("\"deltas\":[]}}}", "\"deltas\":[{\"version\":8}]}}}");
         assertThatThrownBy(() -> next(parse(bad), GRAPH, EMPTY)).hasMessageContaining("전체본");
@@ -152,20 +165,22 @@ class RecommendationTests {
 
     @ParameterizedTest
     @ValueSource(strings = {"nodes", "relations", "properties", "units"})
-    void checksSchemaAgainstV56(String field) {
+    void checksSchemaFields(String field) {
         var schema = parse(PAYLOAD).schemas().getFirst();
         var doc = JsonMapper.builder().build().createObjectNode();
         doc.put("specType", "sample");
+        doc.put("graphSchemaVersionId", 42);
+        var published = Set.of(42L);
         for (String name : List.of("nodes", "relations", "properties", "units")) {
             doc.putArray(name);
         }
-        RecommendationChecks.schema(schema, doc);
+        RecommendationChecks.schema(schema, doc, published);
         doc.put("specType", "different");
-        assertThatThrownBy(() -> RecommendationChecks.schema(schema, doc))
+        assertThatThrownBy(() -> RecommendationChecks.schema(schema, doc, published))
                 .hasMessageContaining("종류");
         doc.put("specType", "sample");
         doc.remove(field);
-        assertThatThrownBy(() -> RecommendationChecks.schema(schema, doc))
+        assertThatThrownBy(() -> RecommendationChecks.schema(schema, doc, published))
                 .hasMessageContaining(field);
     }
 

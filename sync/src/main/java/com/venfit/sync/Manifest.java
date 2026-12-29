@@ -12,6 +12,9 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /** 서명을 확인한 배포 목록(C-01). */
@@ -61,7 +64,12 @@ record Manifest(
 
     private record SignatureValue(String alg, @JsonProperty("key_id") String keyId, String value) {}
 
-    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final JsonMapper JSON =
+            JsonMapper.builder()
+                    .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                    .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+                    .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+                    .build();
 
     /** payload를 푼 바이트 그대로 서명을 확인하고 돌려준다. */
     static byte[] verify(byte[] manifest, String alg, String keyId, PublicKey key) {

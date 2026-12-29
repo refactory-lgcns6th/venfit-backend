@@ -50,7 +50,7 @@ class RecommendationSyncTests {
                 Files.writeString(
                         directory.resolve("sample.json"),
                         """
-                        {"specType":"sample","nodes":[],"relations":[],"properties":[],"units":[]}
+                        {"specType":"sample","graphSchemaVersionId":42,"nodes":[],"relations":[],"properties":[],"units":[]}
                         """));
         parquet("SELECT '" + term + "' term_id, [1,-2]::FLOAT[] vector");
     }
@@ -160,6 +160,21 @@ class RecommendationSyncTests {
         assertThat(stores.calls).isEmpty();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", "null", "\"42\"", "42.0", "43", "18446744073709551658"})
+    void rejectsUnlinkedSchemaBeforeWriting(String id) throws Exception {
+        Path schema = files.get(SCHEMA);
+        Files.writeString(
+                schema,
+                Files.readString(schema)
+                        .replace(
+                                "\"graphSchemaVersionId\":42,",
+                                id.isEmpty() ? "" : "\"graphSchemaVersionId\":" + id + ","));
+        refreshHashes();
+        assertThatThrownBy(this::apply).hasMessageContaining("공개 판본");
+        assertThat(stores.calls).isEmpty();
+    }
+
     @Test
     void rejectsUnreadableParquetEvenWithMatchingHash() throws Exception {
         Files.writeString(files.get(VECTORS), "damaged");
@@ -266,6 +281,11 @@ class RecommendationSyncTests {
 
         public long schemaBundle() {
             return schemaBundle;
+        }
+
+        public Set<Long> publishedSchemaIds(Applied vendor) {
+            assertThat(vendor).isEqualTo(VENDOR);
+            return Set.of(42L);
         }
 
         public Map<String, String> graphHashes() {

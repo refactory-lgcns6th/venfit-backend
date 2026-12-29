@@ -73,14 +73,19 @@ final class RecommendationChecks {
         return List.copyOf(missing);
     }
 
-    // DB v5.6의 문서 제약만 확인한다. graph_schema_version_id는 별도로 인수해야 한다.
-    static void schema(Manifest.Schema schema, JsonNode doc) {
+    static void schema(Manifest.Schema schema, JsonNode doc, Set<Long> publishedIds) {
         if (doc == null
                 || !doc.isObject()
                 || !doc.path("specType").isString()
                 || !doc.path("specType").stringValue().equals(schema.specType())
                 || schema.specType().isBlank()) {
             throw SyncException.central("스키마 문서의 규격 종류가 목록과 다르다");
+        }
+        JsonNode version = doc.path("graphSchemaVersionId");
+        if (!version.isIntegralNumber()
+                || !version.canConvertToLong()
+                || !publishedIds.contains(version.longValue())) {
+            throw SyncException.central("스키마가 공개 판본에 연결되지 않았다");
         }
         for (String field : List.of("nodes", "relations", "properties", "units")) {
             if (!doc.path(field).isArray()) {

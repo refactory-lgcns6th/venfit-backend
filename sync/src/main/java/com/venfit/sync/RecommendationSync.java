@@ -37,6 +37,8 @@ final class RecommendationSync {
 
         long schemaBundle();
 
+        Set<Long> publishedSchemaIds(Applied vendor);
+
         Map<String, String> graphHashes();
 
         Expressions expressions();
@@ -92,11 +94,12 @@ final class RecommendationSync {
             }
             Map<String, JsonNode> documents = new LinkedHashMap<>();
             if (schemaBundle != bundle) {
+                Set<Long> publishedIds = stores.publishedSchemaIds(vendor);
                 for (var schema : manifest.schemas()) {
                     Path file = checked(files, schema.key(), schema.sha256());
                     try {
                         JsonNode doc = JSON.readTree(file.toFile());
-                        RecommendationChecks.schema(schema, doc);
+                        RecommendationChecks.schema(schema, doc, publishedIds);
                         documents.put(schema.specType(), doc);
                     } catch (JacksonException e) {
                         throw SyncException.central("규격 스키마 JSON을 읽을 수 없다");

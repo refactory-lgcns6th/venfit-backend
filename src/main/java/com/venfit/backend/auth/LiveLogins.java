@@ -42,7 +42,7 @@ class LiveLogins {
                                         ? sessions.renew(
                                                 login.hash(), login.session(), idp::refresh)
                                         : Optional.of(login.session()))
-                                .flatMap(session -> idp.verify(session.tokens().access()))
+                                .flatMap(session -> idp.verifyLive(session.tokens()))
                                 .orElse(null);
                 if (token == null || !empNo.equals(token.getClaimAsString("empNo"))) {
                     continue;

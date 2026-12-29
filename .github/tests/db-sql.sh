@@ -1,0 +1,38 @@
+#!/bin/bash
+# 가상 입력만 사용한다. 개발자의 시험용 SQL 경로는 건드리지 않는다.
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "${tmp:?}"' EXIT
+mkdir -p "$tmp/.github/scripts" "$tmp/source" "$tmp/ci"
+cp "$(dirname "$0")/../scripts/db-sql.sh" "$tmp/.github/scripts/"
+cd "$tmp"
+script=.github/scripts/db-sql.sh
+out=src/test/resources/db/migration
+reject() {
+  if bash "$script" "$@" >/dev/null 2>&1; then echo "잘못된 입력을 허용함" >&2; exit 1; fi
+}
+for n in 02 03 04; do
+  printf -- '-- Venfit DB v6.0\r\nBEGIN;\r\nSELECT %s;\r\nCOMMIT;\r\n' "$n" > "source/${n}_test.sql"
+done
+bash "$script" source
+bash "$script" --check
+bash "$script" source --pack | base64 -d | tar -xJ -C ci
+bash "$script" source
+diff -r ci "$out"
+printf -- '-- Venfit DB v6.0\nSELECT 03;\n' | diff - "$out/V202612290002__temp_business_v60.sql"
+mv source/04_test.sql old.sql
+reject source
+cp source/02_test.sql source/02_duplicate.sql
+mv old.sql source/04_test.sql
+reject source
+mv source/02_duplicate.sql old.sql
+echo '-- Venfit DB v5.7' > source/03_test.sql
+reject source
+diff -r ci "$out"
+cp old.sql "$out/V202612250001__temp_mirror_v56.sql"
+reject --check
+cp old.sql source/03_test.sql
+reject source
+test -f "$out/V202612250001__temp_mirror_v56.sql"
+reject source --unknown
+echo 'DB 설치 파일 시험 통과'

@@ -172,6 +172,29 @@ class ReminderTests extends RfqApiTest {
         assertThat(ADAPTER.sends()).isEmpty();
     }
 
+    /** 회신을 수집하는 동안 종결돼도 처음 승인과 멈춘 발송의 재개 모두 메일을 보내지 않는다. */
+    @Test
+    void aRequestClosedWhileCollectingRepliesGetsNoReminder() {
+        run(MONDAY, "10:00");
+        Draft draft = followup(KIND, vendors.getFirst());
+        ADAPTER.duringRaw = () -> ADAPTER.pr = "CLOSED";
+        reply("7", "someone@elsewhere.example", null);
+        assertThat(approve(draft, key()).code()).isEqualTo("ERP_NOT_READY");
+        assertThat(ADAPTER.pr).isEqualTo("CLOSED");
+        assertThat(ADAPTER.sends()).isEmpty();
+
+        ADAPTER.pr = "APPROVED";
+        ADAPTER.send = "QUEUED";
+        ADAPTER.result = "QUEUED";
+        String execution = approve(draft, key()).data().path("executionId").asString();
+        assertThat(ADAPTER.sends()).hasSize(1);
+        ADAPTER.send = "SENT";
+        reply("8", "someone@elsewhere.example", null);
+        assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("UNKNOWN");
+        assertThat(ADAPTER.pr).isEqualTo("CLOSED");
+        assertThat(ADAPTER.sends()).hasSize(1);
+    }
+
     @Test
     void vendorsThatNeedNoReminderAreLeftOut() {
         hold("HOLD");

@@ -120,18 +120,24 @@ public class Replies {
         lines.owned(lines.ofRfq(rfqId));
         return jdbc.sql(
                         """
-                        SELECT m.mail_message_id, v.rfq_vendor_id, c.vendor_name, m.reply_type, m.process_status, m.received_at, m.is_late, m.after_handoff, m.attachments,
-                               ARRAY(SELECT q.quote_id FROM venfit.quote q WHERE q.mail_message_id = m.mail_message_id AND q.rfq_vendor_id = v.rfq_vendor_id ORDER BY q.version_no) AS quote_ids
-                        FROM venfit.mail_message m
-                        LEFT JOIN (venfit.mail_message_link k JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = k.rfq_vendor_id AND v.rfq_id = :rfqId) ON k.mail_message_id = m.mail_message_id
-                        LEFT JOIN common_mirror.vendor c ON c.vendor_id = v.vendor_id
-                        WHERE m.tenant_id = :tenant AND m.direction = 'IN'
-                          AND (v.rfq_id IS NOT NULL OR (m.process_status = 'LINK_WAIT'
-                               AND m.candidate_bindings @> jsonb_build_array(jsonb_build_object('rfqId', CAST(:rfqId AS uuid)))))
-                          AND (CAST(:rfqVendorId AS uuid) IS NULL OR v.rfq_vendor_id = :rfqVendorId OR (m.process_status = 'LINK_WAIT'
-                               AND m.candidate_bindings @> jsonb_build_array(jsonb_build_object('rfqVendorId', CAST(:rfqVendorId AS uuid)))))
-                        ORDER BY m.received_at, m.created_at\
-                        """)
+                        SELECT m.mail_message_id, v.rfq_vendor_id, c.vendor_name, m.reply_type, m.process_status, m.received_at, m.is_late, m.attachments,
+                              \
+                        """
+                                + ReplyCollector.afterHandoff(
+                                        "m.mail_message_id", "v.rfq_vendor_id")
+                                + """
+                                        AS after_handoff,
+                                       ARRAY(SELECT q.quote_id FROM venfit.quote q WHERE q.mail_message_id = m.mail_message_id AND q.rfq_vendor_id = v.rfq_vendor_id ORDER BY q.version_no) AS quote_ids
+                                FROM venfit.mail_message m
+                                LEFT JOIN (venfit.mail_message_link k JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = k.rfq_vendor_id AND v.rfq_id = :rfqId) ON k.mail_message_id = m.mail_message_id
+                                LEFT JOIN common_mirror.vendor c ON c.vendor_id = v.vendor_id
+                                WHERE m.tenant_id = :tenant AND m.direction = 'IN'
+                                  AND (v.rfq_id IS NOT NULL OR (m.process_status = 'LINK_WAIT'
+                                       AND m.candidate_bindings @> jsonb_build_array(jsonb_build_object('rfqId', CAST(:rfqId AS uuid)))))
+                                  AND (CAST(:rfqVendorId AS uuid) IS NULL OR v.rfq_vendor_id = :rfqVendorId OR (m.process_status = 'LINK_WAIT'
+                                       AND m.candidate_bindings @> jsonb_build_array(jsonb_build_object('rfqVendorId', CAST(:rfqVendorId AS uuid)))))
+                                ORDER BY m.received_at, m.created_at\
+                                """)
                 .param("rfqId", rfqId)
                 .param("tenant", access.tenantId())
                 .param("rfqVendorId", rfqVendorId)

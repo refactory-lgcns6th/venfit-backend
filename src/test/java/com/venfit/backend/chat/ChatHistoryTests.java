@@ -158,6 +158,7 @@ class ChatHistoryTests {
         UUID others = conversation("M78", 1);
         UUID request = request(others, "REGISTERED", "PR-78");
         UUID line = line(request, 1, "MAT-1", "볼트", "REGISTERED");
+        line(request, 2, "MAT-2", "너트", "REGISTERED"); // 다른 품목행은 이 대화에 나오지 않는다
         UUID buyers = lineConversation("P77", line);
         UUID otherTenant = conversation("M77", 1);
         jdbc.sql(

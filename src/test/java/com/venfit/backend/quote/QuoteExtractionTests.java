@@ -671,6 +671,7 @@ class QuoteExtractionTests {
         "VAT 포함, 부가세 포함, VERIFIED",
         "부가세 별도, VAT 포함, MISMATCH",
         "부가세 별도, 운송비 별도, MISMATCH",
+        "'운송비, 부가세 별도', 운송비 별도, MISMATCH",
         "할인 1.5% 부가세 별도, 할인 15% 부가세 별도, MISMATCH",
     })
     void priceTermsAreComparedByMeaning(String inMail, String inPdf, String expected) {

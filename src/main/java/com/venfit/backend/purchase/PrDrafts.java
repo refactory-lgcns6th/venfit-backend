@@ -344,14 +344,15 @@ public class PrDrafts {
                                 uom,
                                 date,
                                 code);
-        // 이미 있던 규격의 값이나 분류만 바뀌면 빠진 규격은 여전히 누락이다. 재확인과 따로 남긴다
+        // 이미 있던 규격의 값이나 분류만 바뀌면 빠진 규격은 여전히 누락이다. 품목이 바뀌면 남은 규격은 재확인하고 누락은 에이전트가 다시 판단한다
         boolean specsMissing =
                 sent.missingFields().contains("specs")
                         || old != null
                                 && old.specsMissing()
-                                && (!renamed || entries(given).isEmpty())
+                                && (!renamed || entries(specs).isEmpty())
                                 && names(oldSpecs).containsAll(names(specs));
         List<String> missing = missing(sent, itemName, specsMissing, qty, uom, date, code);
+        missing.removeAll(reconfirm);
         String status;
         if (sameItem && "ITEM_UNREGISTERED".equals(old.lineStatus())) {
             status = "ITEM_UNREGISTERED";

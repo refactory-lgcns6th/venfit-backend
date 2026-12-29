@@ -428,12 +428,30 @@ class PrSubmissionTests extends RfqApiTest {
     /** T-03이 답변 대기로 만든 초안은 최신 버전이면 버전이 아니라 모자란 정보로 거절한다. */
     @Test
     void draftSavedWithUnansweredFieldsIsRefusedForWhatIsMissing() {
-        assertThat(saveDraft(chatRun(), "\"itemName\":\"다른 품목\"").status()).isEqualTo(200);
+        UUID run = chatRun();
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET missing_fields = '{specs}', specs = '{\"specList\":[{\"specName\":\"재질\",\"categorical\":\"황동\"}]}'")
+                .update();
+        assertThat(saveDraft(run, 1, "\"itemName\":\"다른 품목\",\"missingFields\":[]").status())
+                .isEqualTo(200);
         assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("ANSWER_WAIT");
         var refused = submit(key(), 2);
         assertThat(refused.status()).isEqualTo(422);
         assertThat(refused.code()).isEqualTo("MISSING_REQUIRED");
         assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
+        String marks =
+                "SELECT missing_fields::text || reconfirm_fields::text FROM venfit.purchase_request_line";
+        assertThat(value(marks)).isEqualTo("{erpItemCode}{specs,requestedQty,requestedUom}");
+        // 재확인이 풀리면서 규격이 빠졌다고 받으면 누락으로 남아 계속 막는다
+        assertThat(
+                        saveDraft(
+                                        run,
+                                        2,
+                                        "\"requestedQty\":77,\"requestedUom\":\"다른 단위\",\"specs\":{\"specList\":[{\"specName\":\"재질\",\"categorical\":\"청동\"}]},\"missingFields\":[\"specs\"]")
+                                .status())
+                .isEqualTo(200);
+        assertThat(value(marks)).isEqualTo("{specs,erpItemCode}{}");
+        assertThat(submit(key(), 3).code()).isEqualTo("MISSING_REQUIRED");
         // 품목이 다시 확정돼도 누락이나 재확인이 남으면 제출하지 않는다
         for (String left : List.of("missing_fields", "reconfirm_fields")) {
             jdbc.sql(
@@ -441,11 +459,11 @@ class PrSubmissionTests extends RfqApiTest {
                     .update();
             jdbc.sql("UPDATE venfit.purchase_request_line SET " + left + " = '{specs}'").update();
             jdbc.sql("UPDATE venfit.purchase_request SET status = 'CONFIRM_WAIT'").update();
-            assertThat(submit(key(), 2).code()).as(left).isEqualTo("MISSING_REQUIRED");
+            assertThat(submit(key(), 3).code()).as(left).isEqualTo("MISSING_REQUIRED");
         }
         // 다른 상태는 그대로 버전 불일치로 답한다
         jdbc.sql("UPDATE venfit.purchase_request SET status = 'DRAFTING'").update();
-        assertThat(submit(key(), 2).code()).isEqualTo("VERSION_MISMATCH");
+        assertThat(submit(key(), 3).code()).isEqualTo("VERSION_MISMATCH");
         assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isZero();
     }
 
@@ -473,7 +491,12 @@ class PrSubmissionTests extends RfqApiTest {
                                     .single();
                             var submit = submitFirst ? async(() -> submit(key(), 1)) : null;
                             waitForLocks(submitFirst ? 1 : 0);
-                            var save = async(() -> saveDraft(run, "\"requestedQty\":5"));
+                            var save =
+                                    async(() ->
+                                            saveDraft(
+                                                    run,
+                                                    1,
+                                                    "\"requestedQty\":5,\"missingFields\":[]"));
                             waitForLocks(submitFirst ? 2 : 1);
                             if (submit == null) {
                                 submit = async(() -> submit(key(), 1));
@@ -517,7 +540,7 @@ class PrSubmissionTests extends RfqApiTest {
                 .single();
     }
 
-    private Reply saveDraft(UUID run, String change) {
+    private Reply saveDraft(UUID run, int version, String change) {
         String id = PR.substring(PR.lastIndexOf('/') + 1);
         return call(
                 put("/tools/v1/purchase-requests/" + id + "/draft")
@@ -527,10 +550,12 @@ class PrSubmissionTests extends RfqApiTest {
                                 "X-Pr-Line-Id",
                                 value(
                                         "SELECT purchase_request_line_id::text FROM venfit.purchase_request_line"))
-                        .header("If-Match", "1")
+                        .header("If-Match", version)
                         .contentType("application/json")
                         .content(
-                                "{\"versionNo\":1,\"lines\":[{\"lineNo\":1,\"rawText\":\"x\",\"missingFields\":[],"
+                                "{\"versionNo\":"
+                                        + version
+                                        + ",\"lines\":[{\"lineNo\":1,\"rawText\":\"x\","
                                         + change
                                         + "}]}"));
     }

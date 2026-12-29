@@ -360,28 +360,50 @@ class PrDraftsTests {
         assertThat(line(2)).contains("|{erpItemCode}|ITEM_LOOKUP_WAIT|");
         save(4, VALVE);
         save(5, rest.formatted(",\"itemName\":\"장갑\""));
-        // 품목이 바뀌면 남은 규격은 재확인 대상이고, 빠진 규격은 여전히 누락이다
-        assertThat(line(2)).contains("|{specs,erpItemCode}|NEEDS_ANSWER|");
+        // 품목이 바뀌었으니 남은 규격은 누락이 아니라 재확인 대상이다
+        assertThat(line(2)).contains("|{erpItemCode}|NEEDS_ANSWER|");
         assertThat(reconfirm(2)).isEqualTo("{specs,requestedQty,requestedUom}");
     }
 
     @Test
-    void reconfirmingTheKeptSpecDoesNotFillTheMissingOne() {
+    void missingSpecsWaitInReconfirmationAndComeBackWhenTold() {
         save(
                 1,
                 BOLT.replace("[]}", "[\"specs\"]}")
                         .replace("{\"specName\":\"호칭\",\"unit\":\"mm\",\"value\":8},", ""));
         save(2, change("\"itemName\":\"밸브\",\"specs\":{\"category\":[\"배관\"]}"));
-        assertThat(line(1)).contains("|{specs,erpItemCode}|NEEDS_ANSWER|");
+        assertThat(line(1)).contains("|{erpItemCode}|NEEDS_ANSWER|");
         assertThat(reconfirm(1)).isEqualTo("{specs,requestedQty,requestedUom}");
+        assertThat(request()).isEqualTo("ANSWER_WAIT 3");
+        // 재확인 중에 누락을 받아도 두 열에 함께 두지 않는다
+        String told =
+                change("\"requestedDeliveryDate\":\"2027-03-01\"").replace("[]", "[\"specs\"]");
+        save(3, told);
+        assertThat(line(1)).contains("|{erpItemCode}|NEEDS_ANSWER|");
         save(
-                3,
+                4,
                 change(
-                        "\"requestedQty\":3,\"requestedUom\":\"BOX\",\"specs\":{\"specList\":[{\"specName\":\"재질\",\"categorical\":\"황동\"}]}"));
+                                "\"requestedQty\":3,\"requestedUom\":\"BOX\",\"specs\":{\"specList\":[{\"specName\":\"재질\",\"categorical\":\"황동\"}]}")
+                        .replace("\"missingFields\":[]", "\"missingFields\":[\"specs\"]"));
         assertThat(reconfirm(1)).isEqualTo("{}");
         assertThat(line(1)).contains("|{specs,erpItemCode}|NEEDS_ANSWER|");
-        save(4, change("\"specs\":{\"specList\":[{\"specName\":\"구경\",\"value\":30}]}"));
+        assertThat(request()).isEqualTo("ANSWER_WAIT 5");
+        // 품목이 그대로면 다른 항목이나 있던 규격만 보완해도 누락이 남는다
+        save(
+                5,
+                change(
+                        "\"requestedQty\":4,\"specs\":{\"specList\":[{\"specName\":\"재질\",\"categorical\":\"청동\"}]}"));
+        assertThat(line(1)).contains("|{specs,erpItemCode}|NEEDS_ANSWER|");
+        save(6, change("\"specs\":{\"specList\":[{\"specName\":\"구경\",\"value\":30}]}"));
         assertThat(line(1)).contains("|{erpItemCode}|ITEM_LOOKUP_WAIT|");
+    }
+
+    @Test
+    void missingSpecsWithNothingToReconfirmStayMissingOnANewItem() {
+        save(1, VALVE);
+        save(2, "{\"lineNo\":2,\"rawText\":\"x\",\"itemName\":\"장갑\",\"missingFields\":[]}");
+        assertThat(line(2)).contains("|{specs,requestedQty,");
+        assertThat(reconfirm(2)).isEqualTo("{}");
     }
 
     @ParameterizedTest

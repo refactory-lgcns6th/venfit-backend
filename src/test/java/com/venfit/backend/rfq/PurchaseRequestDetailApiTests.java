@@ -110,7 +110,10 @@ class PurchaseRequestDetailApiTests extends RfqApiTest {
     /** U-034 */
     @Test
     void approvalsGiveTheLatestVersionToApprove() {
-        Draft draft = draft();
+        Draft first = draft();
+        Draft draft = draft(first.rfqVendorId(), "새 제목");
+        assertThat(draft.draftId()).isEqualTo(first.draftId());
+        assertThat(draft.hash()).isNotEqualTo(first.hash());
         var reply = read("/api/v1/approvals?type=RFQ_MAIL");
         assertThat(reply.status()).isEqualTo(200);
         assertThat(reply.data().size()).isEqualTo(1);
@@ -127,6 +130,7 @@ class PurchaseRequestDetailApiTests extends RfqApiTest {
                         "dueAt",
                         "createdAt");
         assertThat(item.path("draftId").asString()).isEqualTo(draft.draftId());
+        assertThat(item.path("versionNo").asInt()).isEqualTo(2);
         assertThat(item.path("payloadHash").asString()).isEqualTo(draft.hash());
         assertThat(read("/api/v1/approvals?type=NEGO_TARGET").data().size()).isZero();
 

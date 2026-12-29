@@ -185,8 +185,7 @@ public class PrDrafts {
         if (!linked) {
             throw RfqLines.notFound();
         }
-        lock(id, run.actor(), ifMatch);
-        if (!ifMatch.equals(request.versionNo().toString())) {
+        if (lock(id, run.actor(), ifMatch) != request.versionNo()) {
             throw stale();
         }
         List<Line> lines =
@@ -211,12 +210,12 @@ public class PrDrafts {
     }
 
     /** 요청자의 초안을 잠그고 고칠 수 있는 상태와 버전인지 확인한다. 부른 쪽의 트랜잭션이 끝날 때까지 다른 저장과 제출이 기다린다. */
-    void lock(UUID id, String requester, String version) {
-        record Current(String version, boolean editable) {}
+    int lock(UUID id, String requester, String ifMatch) {
+        record Current(int version, boolean editable) {}
         Current current =
                 jdbc.sql(
                                 """
-                                SELECT p.version::text AS version,
+                                SELECT p.version,
                                        p.status IN ('DRAFTING', 'ANSWER_WAIT', 'CONFIRM_WAIT')
                                        OR p.status = 'CORRECTION_WAIT' AND EXISTS (
                                            SELECT 1 FROM venfit.execution e
@@ -232,9 +231,10 @@ public class PrDrafts {
         if (!current.editable()) {
             throw new ApiException(ErrorCode.DRAFT_NOT_EDITABLE, "지금은 고칠 수 없는 구매요청입니다.");
         }
-        if (!current.version().equals(version)) {
+        if (!ifMatch.replace("\"", "").strip().equals(Integer.toString(current.version()))) {
             throw stale();
         }
+        return current.version();
     }
 
     /** 고친 초안의 버전을 올리고, 남은 품목행 전체로 상태를 다시 정한다. */
@@ -277,12 +277,16 @@ public class PrDrafts {
                 kept(
                         sent.requestedDeliveryDate(),
                         old == null ? null : old.requestedDeliveryDate());
-        boolean renamed = old != null && !Objects.equals(itemName, old.itemName());
+        // 비어 있던 품목명을 처음 채우는 것은 같은 품목의 보완이다
+        boolean renamed = old != null && old.itemName() != null && !old.itemName().equals(itemName);
         JsonNode oldSpecs = old == null || old.specs() == null ? null : json.readTree(old.specs());
         JsonNode specs = specs(sent.specs(), oldSpecs, renamed);
 
         // 품목명이나 규격이 바뀌면 이전 품목코드가, 수량이나 단위가 바뀌면 이전 환산값이 맞지 않는다
-        boolean sameItem = old != null && !renamed && Objects.equals(specs, oldSpecs);
+        boolean sameItem =
+                old != null
+                        && Objects.equals(itemName, old.itemName())
+                        && Objects.equals(specs, oldSpecs);
         String code = sameItem ? old.erpItemCode() : null;
         boolean sameQty =
                 sameItem

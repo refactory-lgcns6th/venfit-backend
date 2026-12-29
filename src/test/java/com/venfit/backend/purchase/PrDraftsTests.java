@@ -205,6 +205,51 @@ class PrDraftsTests {
     }
 
     @Test
+    void fillingTheMissingNameKeepsSpecsCategoryAndTerm() {
+        save(
+                1,
+                """
+                {"lineNo":1,"rawText":"x","itemName":null,"specs":{"category":["배관"],"specList":[{"specName":"구경","unit":"mm","value":30}]},"missingFields":["itemName"]}\
+                """);
+        UUID term =
+                jdbc.sql(
+                                "UPDATE venfit.purchase_request_line SET term_id = gen_random_uuid(), erp_item_code = 'M8-1' WHERE purchase_request_id = ? RETURNING term_id")
+                        .param(draft)
+                        .query(UUID.class)
+                        .single();
+        save(
+                2,
+                """
+                {"lineNo":1,"rawText":"x","itemName":"밸브","specs":{"specList":[{"specName":"재질","categorical":"황동"}]},"missingFields":[]}\
+                """);
+        assertThat(line(1)).startsWith("x|밸브|").endsWith("|-|-");
+        assertThat(specs(1)).contains("배관", "구경", "30", "mm", "재질", "황동");
+        assertThat(count("term_id = '" + term + "'")).isEqualTo(1);
+    }
+
+    @Test
+    void fillingOnlyTheMissingNameDropsTheCodeAndKeepsSpecsMissing() {
+        String line =
+                "{\"lineNo\":1,\"rawText\":\"x\",\"itemName\":%s,\"requestedQty\":3,\"requestedUom\":\"EA\",\"requestedDeliveryDate\":\"2027-02-01\",\"missingFields\":[%s]}";
+        save(1, line.formatted("null", "\"itemName\",\"specs\""));
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET erp_item_code = 'M8-1' WHERE purchase_request_id = ?")
+                .param(draft)
+                .update();
+        save(2, line.formatted("\"밸브\"", ""));
+        assertThat(line(1))
+                .isEqualTo("x|밸브|3.000|EA|2027-02-01|{specs,erpItemCode}|NEEDS_ANSWER|-|-");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"1\"", " 1 ", " \"1\" "})
+    void ifMatchMayBeQuotedOrPadded(String ifMatch) {
+        assertThat(save(ifMatch, 2, BOLT)).isEqualTo("409 VERSION_MISMATCH");
+        assertThat(save(ifMatch, 1, BOLT)).isEqualTo("200 2");
+        assertThat(save(ifMatch, 1, BOLT)).isEqualTo("409 VERSION_MISMATCH");
+    }
+
+    @Test
     void missingSpecsStayMissingUntilAnswered() {
         save(1, VALVE);
         String rest =

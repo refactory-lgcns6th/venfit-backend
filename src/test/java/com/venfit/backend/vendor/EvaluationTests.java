@@ -617,6 +617,32 @@ class EvaluationTests extends RfqApiTest {
         assertThat(saveJudgment(key, "UNKNOWN", "7208").status()).isEqualTo(200);
     }
 
+    @ParameterizedTest
+    @CsvSource(
+            nullValues = "-",
+            value = {
+                "management_certification, 2999-01-01",
+                "management_certification, -",
+                "product_certification, 2999-01-01",
+                "product_certification, -"
+            })
+    void customersCertificateObservationIsEvidenceOnlyForUnknown(String code, String validUntil) {
+        assertThat(local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, validUntil))
+                .isEqualTo(200);
+        jdbc.sql("UPDATE venfit.vendor_meta SET meta_code = ?").param(code).update();
+        String id = value("SELECT evidence_id FROM venfit.vendor_meta");
+        for (String key : List.of(code, "cert")) {
+            for (String verdict : List.of("MET", "UNMET")) {
+                assertThat(saveJudgment(key, verdict, id).code())
+                        .as(key + verdict)
+                        .isEqualTo("EVIDENCE_REQUIRED");
+            }
+            assertThat(saveJudgment(key, "UNKNOWN", id).status()).isEqualTo(200);
+        }
+        assertThat(save(1014, with("reasonEvidenceIds", List.of(id))).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+    }
+
     /** 한 근거에 경영시스템 인증과 홈페이지가 함께 있다. 조건 키가 항목 코드이면 그 항목만 본다. */
     @ParameterizedTest
     @CsvSource({

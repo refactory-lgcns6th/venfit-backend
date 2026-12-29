@@ -154,7 +154,7 @@ class Evaluations {
     /** 평가한 등록번호와 공통 자료의 영업 상태. 번호를 정하지 못했으면 모두 null이다. */
     private record Business(String regNo, String status, OffsetDateTime asOf) {}
 
-    /** 공통 자료의 인증은 만료만 확인할 수 있고, 기한이 남아도 지금 효력은 알 수 없다(UNCONFIRMED). */
+    /** 인증은 기한이 남아도 지금 효력을 알 수 없다(UNCONFIRMED). 만료는 공통 자료의 인증에서만 확인한다. */
     private enum Effect {
         VALID,
         EXPIRED,
@@ -429,7 +429,8 @@ class Evaluations {
                             FROM common_mirror.product_spec
                             WHERE listing_item_id IN (SELECT listing_item_id FROM common_mirror.supply_relation WHERE vendor_id = :vendor)
                             UNION ALL
-                            SELECT 'CUSTOMER', evidence_id::text, meta_code, value, NULL, valid_until, meta_version, NULL, 'VALID'
+                            SELECT 'CUSTOMER', evidence_id::text, meta_code, value, NULL, valid_until, meta_version, NULL,
+                                   CASE WHEN meta_code IN ('management_certification', 'product_certification') THEN 'UNCONFIRMED' ELSE 'VALID' END
                             FROM venfit.vendor_meta WHERE tenant_id = :tenant AND vendor_id = :vendor AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date)
                               AND revoked_at IS NULL AND meta_version IS NOT NULL
                               AND (collection_origin = 'CUSTOMER' OR collection_origin = 'REQUEST' AND reuse_pr_id =

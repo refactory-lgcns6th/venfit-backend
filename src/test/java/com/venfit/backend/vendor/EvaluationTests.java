@@ -718,6 +718,29 @@ class EvaluationTests extends RfqApiTest {
                 .isEqualTo("t/1/t/f/cert/https://example.invalid/발췌");
     }
 
+    /** "추천 이유의 참조/판정의 참조". 참조는 모두 저장된 근거를 가리켜야 한다. */
+    private String savedRefs() {
+        assertThat(
+                        count(
+                                """
+                                eval_candidate c JOIN venfit.eval_judgment j USING (eval_candidate_id) CROSS JOIN LATERAL unnest(c.reason_evidence_ids || j.evidence_ids) ref
+                                WHERE NOT EXISTS (SELECT 1 FROM venfit.eval_evidence e WHERE e.eval_candidate_id = c.eval_candidate_id AND e.evidence_ref = ref)\
+                                """))
+                .isZero();
+        return value(
+                "SELECT concat_ws('/', array_to_string(c.reason_evidence_ids, ','), array_to_string(j.evidence_ids, ',')) FROM venfit.eval_candidate c JOIN venfit.eval_judgment j USING (eval_candidate_id)");
+    }
+
+    @Test
+    void reasonAndJudgmentPointToTheVersionUsed() {
+        var body = with("reasonEvidenceIds", List.of("7200", "900000001"));
+        saved(1014, body);
+        assertThat(savedRefs()).isEqualTo("BASE:7200@101,BASE:900000001@101/BASE:900000001@101");
+        bundle(102);
+        saved(1014, body);
+        assertThat(savedRefs()).isEqualTo("BASE:7200@102,BASE:900000001@102/BASE:900000001@102");
+    }
+
     @Test
     void savingAgainKeepsTheEvidenceOfTheEarlierEvaluation() {
         insertCertificate("2999-01-01");

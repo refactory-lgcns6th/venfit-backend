@@ -189,19 +189,18 @@ class Evaluations {
                 jdbc.sql(
                                 """
                                 INSERT INTO venfit.eval_candidate (tenant_id, eval_run_id, vendor_id, biz_status, biz_status_as_of, business_reg_no, spec_match,
-                                    is_existing_supplier, erp_trading_status, item_match, status, exclusion_reason, rank, reason, reason_evidence_ids)
+                                    is_existing_supplier, erp_trading_status, item_match, status, exclusion_reason, rank, reason)
                                 VALUES (:tenant, :run, :vendor, :bizStatus, :asOf, :regNo, :specMatch,
                                     CASE :trading WHEN 'UNREGISTERED' THEN false
                                         -- ERP가 답하지 않으면 전에 확인한 거래처 대응으로 정한다
                                         WHEN 'LOOKUP_FAILED' THEN EXISTS (SELECT 1 FROM venfit.tenant_code_map m WHERE m.tenant_id = :tenant AND m.vendor_id = :vendor
                                             AND m.map_kind = 'ERP_VENDOR_CODE' AND m.status = 'CONFIRMED' AND m.deleted_at IS NULL)
                                         ELSE true END,
-                                    :trading, :itemMatch::jsonb, :status, :exclusion, :rank, :reason, :evidence)
+                                    :trading, :itemMatch::jsonb, :status, :exclusion, :rank, :reason)
                                 ON CONFLICT (eval_run_id, vendor_id) DO UPDATE SET biz_status = EXCLUDED.biz_status, biz_status_as_of = EXCLUDED.biz_status_as_of,
                                     business_reg_no = EXCLUDED.business_reg_no, spec_match = EXCLUDED.spec_match, is_existing_supplier = EXCLUDED.is_existing_supplier,
                                     erp_trading_status = EXCLUDED.erp_trading_status, item_match = EXCLUDED.item_match, status = EXCLUDED.status,
-                                    exclusion_reason = EXCLUDED.exclusion_reason, rank = EXCLUDED.rank, reason = EXCLUDED.reason,
-                                    reason_evidence_ids = EXCLUDED.reason_evidence_ids, updated_at = now()
+                                    exclusion_reason = EXCLUDED.exclusion_reason, rank = EXCLUDED.rank, reason = EXCLUDED.reason, updated_at = now()
                                 RETURNING eval_candidate_id
                                 """)
                         .param("tenant", access.tenantId())
@@ -217,11 +216,14 @@ class Evaluations {
                         .param("exclusion", exclusion == null ? null : exclusion.name())
                         .param("rank", recommended ? input.rank() : null)
                         .param("reason", input.reason())
-                        .param("evidence", input.reasonEvidenceIds().toArray(String[]::new))
                         .query(UUID.class)
                         .single();
-        replaceJudgments(candidateId, input.judgments(), finals);
-        saveEvidence(candidateId, evidence);
+        Map<String, String> refs = saveEvidence(candidateId, evidence);
+        jdbc.sql(
+                        "UPDATE venfit.eval_candidate SET reason_evidence_ids = ? WHERE eval_candidate_id = ?")
+                .params(refs(input.reasonEvidenceIds(), refs), candidateId)
+                .update();
+        replaceJudgments(candidateId, input.judgments(), finals, refs);
         // 평가를 잠근 채로 세므로 동시에 저장해도 넘지 않는다
         if (recommended
                 && input.rank() <= SHOWN_PER_ROUND
@@ -466,8 +468,9 @@ class Evaluations {
                 .list();
     }
 
-    /** 앞선 평가의 근거는 지우거나 고치지 않고, 새 판본의 근거만 더한다. */
-    private void saveEvidence(UUID candidateId, List<Evidence> evidence) {
+    /** 앞선 평가의 근거는 지우거나 고치지 않고, 새 판본의 근거만 더한다. 입력한 근거 ID마다 저장된 참조를 돌려준다. */
+    private Map<String, String> saveEvidence(UUID candidateId, List<Evidence> evidence) {
+        var refs = new HashMap<String, String>();
         for (Evidence e : evidence) {
             if (e.evidenceRef() == null) {
                 throw new IllegalStateException("적용한 공통 자료의 배포 판본이 없습니다.");
@@ -486,7 +489,13 @@ class Evaluations {
                             e.sourceVersions(),
                             e.snapshot())
                     .update();
+            refs.put(e.id(), e.evidenceRef());
         }
+        return refs;
+    }
+
+    private static String[] refs(List<String> ids, Map<String, String> refs) {
+        return ids.stream().map(refs::get).toArray(String[]::new);
     }
 
     /** 번호를 받았으면 이 업체의 것인지 확인하고, 안 받았으면 등록번호가 하나일 때만 쓴다. */
@@ -618,7 +627,10 @@ class Evaluations {
     }
 
     private void replaceJudgments(
-            UUID candidateId, List<Judgment> judgments, Map<String, Judgment> finals) {
+            UUID candidateId,
+            List<Judgment> judgments,
+            Map<String, Judgment> finals,
+            Map<String, String> refs) {
         jdbc.sql("DELETE FROM venfit.eval_judgment WHERE eval_candidate_id = ?")
                 .param(candidateId)
                 .update();
@@ -634,7 +646,7 @@ class Evaluations {
                     .param("round", j.round().name())
                     .param("verdict", j.verdict().name())
                     .param("judgedBy", j.judgedBy().name())
-                    .param("evidence", j.evidenceIds().toArray(String[]::new))
+                    .param("evidence", refs(j.evidenceIds(), refs))
                     .param("appliesTo", j.appliesTo() == null ? null : j.appliesTo().toString())
                     .param("unknown", j.unknownReason() == null ? null : j.unknownReason().name())
                     .param("reason", j.reason())

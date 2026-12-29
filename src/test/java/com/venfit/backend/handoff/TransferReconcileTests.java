@@ -434,7 +434,9 @@ class TransferReconcileTests {
                     .params(ExposureTests.UNIT_PRICE, ExposureTests.AMOUNT)
                     .update();
         }
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         rejectSend = outcome.equals("REJECTED");
         dropOnSend = outcome.equals("QUOTE_REJECTED") || outcome.equals("LOST");
         failSubmissions = outcome.equals("LOST");

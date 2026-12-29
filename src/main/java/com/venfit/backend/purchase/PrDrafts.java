@@ -16,6 +16,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -138,6 +139,7 @@ public class PrDrafts {
             UUID termId,
             String lineStatus,
             boolean specsMissing,
+            String reconfirmFields,
             boolean closed) {}
 
     /**
@@ -193,7 +195,8 @@ public class PrDrafts {
                                 """
                                 SELECT purchase_request_line_id AS id, line_no, raw_text, item_name, specs::text, erp_item_code, requested_qty, requested_uom, erp_qty,
                                        requested_delivery_date, term_id, line_status,
-                                       COALESCE('specs' = ANY (missing_fields), false) AS specs_missing, closed_at IS NOT NULL AS closed
+                                       COALESCE('specs' = ANY (missing_fields), false) AS specs_missing,
+                                       COALESCE(array_to_string(reconfirm_fields, ','), '') AS reconfirm_fields, closed_at IS NOT NULL AS closed
                                 FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ?\
                                 """)
                         .params(access.tenantId(), id)
@@ -245,7 +248,7 @@ public class PrDrafts {
                             status = CASE WHEN EXISTS (
                                 SELECT 1 FROM venfit.purchase_request_line l
                                 WHERE l.purchase_request_id = p.purchase_request_id AND l.closed_at IS NULL
-                                  AND (l.line_status <> 'READY' OR cardinality(l.missing_fields) > 0)) THEN 'ANSWER_WAIT' ELSE 'CONFIRM_WAIT' END
+                                  AND (l.line_status <> 'READY' OR cardinality(l.missing_fields) > 0 OR cardinality(l.reconfirm_fields) > 0)) THEN 'ANSWER_WAIT' ELSE 'CONFIRM_WAIT' END
                         WHERE p.tenant_id = ? AND p.purchase_request_id = ?
                         RETURNING p.purchase_request_id, p.version AS version_no\
                         """)
@@ -298,6 +301,18 @@ public class PrDrafts {
             requireTerm(termId);
         }
 
+        List<String> reconfirm =
+                old == null
+                        ? List.of()
+                        : reconfirm(
+                                old,
+                                renamed,
+                                itemName,
+                                keepsOld(specs, oldSpecs, specs(sent.specs(), null, true)),
+                                qty,
+                                uom,
+                                date,
+                                code);
         // 규격 값이 달라지지 않았으면 분류나 다른 항목을 보완해도 규격은 여전히 누락이다
         boolean specsMissing =
                 sent.missingFields().contains("specs")
@@ -306,10 +321,12 @@ public class PrDrafts {
                                 && !renamed
                                 && Objects.equals(specList(specs), specList(oldSpecs));
         List<String> missing = missing(sent, itemName, specsMissing, qty, uom, date, code);
+        missing.removeAll(reconfirm);
         String status;
         if (sameItem && "ITEM_UNREGISTERED".equals(old.lineStatus())) {
             status = "ITEM_UNREGISTERED";
-        } else if (missing.stream().anyMatch(f -> !"erpItemCode".equals(f))) {
+        } else if (!reconfirm.isEmpty()
+                || missing.stream().anyMatch(f -> !"erpItemCode".equals(f))) {
             status = "NEEDS_ANSWER";
         } else if (code == null) {
             status = "ITEM_LOOKUP_WAIT";
@@ -319,12 +336,12 @@ public class PrDrafts {
         jdbc.sql(
                         """
                         INSERT INTO venfit.purchase_request_line AS l (tenant_id, purchase_request_id, line_no, raw_text, item_name, specs, requested_qty, requested_uom,
-                            requested_delivery_date, term_id, erp_item_code, missing_fields, line_status)
-                        VALUES (:tenant, :request, :lineNo, :rawText, :itemName, :specs::jsonb, :qty, :uom, :date, :termId, :code, :missing, :status)
+                            requested_delivery_date, term_id, erp_item_code, missing_fields, reconfirm_fields, line_status)
+                        VALUES (:tenant, :request, :lineNo, :rawText, :itemName, :specs::jsonb, :qty, :uom, :date, :termId, :code, :missing, :reconfirm, :status)
                         ON CONFLICT (purchase_request_id, line_no) DO UPDATE SET
                             item_name = EXCLUDED.item_name, specs = EXCLUDED.specs, requested_qty = EXCLUDED.requested_qty, requested_uom = EXCLUDED.requested_uom,
                             requested_delivery_date = EXCLUDED.requested_delivery_date, term_id = EXCLUDED.term_id, erp_item_code = EXCLUDED.erp_item_code,
-                            missing_fields = EXCLUDED.missing_fields, line_status = EXCLUDED.line_status,
+                            missing_fields = EXCLUDED.missing_fields, reconfirm_fields = EXCLUDED.reconfirm_fields, line_status = EXCLUDED.line_status,
                             bundle_version = CASE WHEN :sameTerm THEN l.bundle_version END,
                             expression_version = CASE WHEN :sameTerm THEN l.expression_version END,
                             embedding_version = CASE WHEN :sameTerm THEN l.embedding_version END,
@@ -332,6 +349,7 @@ public class PrDrafts {
                             erp_qty = CASE WHEN :sameQty THEN l.erp_qty END,
                             erp_uom = CASE WHEN :sameQty THEN l.erp_uom END,
                             conversion_evidence = CASE WHEN :sameQty THEN l.conversion_evidence END,
+                            hold_reason = CASE WHEN :sameQty THEN l.hold_reason END,
                             updated_at = now()\
                         """)
                 .param("tenant", access.tenantId())
@@ -346,6 +364,7 @@ public class PrDrafts {
                 .param("termId", termId)
                 .param("code", code)
                 .param("missing", missing.toArray(String[]::new))
+                .param("reconfirm", reconfirm.toArray(String[]::new))
                 .param("status", status)
                 .param("sameTerm", sameTerm)
                 .param("sameItem", sameItem)
@@ -354,7 +373,8 @@ public class PrDrafts {
     }
 
     /**
-     * 답한 규격만 이름별로 더하거나 바꾼다. 빠진 규격과 빈 값은 확인된 값을 지우지 않는다. 품목이 바뀌었으면 보낸 규격으로 갈아 끼우고, 보내지 않았으면 그대로 둔다.
+     * 답한 규격만 이름별로 더하거나 바꾼다. 빠진 규격과 빈 값은 확인된 값을 지우지 않는다. 품목이 바뀌었으면 보낸 규격으로 갈아 끼우고, 규격 값을 보내지 않았으면
+     * 그대로 둔다.
      */
     private JsonNode specs(Specs sent, JsonNode old, boolean renamed) {
         if (sent == null) {
@@ -372,7 +392,7 @@ public class PrDrafts {
             return old;
         }
         Specs base =
-                renamed || old == null || !old.isObject()
+                renamed && !answered.isEmpty() || old == null || !old.isObject()
                         ? new Specs(null, null)
                         : json.treeToValue(old, Specs.class);
         List<Spec> before = base.specList() == null ? List.of() : base.specList();
@@ -405,6 +425,65 @@ public class PrDrafts {
         return list == null || list.isEmpty() ? null : list;
     }
 
+    /**
+     * 요청자가 다시 확인할 항목. 품목이 바뀌면 이전 품목의 규격·수량·단위가 들어가고, 저장된 값과 다른 값을 받은 항목만 빠진다. 같은 값은 에이전트가 되보낸 것과
+     * 요청자의 확인을 구분할 수 없어 남긴다. 지워진 값은 재확인이 아니라 누락이다.
+     */
+    private static List<String> reconfirm(
+            Line old,
+            boolean renamed,
+            String itemName,
+            boolean oldSpecsKept,
+            BigDecimal qty,
+            String uom,
+            LocalDate date,
+            String code) {
+        var fields = new LinkedHashSet<String>(List.of(old.reconfirmFields().split(",")));
+        if (renamed) {
+            fields.addAll(List.of("specs", "requestedQty", "requestedUom"));
+        }
+        fields.removeIf(field ->
+                switch (field) {
+                    case "itemName" -> itemName == null || !itemName.equals(old.itemName());
+                    case "specs" -> !oldSpecsKept;
+                    case "requestedQty" -> qty == null || !same(qty, old.requestedQty());
+                    case "requestedUom" -> uom == null || !uom.equals(old.requestedUom());
+                    case "requestedDeliveryDate" ->
+                            date == null || !date.equals(old.requestedDeliveryDate());
+                    case "erpItemCode" -> code == null;
+                    default -> field.isEmpty();
+                });
+        return List.copyOf(fields);
+    }
+
+    /** 저장할 규격에 이전 값이 하나라도 남는지. 보낸 규격만으로 만든 값(sent)과 다르면 이전 단위나 경계를 이어받은 것이다. */
+    private static boolean keepsOld(JsonNode specs, JsonNode old, JsonNode sent) {
+        List<JsonNode> before = entries(old);
+        List<JsonNode> given = entries(sent);
+        return !before.isEmpty()
+                && entries(specs).stream().anyMatch(s -> has(before, s) || !has(given, s));
+    }
+
+    /** 8과 "8.0"처럼 표기만 다른 숫자는 같은 값이다. */
+    private static boolean has(List<JsonNode> entries, JsonNode entry) {
+        return entries.stream()
+                .anyMatch(e ->
+                        e.equals(
+                                (a, b) -> {
+                                    BigDecimal x = Spec.number(a);
+                                    BigDecimal y = Spec.number(b);
+                                    return (x == null || y == null ? a.equals(b) : same(x, y))
+                                            ? 0
+                                            : 1;
+                                },
+                                entry));
+    }
+
+    private static List<JsonNode> entries(JsonNode specs) {
+        JsonNode list = specList(specs);
+        return list == null ? List.of() : list.valueStream().toList();
+    }
+
     private static List<Spec> named(List<Spec> specs, String name) {
         return specs.stream().filter(s -> s.specName().equals(name)).toList();
     }
@@ -419,7 +498,7 @@ public class PrDrafts {
             LocalDate date,
             String code) {
         List<String> told = sent.missingFields();
-        // 값을 보내면서 없다고 하면 모호한 값이다. 재확인 항목을 저장할 열이 없어 확인된 값으로 남기지 않는다.
+        // 값을 보내면서 없다고 하면 모호한 값이다. 확인된 값으로 남기지 않는다.
         if (told.stream().anyMatch(f -> f == null || !FIELDS.contains(f))
                 || told.contains("itemName") && text(sent.itemName()) != null
                 || told.contains("requestedQty") && sent.requestedQty() != null

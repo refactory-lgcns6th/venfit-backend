@@ -404,6 +404,12 @@ class PrSubmissionTests extends RfqApiTest {
         assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isZero();
 
         jdbc.sql("UPDATE venfit.purchase_request_line SET erp_qty = 2").update();
+        jdbc.sql("UPDATE venfit.purchase_request_line SET reconfirm_fields = '{requestedQty}'")
+                .update();
+        assertThat(submit(key(), 1).code()).isEqualTo("MISSING_REQUIRED");
+        assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests")).isZero();
+
+        jdbc.sql("UPDATE venfit.purchase_request_line SET reconfirm_fields = '{}'").update();
         ADAPTER.rejectPr = true;
         assertThat(submit(key(), 1).status()).isEqualTo(202);
         var rejected = read(PR + "/submission");

@@ -152,10 +152,12 @@ class PrSubmissions {
             String specs,
             BigDecimal qty,
             String unit,
-            LocalDate desiredDate) {
+            LocalDate desiredDate,
+            boolean reconfirm) {
 
         boolean ready() {
             return "READY".equals(state)
+                    && !reconfirm
                     && present(itemCode)
                     && present(name)
                     && present(specs)
@@ -666,7 +668,8 @@ class PrSubmissions {
         return jdbc.sql(
                         """
                         SELECT purchase_request_line_id AS id, line_no AS number, line_status AS state, erp_item_code AS item_code,
-                            item_name AS name, specs::text, erp_qty AS qty, erp_uom AS unit, requested_delivery_date AS desired_date
+                            item_name AS name, specs::text, erp_qty AS qty, erp_uom AS unit, requested_delivery_date AS desired_date,
+                            COALESCE(cardinality(reconfirm_fields), 0) > 0 AS reconfirm
                         FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? ORDER BY line_no
                         """
                                 + (lock ? " FOR UPDATE" : ""))

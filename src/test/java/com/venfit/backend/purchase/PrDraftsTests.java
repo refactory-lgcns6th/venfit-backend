@@ -134,7 +134,7 @@ class PrDraftsTests {
                 "\"specs\":{\"specList\":[{\"specName\":\"재질\",\"categorical\":\"SUS304\"}]} | READY | M8-1 | 200.000 | CONFIRM_WAIT",
                 "\"requestedQty\":\"300\"                 | QTY_HOLD         | M8-1 | -       | ANSWER_WAIT",
                 "\"requestedUom\":\"BOX\"                 | QTY_HOLD         | M8-1 | -       | ANSWER_WAIT",
-                "\"itemName\":\"너트\"                    | ITEM_LOOKUP_WAIT | -    | -       | ANSWER_WAIT",
+                "\"itemName\":\"너트\"                    | NEEDS_ANSWER     | -    | -       | ANSWER_WAIT",
                 "\"specs\":{\"specList\":[{\"specName\":\"호칭\",\"value\":10}]} | ITEM_LOOKUP_WAIT | - | - | ANSWER_WAIT"
             })
     void changedItemOrQuantityDropsTheOldCodeAndConversion(
@@ -250,6 +250,94 @@ class PrDraftsTests {
     }
 
     @Test
+    void aChangedItemKeepsItsOldValuesToReconfirmUntilNewOnesCome() {
+        save(1, BOLT, VALVE);
+        assertThat(reconfirm(1)).isEqualTo("{}");
+        confirm();
+        // 품목이 그대로면 생기지 않는다
+        save(2, change("\"itemName\":\"볼트\",\"requestedQty\":300"));
+        assertThat(reconfirm(1)).isEqualTo("{}");
+        save(3, change("\"itemName\":\"너트\""));
+        assertThat(reconfirm(1)).isEqualTo("{specs,requestedQty,requestedUom}");
+        assertThat(line(1)).contains("|{erpItemCode}|NEEDS_ANSWER|");
+        // 저장만 하거나 같은 값을 되보내면 남는다
+        save(4, change("\"requestedDeliveryDate\":\"2027-03-01\""));
+        save(
+                5,
+                change(
+                        "\"requestedQty\":300,\"requestedUom\":\"EA\",\"specs\":{\"specList\":[{\"specName\":\"호칭\",\"value\":\"8.0\"}]}"));
+        assertThat(reconfirm(1)).isEqualTo("{specs,requestedQty,requestedUom}");
+        // 거절된 값은 풀지 않고, 받아들인 새 값만 푼다
+        assertThat(save(6, change("\"requestedQty\":0"))).isEqualTo("422 VALIDATION_FAILED");
+        assertThat(reconfirm(1)).isEqualTo("{specs,requestedQty,requestedUom}");
+        save(6, change("\"requestedQty\":40"));
+        assertThat(reconfirm(1)).isEqualTo("{specs,requestedUom}");
+        save(7, change("\"requestedUom\":\"BOX\""));
+        assertThat(reconfirm(1)).isEqualTo("{specs}");
+        // 이전 규격이나 단위가 하나라도 남으면 규격은 아직이다
+        save(8, change("\"specs\":{\"specList\":[{\"specName\":\"재질\",\"categorical\":\"황동\"}]}"));
+        save(9, change("\"specs\":{\"specList\":[{\"specName\":\"호칭\",\"value\":10}]}"));
+        assertThat(reconfirm(1)).isEqualTo("{specs}");
+        save(
+                10,
+                change(
+                        "\"specs\":{\"specList\":[{\"specName\":\"호칭\",\"unit\":\"mm\",\"value\":12},{\"specName\":\"재질\",\"categorical\":\"SUS316\"}]}"));
+        assertThat(reconfirm(1)).isEqualTo("{}");
+        assertThat(line(1)).contains("|{erpItemCode}|ITEM_LOOKUP_WAIT|");
+    }
+
+    @Test
+    void valuesGivenWithTheNewItemNeedNoReconfirmation() {
+        save(1, BOLT);
+        save(
+                2,
+                change(
+                        "\"itemName\":\"너트\",\"requestedQty\":7,\"requestedUom\":\"BOX\",\"specs\":{\"specList\":[{\"specName\":\"호칭\",\"unit\":\"mm\",\"value\":10}]}"));
+        assertThat(reconfirm(1)).isEqualTo("{}");
+        // 분류만 함께 오면 이전 규격은 그대로 남아 재확인할 값이다
+        save(3, change("\"itemName\":\"와셔\",\"specs\":{\"category\":[\"체결\"]}"));
+        assertThat(specs(1)).contains("호칭", "10");
+        assertThat(reconfirm(1)).isEqualTo("{specs,requestedQty,requestedUom}");
+        // 값이 없던 항목은 재확인이 아니라 누락이다
+        save(4, VALVE);
+        save(5, VALVE.replace("밸브\"", "장갑\""));
+        assertThat(reconfirm(2)).isEqualTo("{}");
+        assertThat(line(2)).contains("|{specs,requestedQty,");
+    }
+
+    /** 품목이 다시 확정돼도(U-014) 재확인할 항목이 남으면 제출할 수 있는 상태가 되지 않는다. */
+    @Test
+    void remainingReconfirmationKeepsTheRequestWaiting() {
+        save(1, BOLT, BOLT.replace("\"lineNo\":1", "\"lineNo\":2"));
+        confirm();
+        String mark =
+                "UPDATE venfit.purchase_request_line SET reconfirm_fields = ?::text[] WHERE purchase_request_id = ? AND line_no = 2";
+        jdbc.sql(mark).params("{requestedQty}", draft).update();
+        save(2, change("\"requestedDeliveryDate\":\"2027-03-01\""));
+        assertThat(line(1)).contains("|{}|READY|");
+        assertThat(line(2)).contains("|{}|READY|");
+        assertThat(request()).isEqualTo("ANSWER_WAIT 3");
+        jdbc.sql(mark).params("{}", draft).update();
+        save(3, change("\"requestedDeliveryDate\":\"2027-03-02\""));
+        assertThat(request()).isEqualTo("CONFIRM_WAIT 4");
+    }
+
+    @Test
+    void aStaleHoldReasonGoesWithTheOldQuantity() {
+        save(1, BOLT);
+        confirm();
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET erp_qty = NULL, line_status = 'QTY_HOLD', hold_reason = 'INEXACT_CONVERSION' WHERE purchase_request_id = ?")
+                .param(draft)
+                .update();
+        save(2, change("\"requestedDeliveryDate\":\"2027-03-01\""));
+        assertThat(count("hold_reason = 'INEXACT_CONVERSION'")).isEqualTo(1);
+        save(3, change("\"requestedQty\":300"));
+        assertThat(count("hold_reason IS NOT NULL")).isZero();
+        assertThat(line(1)).contains("|QTY_HOLD|");
+    }
+
+    @Test
     void missingSpecsStayMissingUntilAnswered() {
         save(1, VALVE);
         String rest =
@@ -260,7 +348,9 @@ class PrDraftsTests {
         assertThat(line(2)).contains("|{erpItemCode}|ITEM_LOOKUP_WAIT|");
         save(4, VALVE);
         save(5, rest.formatted(",\"itemName\":\"장갑\""));
-        assertThat(line(2)).contains("|{erpItemCode}|ITEM_LOOKUP_WAIT|");
+        // 품목이 바뀌었으니 남은 규격은 누락이 아니라 재확인 대상이다
+        assertThat(line(2)).contains("|{erpItemCode}|NEEDS_ANSWER|");
+        assertThat(reconfirm(2)).isEqualTo("{specs,requestedQty,requestedUom}");
     }
 
     @Test
@@ -418,6 +508,18 @@ class PrDraftsTests {
                             COALESCE(requested_delivery_date::text, '-'), missing_fields::text, line_status, COALESCE(erp_item_code, '-'), COALESCE(erp_qty::text, '-'))
                         FROM venfit.purchase_request_line WHERE purchase_request_id = ? AND line_no = ?\
                         """)
+                .params(draft, number)
+                .query(String.class)
+                .single();
+    }
+
+    private static String change(String fields) {
+        return "{\"lineNo\":1,\"rawText\":\"x\",\"missingFields\":[]," + fields + "}";
+    }
+
+    private String reconfirm(int number) {
+        return jdbc.sql(
+                        "SELECT reconfirm_fields::text FROM venfit.purchase_request_line WHERE purchase_request_id = ? AND line_no = ?")
                 .params(draft, number)
                 .query(String.class)
                 .single();

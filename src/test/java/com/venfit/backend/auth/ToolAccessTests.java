@@ -488,6 +488,54 @@ class ToolAccessTests {
         }
     }
 
+    /** 다른 예약이 한도에 걸려 실행이 멈춰도, 진행 중이던 호출의 실제 사용량은 남는다. */
+    @Test
+    void aCallInFlightIsRecordedAfterTheRunStops() throws Exception {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.app_config (config_key, tenant_id, value) VALUES ('limits', '00000000-0000-4000-8000-0000000000c1',
+                          '{"perModel": {"m": {"calls": 1, "tokens": 100, "costUsd": "1"}}, "totalCostUsd": "1", "recommendationTimeSec": 900, "concurrentCalls": 3, "metadataCalls": 3}')
+                        ON CONFLICT (config_key) DO UPDATE SET value = EXCLUDED.value
+                        """)
+                .update();
+        String reservation =
+                "{\"status\":\"STARTED\",\"agent\":\"quotation\",\"judgmentName\":\"mail_draft\",\"modelId\":\"m\",\"modelTier\":\"MID\",\"modelPolicyVersion\":1,\"region\":\"r\",\"promptVersion\":\"1\",\"inputHash\":\"h\",\"fieldsUsed\":[\"unitPrice\"],\"estimatedCostUsd\":0.1}";
+        try {
+            UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "RFQ_DRAFT");
+            String id = JsonPath.read(body(usage(run, reservation)), "$.data.llmUsageId");
+            rejected(usage(run, reservation), 429, "USAGE_LIMIT_REACHED");
+            // 멈춘 실행으로 새로 예약할 수는 없다
+            rejected(usage(run, reservation), 403, "ACTION_NOT_ALLOWED");
+            usage(
+                            run,
+                            "{\"status\":\"PASS\",\"llmUsageId\":\""
+                                    + id
+                                    + "\",\"inputTokens\":70,\"outputTokens\":5,\"costUsd\":0.3}")
+                    .andExpect(status().isOk());
+            assertThat(
+                            jdbc.sql(
+                                            "SELECT status || input_tokens || fields_used[1] FROM venfit.llm_usage WHERE cost_usd = 0.3")
+                                    .query(String.class)
+                                    .single())
+                    .isEqualTo("PASS70unitPrice");
+        } finally {
+            jdbc.sql("DELETE FROM venfit.llm_usage").update();
+            jdbc.sql("DELETE FROM venfit.app_config WHERE config_key = 'limits'").update();
+        }
+    }
+
+    private ResultActions usage(UUID run, String body) throws Exception {
+        return mvc.perform(
+                onToolPort(
+                        post("/tools/v1/runs/" + run + "/usage")
+                                .header("Authorization", "Bearer agent-token")
+                                .header("X-Run-Id", run)
+                                .header("X-Agent-Id", "quotation")
+                                .header("X-Pr-Line-Id", LINE)
+                                .contentType("application/json")
+                                .content(body)));
+    }
+
     private ResultActions budget(UUID run, String agent, Object... headers) throws Exception {
         var request =
                 get("/tools/v1/runs/" + run + "/budget")

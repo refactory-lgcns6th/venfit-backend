@@ -9,6 +9,7 @@ import com.venfit.backend.common.ToolRun;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.PositiveOrZero;
 import java.math.BigDecimal;
@@ -86,6 +87,7 @@ class ModelUsage {
             Boolean isFallbackModel,
             @Pattern(regexp = TEXT) String promptVersion,
             @Pattern(regexp = TEXT) String inputHash,
+            List<@NotNull @Pattern(regexp = TEXT) String> fieldsUsed,
             @Min(0) @Max(2) Integer retryCount,
             @PositiveOrZero @DecimalMax("9999") BigDecimal estimatedCostUsd,
             @PositiveOrZero Integer inputTokens,
@@ -198,6 +200,13 @@ class ModelUsage {
     }
 
     private Recorded reserve(ToolRun run, Scope scope, Entry entry) {
+        if (!jdbc.sql(
+                        "SELECT status = 'RUNNING' FROM venfit.task_run WHERE task_run_id = ? AND tenant_id = ?")
+                .params(run.taskRunId(), access.tenantId())
+                .query(Boolean.class)
+                .single()) {
+            throw notRunning();
+        }
         Map<String, Object> required = new LinkedHashMap<>();
         required.put("agent", entry.agent());
         required.put("judgmentName", entry.judgmentName());
@@ -295,9 +304,9 @@ class ModelUsage {
         return jdbc.sql(
                         """
                         INSERT INTO venfit.llm_usage (tenant_id, task_run_id, purchase_request_id, purchase_request_line_id, judgment_name, agent, model_id, model_tier,
-                            model_policy_version, region, failover_stage, is_fallback_model, prompt_version, input_hash, retry_count, estimated_cost_usd, status)
+                            model_policy_version, region, failover_stage, is_fallback_model, prompt_version, input_hash, fields_used, retry_count, estimated_cost_usd, status)
                         SELECT t.tenant_id, t.task_run_id, :request::uuid, :line::uuid, :judgment, :agent, :model, :tier,
-                            :policy, :region, :failover, :fallback, :prompt, :hash, :retry, :estimate, 'STARTED'
+                            :policy, :region, :failover, :fallback, :prompt, :hash, CAST(:fields AS text[]), :retry, :estimate, 'STARTED'
                         FROM venfit.task_run t WHERE t.task_run_id = :run AND t.tenant_id = :tenant AND t.status = 'RUNNING'
                         RETURNING llm_usage_id
                         """)
@@ -313,14 +322,18 @@ class ModelUsage {
                 .param("fallback", Boolean.TRUE.equals(entry.isFallbackModel()))
                 .param("prompt", entry.promptVersion())
                 .param("hash", entry.inputHash())
+                .param(
+                        "fields",
+                        entry.fieldsUsed() == null
+                                ? null
+                                : entry.fieldsUsed().toArray(String[]::new))
                 .param("retry", Objects.requireNonNullElse(entry.retryCount(), 0))
                 .param("estimate", estimate)
                 .param("run", run.taskRunId())
                 .param("tenant", access.tenantId())
                 .query(UUID.class)
                 .optional()
-                .orElseThrow(
-                        () -> new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "진행 중인 실행이 아닙니다."));
+                .orElseThrow(ModelUsage::notRunning);
     }
 
     /** 결과는 한 번만 적는다. 같은 내용으로 다시 보내면 그대로 답한다. */
@@ -459,23 +472,28 @@ class ModelUsage {
         return new ModelTotal(call.modelId(), calls, input, output, cost, reached);
     }
 
-    /** 마지막으로 끝난 모델 작업이 한도 때문에 멈췄으면 그 사유. 한도를 올려 다시 끝마쳤으면 멈춘 것이 아니다. */
+    /**
+     * 한도 때문에 멈춘 채 남은 작업의 사유. 같은 품목행의 같은 작업을 나중에 끝마쳤으면 멈춘 것이 아니다. 추천은 재추천(RECOMMEND_RERUN)으로도 다시
+     * 끝낸다.
+     */
     private String stopReason(UUID requestId) {
         return jdbc.sql(
                         """
-                        SELECT COALESCE(t.stop_reason, '') FROM venfit.task_run t
+                        SELECT last.stop_reason FROM (
+                        SELECT DISTINCT ON (t.purchase_request_line_id, replace(t.task, 'RECOMMEND_RERUN', 'VENDOR_RECOMMEND')) t.status, t.stop_reason, t.ended_at
+                        FROM venfit.task_run t
                         WHERE t.tenant_id = :tenant AND t.ended_at IS NOT NULL
                           AND (t.purchase_request_id = :request
                                OR t.purchase_request_line_id IN (SELECT l.purchase_request_line_id FROM venfit.purchase_request_line l WHERE l.purchase_request_id = :request))
                           AND (t.status = 'STOPPED' AND t.stop_reason IN ('MODEL_CALL_LIMIT', 'TOKEN_LIMIT', 'COST_LIMIT', 'PR_BUDGET', 'TIME_LIMIT')
-                               OR t.status = 'DONE' AND EXISTS (SELECT 1 FROM venfit.llm_usage u WHERE u.task_run_id = t.task_run_id))
-                        ORDER BY t.ended_at DESC, t.task_run_id LIMIT 1
+                               OR t.status = 'DONE')
+                        ORDER BY t.purchase_request_line_id, replace(t.task, 'RECOMMEND_RERUN', 'VENDOR_RECOMMEND'), t.ended_at DESC, t.task_run_id) last
+                        WHERE last.status = 'STOPPED' ORDER BY last.ended_at DESC LIMIT 1
                         """)
                 .param("tenant", access.tenantId())
                 .param("request", requestId)
                 .query(String.class)
                 .optional()
-                .filter(r -> !r.isEmpty())
                 .orElse(null);
     }
 
@@ -599,6 +617,10 @@ class ModelUsage {
 
     private static ApiException unavailable() {
         return new ApiException(ErrorCode.POLICY_UNAVAILABLE, "모델 사용 한도가 설정되지 않아 부를 수 없습니다.");
+    }
+
+    private static ApiException notRunning() {
+        return new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "진행 중인 실행이 아닙니다.");
     }
 
     private static ApiException invalid(List<String> fields) {

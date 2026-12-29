@@ -249,6 +249,26 @@ class ModelUsageTests extends RfqApiTest {
         assertThat(read(path()).status()).isEqualTo(404);
     }
 
+    /** 한도에 걸린 작업은 다른 작업이 끝나도 멈춘 것으로 남고, 같은 작업을 다시 끝마쳐야 풀린다. */
+    @Test
+    void onlyTheSameTaskClearsTheStop() {
+        limits(LIMITS.replace("\"calls\": 10", "\"calls\": 0"));
+        refused(run("VENDOR_RECOMMEND"), "sonnet", "0.10");
+        ToolRun other = run("QUOTE_COMPARE");
+        reserve(other, "haiku", "0.10");
+        done(other);
+        assertThat(read(path()).data().path("stopReason").asString()).isEqualTo("MODEL_CALL_LIMIT");
+        done(run("RECOMMEND_RERUN"));
+        assertThat(read(path()).data().path("stopped").asBoolean()).isFalse();
+    }
+
+    private void done(ToolRun run) {
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET status = 'DONE', ended_at = now() WHERE task_run_id = ?")
+                .param(run.taskRunId())
+                .update();
+    }
+
     private static String path() {
         return "/api/v1/purchase-requests/" + REQUEST + "/usage";
     }
@@ -317,6 +337,7 @@ class ModelUsageTests extends RfqApiTest {
                 null,
                 "1",
                 "hash",
+                List.of("quoteId", "unitPrice"),
                 null,
                 cost == null ? null : new BigDecimal(cost),
                 null,
@@ -339,6 +360,7 @@ class ModelUsageTests extends RfqApiTest {
         return new Entry(
                 status,
                 id,
+                null,
                 null,
                 null,
                 null,

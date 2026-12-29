@@ -86,7 +86,8 @@ class RunToolsController {
                 Agent.EVENT
             },
             systemTasks = {"VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE", "QUOTE_EXTRACT"},
-            everyRun = true)
+            everyRun = true,
+            endedRuns = true) // 다른 예약이 한도에 걸려 실행이 멈춰도 진행 중이던 호출의 결과는 적는다
     @PostMapping("/{taskRunId}/usage")
     Data<ModelUsage.Recorded> usage(
             @RequestAttribute(ToolRun.NAME) ToolRun run,

@@ -39,6 +39,17 @@ class Recommendations {
     @Transactional
     Recommendation read(UUID lineId, UUID evalRunId) {
         lines.owned(lineId);
+        return find(lineId, evalRunId);
+    }
+
+    /** T-28. 실행을 시작한 직원이 담당자인지는 도구를 부르기 전에 확인했다. */
+    @Transactional
+    Recommendation readForTool(UUID lineId, UUID evalRunId, UUID headerLineId) {
+        RfqLines.requireSameLine(headerLineId, lineId);
+        return find(lineId, evalRunId);
+    }
+
+    private Recommendation find(UUID lineId, UUID evalRunId) {
         var run =
                 jdbc.sql(
                                 """

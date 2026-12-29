@@ -234,6 +234,22 @@ public class Handoffs {
         return tx.execute(s -> loadTransferResult(draftId, tenantId, buyer.empNo()));
     }
 
+    /** 품목행의 첫 전송, 재전송, 추가 전송 묶음을 만든 순서로 준다. 묶음마다 U-097과 같다. */
+    public List<TransferResultResponse> resultsForBuyer(UUID lineId) {
+        CurrentUser buyer = support.requireBuyer();
+        UUID tenantId = support.tenantId();
+        return tx.execute(s ->
+                jdbc
+                        .sql(
+                                "SELECT draft_id FROM venfit.draft WHERE purchase_request_line_id = ? AND tenant_id = ? AND kind = 'ERP_TRANSFER' ORDER BY created_at, draft_id")
+                        .params(lineId, tenantId)
+                        .query(UUID.class)
+                        .list()
+                        .stream()
+                        .map(id -> loadTransferResult(id, tenantId, buyer.empNo()))
+                        .toList());
+    }
+
     /** U-098: 미확인 접수만 조회 토큰으로 대사하고 현재 상태와 업체별 최신 접수를 반환한다. */
     public ReconcileResponse reconcileForUser(UUID draftId) {
         CurrentUser user =

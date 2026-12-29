@@ -667,12 +667,14 @@ class QuoteExtractionTests {
     @ParameterizedTest
     @CsvSource({
         "부가세 별도, VAT별도, VERIFIED",
-        "부가가치세 별도, 별도, VERIFIED",
+        "'부가가치세 별도, 할인 15%', VAT별도 할인 15%, VERIFIED",
+        "부가가치세 별도, 별도, MISMATCH",
         "VAT 포함, 부가세 포함, VERIFIED",
         "부가세 별도, VAT 포함, MISMATCH",
         "부가세 별도, 운송비 별도, MISMATCH",
         "'운송비, 부가세 별도', 운송비 별도, MISMATCH",
         "할인 1.5% 부가세 별도, 할인 15% 부가세 별도, MISMATCH",
+        "'할인 1,5% 부가세 별도', 할인 15% VAT 별도, MISMATCH",
     })
     void priceTermsAreComparedByMeaning(String inMail, String inPdf, String expected) {
         var setup =

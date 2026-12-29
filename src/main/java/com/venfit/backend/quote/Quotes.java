@@ -3074,12 +3074,12 @@ public class Quotes {
         return f == null ? null : f.location();
     }
 
-    /** "부가세 별도", "VAT별도", "(별도)"는 같은 조건이다. 부가세 말고 다른 조건이 섞여 있으면 어느 것이 별도인지 구별되게 남긴다. */
+    /** "부가세 별도"와 "VAT별도"는 같은 조건이다. 무엇의 별도인지 없는 말과 소수점일 수 있는 숫자 사이 쉼표는 다르면 불일치로 남긴다. */
     private static String priceTerms(String s) {
         return s.toLowerCase(Locale.ROOT)
-                .replaceAll("[\\s()\\[\\],:]", "")
-                .replaceAll("(부가가치세|부가세|vat)+", "vat")
-                .replaceFirst("^(별도|포함)$", "vat$1");
+                .replaceAll("[\\s()\\[\\]:]", "")
+                .replaceAll("(?<!\\d),|,(?!\\d)", "")
+                .replaceAll("(부가가치세|부가세|vat)+", "vat");
     }
 
     private static String normalizeWs(String s) {

@@ -72,8 +72,7 @@ class AgentTasks {
                 Arrays.stream(configured.split(",", -1)).map(String::trim).distinct().toList();
         List<String> unknown = selected.stream().filter(task -> !INPUTS.containsKey(task)).toList();
         if (!unknown.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "AGENT_RUN_TASKS에 알 수 없거나 빈 작업이 있습니다: " + unknown);
+            throw new IllegalArgumentException("AGENT_RUN_TASKS에 알 수 없거나 빈 작업이 있습니다: " + unknown);
         }
         return selected;
     }

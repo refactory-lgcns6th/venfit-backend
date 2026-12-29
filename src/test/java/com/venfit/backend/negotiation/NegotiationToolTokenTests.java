@@ -76,45 +76,32 @@ class NegotiationToolTokenTests extends NegotiationApiTest {
     }
 
     @Test
-    void t29AndT18OmitPastPriceWhenEmployeeHasNoErpPermission() {
-        ADAPTER.trades =
-                "{\"date\":\"2026-09-01\",\"itemCode\":\"MAT-100110\",\"unitPrice\":\"95000\"}";
+    void t29AndT18RefuseWhenEmployeeHasNoErpPermission() {
         String comparison = compare();
         negotiate(key(), comparison, vendor);
         ADAPTER.forbidden.add("P20101");
-        ADAPTER.calls.clear();
+
+        assertBothRefuse(comparison, 403, "ERP_FORBIDDEN");
+    }
+
+    @Test
+    void t29AndT18RefuseWhenLoginEnded() {
+        String comparison = compare();
+        negotiate(key(), comparison, vendor);
+        TempCommon.loginEnded = true;
+
+        assertBothRefuse(comparison, 401, "AUTH_REQUIRED");
+    }
+
+    private void assertBothRefuse(String comparison, int status, String code) {
         TempCommon.user = null;
         var run = new ToolRun(UUID.randomUUID(), "NEGO_TARGET", "P20101");
-
         var range =
                 postTool(
                         "/tools/v1/rfq-vendors/" + vendor + "/negotiation-target-range",
                         run,
                         Map.of("quoteComparisonId", comparison));
-
-        assertThat(range.status()).isEqualTo(200);
-        assertThat(range.data().path("basis").valueStream().map(b -> b.path("type").asString()))
-                .doesNotContain("PAST_PRICE");
-        assertThat(range.data().path("targetRange").path("minAmount").asString())
-                .isEqualTo("196000.00");
-
-        var belowQuotes =
-                postTool(
-                        "/tools/v1/rfq-vendors/" + vendor + "/negotiation-targets",
-                        run,
-                        Map.of(
-                                "quoteComparisonId",
-                                comparison,
-                                "targetAmount",
-                                190000,
-                                "targetLeadDays",
-                                7,
-                                "basis",
-                                List.of()));
-        assertThat(belowQuotes.status()).isEqualTo(422);
-        assertThat(belowQuotes.code()).isEqualTo("VALIDATION_FAILED");
-
-        var insideQuotes =
+        var target =
                 postTool(
                         "/tools/v1/rfq-vendors/" + vendor + "/negotiation-targets",
                         run,
@@ -127,7 +114,12 @@ class NegotiationToolTokenTests extends NegotiationApiTest {
                                 7,
                                 "basis",
                                 List.of()));
-        assertThat(insideQuotes.status()).isEqualTo(200);
+
+        assertThat(List.of(range, target))
+                .allSatisfy(r -> {
+                    assertThat(r.status()).isEqualTo(status);
+                    assertThat(r.code()).isEqualTo(code);
+                });
     }
 
     private Reply postTool(String path, ToolRun run, Map<String, Object> body) {

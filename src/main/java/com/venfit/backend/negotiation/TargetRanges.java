@@ -76,7 +76,10 @@ class TargetRanges {
         return range(vendor, quoteComparisonId, pastPrice(run, vendor));
     }
 
-    /** 그 업체와 이 품목을 가장 최근에 거래한 단가(A-06). 조회하지 못하거나 단위를 확인하지 못하면 null이다. 트랜잭션 밖에서 부른다. */
+    /**
+     * 그 업체와 이 품목을 가장 최근에 거래한 단가(A-06). ERP 장애로 조회하지 못하거나 단위를 확인하지 못하면 null이다. 로그인 만료와 권한 거절은 거래 이력이
+     * 없는 것과 구분되게 오류로 답한다. 트랜잭션 밖에서 부른다.
+     */
     BigDecimal pastPrice(ToolRun run, Vendor vendor) {
         Line line =
                 jdbc.sql(
@@ -111,7 +114,12 @@ class TargetRanges {
                             .map(t -> new BigDecimal(t.unitPrice()))
                             .filter(p -> p.signum() > 0)
                             .orElse(null);
-        } catch (ApiException | RestClientException | NumberFormatException e) {
+        } catch (ApiException e) {
+            if (e.code() == ErrorCode.ERP_FORBIDDEN || e.code() == ErrorCode.AUTH_REQUIRED) {
+                throw e;
+            }
+            return null;
+        } catch (RestClientException | NumberFormatException e) {
             return null;
         }
     }

@@ -1,5 +1,6 @@
 package com.venfit.backend.common;
 
+import com.venfit.backend.common.CurrentUser.Role;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -11,6 +12,12 @@ import java.lang.annotation.Target;
 public @interface ToolCallers {
 
     Agent[] value();
+
+    /**
+     * 실행을 시작한 직원에게 필요한 역할. BUYER면 담당 품목행(X-Pr-Line-Id)이 반드시 있어야 하고, REQUESTER면 요청자 채팅에서만 쓰며 대상이 없어도
+     * 된다.
+     */
+    Role role() default Role.BUYER;
 
     /** SYSTEM이 시작한 자동 작업(task_run.task) 중 이 도구를 쓸 수 있는 것. 적지 않으면 자동 작업은 이 도구를 쓸 수 없다. */
     String[] systemTasks() default {};

@@ -13,6 +13,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.venfit.backend.ExposureTests;
 import com.venfit.backend.IntegrationTest;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
@@ -39,8 +40,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -50,12 +56,14 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @IntegrationTest
+@ExtendWith(OutputCaptureExtension.class)
 class TransferReconcileTests {
 
     static final String KEY_1 = "11111111111111111111111111111111";
 
     static HttpServer server;
     static volatile boolean dropOnSend;
+    static volatile boolean rejectSend;
     static volatile boolean failSubmissions;
     static volatile Runnable onSubmissionsLookup;
     static final AtomicInteger sendCalls = new AtomicInteger();
@@ -172,6 +180,23 @@ class TransferReconcileTests {
                                         1));
                     }
                     if (dropOnSend) {
+                        ex.close();
+                        return;
+                    }
+                    if (rejectSend) {
+                        byte[] err =
+                                mapper.writeValueAsBytes(
+                                        Map.of(
+                                                "error",
+                                                Map.of(
+                                                        "code",
+                                                        "VALIDATION_FAILED",
+                                                        "message",
+                                                        ExposureTests.ERP_TEXT,
+                                                        "details",
+                                                        List.of(ExposureTests.ERP_TEXT))));
+                        ex.sendResponseHeaders(422, err.length);
+                        ex.getResponseBody().write(err);
                         ex.close();
                         return;
                     }
@@ -295,6 +320,7 @@ class TransferReconcileTests {
     @BeforeEach
     void reset() {
         dropOnSend = false;
+        rejectSend = false;
         failSubmissions = false;
         onSubmissionsLookup = null;
         sendCalls.set(0);
@@ -388,6 +414,62 @@ class TransferReconcileTests {
         } finally {
             handoffLogger.detachAppender(appender);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "RECEIVED,SUCCEEDED,1",
+        "REJECTED,FAILED,0",
+        "QUOTE_REJECTED,REJECTED,0",
+        "LOST,UNKNOWN,0"
+    })
+    void recordsAndLogsHaveNoTokenPriceOrAmount(
+            String outcome, String status, int transferred, CapturedOutput output)
+            throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        for (String table : List.of("quote", "quote_comparison_row")) {
+            jdbc.sql("UPDATE venfit." + table + " SET unit_price = ?, final_amount = ?")
+                    .params(ExposureTests.UNIT_PRICE, ExposureTests.AMOUNT)
+                    .update();
+        }
+        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        rejectSend = outcome.equals("REJECTED");
+        dropOnSend = outcome.equals("QUOTE_REJECTED") || outcome.equals("LOST");
+        failSubmissions = outcome.equals("LOST");
+        if (outcome.equals("QUOTE_REJECTED")) {
+            for (String supplier : List.of("V14", "V01", "V16")) {
+                submissionOverrides.put(
+                        supplier,
+                        Map.of("status", "REJECTED", "rejectReason", ExposureTests.ERP_TEXT));
+            }
+        }
+        mvc.perform(
+                        post(
+                                        "/api/v1/purchase-request-lines/{id}/erp-transfers",
+                                        HandoffFixtures.LINE)
+                                .header("Idempotency-Key", KEY_1)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        json.writeValueAsString(
+                                                new Handoffs.SelectRequest(
+                                                        setup.finalReviewId(),
+                                                        setup.rv14(),
+                                                        "최저가 " + ExposureTests.AMOUNT,
+                                                        draft.draftId(),
+                                                        draft.versionNo(),
+                                                        draft.payloadHash()))))
+                .andExpect(status().isAccepted());
+
+        assertThat(sentQuoteBodies.getFirst()).contains(String.valueOf(ExposureTests.AMOUNT));
+        assertThat(jdbc.sql("SELECT status FROM venfit.execution").query(String.class).single())
+                .isEqualTo(status);
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT count(*) FROM venfit.work_record WHERE kind = 'ERP_TRANSFERRED'")
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(transferred);
+        ExposureTests.assertNotRecorded(jdbc, output);
     }
 
     @Test

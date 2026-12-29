@@ -2,14 +2,20 @@ package com.venfit.backend.rfq;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.venfit.backend.ExposureTests;
 import com.venfit.backend.common.CurrentUser.Role;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
+@ExtendWith(OutputCaptureExtension.class)
 class PrSubmissionTests extends RfqApiTest {
 
     private static final String PR =
@@ -399,6 +405,39 @@ class PrSubmissionTests extends RfqApiTest {
         assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
         assertThat(rejected.data().path("lines").size()).isZero();
         assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"REGISTERED", "REJECTED", "FORBIDDEN", "REFUSED_TOKEN", "LOST"})
+    void recordsAndLogsHaveNoTokenOrPrice(String outcome, CapturedOutput output) {
+        ADAPTER.errorMessage = ExposureTests.ERP_TEXT;
+        ADAPTER.rejectPr = outcome.equals("REJECTED");
+        ADAPTER.refusePrToken = outcome.equals("REFUSED_TOKEN");
+        ADAPTER.losePrResponse = outcome.equals("LOST");
+        ADAPTER.prLookupDown = outcome.equals("LOST");
+        if (outcome.equals("FORBIDDEN")) {
+            ADAPTER.forbidden.add("M20101-write");
+        }
+        String key = key();
+        submit(key, 1);
+        String status =
+                switch (outcome) {
+                    case "REGISTERED" -> "SUCCEEDED";
+                    case "REFUSED_TOKEN" -> "NOT_PROCESSED";
+                    case "LOST" -> "UNKNOWN";
+                    default -> "REJECTED";
+                };
+        assertThat(value("SELECT status FROM venfit.execution")).isEqualTo(status);
+        ExposureTests.assertNotRecorded(jdbc, output);
+
+        // 응답을 잃은 등록은 조회가 실패할 때와 찾았을 때도 기록과 로그를 남긴다.
+        if (outcome.equals("LOST")) {
+            submit(key, 1);
+            ADAPTER.prLookupDown = false;
+            read(PR + "/submission");
+            assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isEqualTo(1);
+            ExposureTests.assertNotRecorded(jdbc, output);
+        }
     }
 
     private Reply submit(String key, int version) {

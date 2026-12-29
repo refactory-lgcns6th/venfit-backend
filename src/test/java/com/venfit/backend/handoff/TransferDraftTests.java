@@ -561,11 +561,18 @@ class TransferDraftTests {
             assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("LINE_CLOSED");
             jdbc.sql(change[1]).update();
         }
-        onSupplierLookup = () -> jdbc.sql(close).update();
+        // ERP 삭제를 반영할 때처럼 묶음도 함께 닫는다. 읽는 사이에 닫힌 경우와 이미 닫힌 경우 모두 LINE_CLOSED가 먼저다
+        onSupplierLookup =
+                () -> {
+                    jdbc.sql(close).update();
+                    jdbc.sql("UPDATE venfit.draft SET status = 'CLOSED'").update();
+                };
+        assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("LINE_CLOSED");
         assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("LINE_CLOSED");
         assertThat(versions(v1.draftId())).isOne();
 
         jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = NULL").update();
+        jdbc.sql("UPDATE venfit.draft SET status = 'APPROVAL_WAIT'").update();
         jdbc.sql(HandoffTests.HOLD_LINE).update();
         assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("OK");
         assertThat(versions(v1.draftId())).isEqualTo(2);

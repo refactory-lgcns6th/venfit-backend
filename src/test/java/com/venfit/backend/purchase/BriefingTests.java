@@ -138,15 +138,16 @@ class BriefingTests {
         compare();
         assertThat(arrived()).isZero();
 
-        // 견적 없는 회신은 비교표를 바꾸지 않는다. 분류하기 전에는 아직 볼 것이 남은 회신이다.
+        // 분류하기 전에는 아직 볼 것이 남은 회신이고, 견적이 아니면 비교표를 바꾸지 않는다.
         UUID thanks = reply(vendor, null, "감사합니다");
         assertThat(arrived()).isEqualTo(1);
-        jdbc.sql("UPDATE venfit.mail_message SET reply_type = 'ACK' WHERE mail_message_id = ?")
-                .param(thanks)
-                .update();
+        classified(thanks, "ACK");
         assertThat(arrived()).isZero();
 
+        // 비교하지 않은 견적은 뒤에 견적 아닌 회신이 와도 남는다.
         UUID revised = quote(vendor, "190,000");
+        assertThat(arrived()).isEqualTo(1);
+        classified(reply(vendor, null, "잘 부탁드립니다"), "ACK");
         assertThat(arrived()).isEqualTo(1);
         compare();
         assertThat(arrived()).isZero();
@@ -156,6 +157,30 @@ class BriefingTests {
                 .update();
         assertThat(arrived()).isEqualTo(1);
         compare();
+        assertThat(arrived()).isZero();
+
+        // 분류 전에 비교해 보류로 남은 업체는 견적 아닌 회신으로 밝혀지면 다시 비교해야 한다.
+        UUID unread = reply(vendor, null, "확인 중입니다");
+        jdbc.sql(
+                        "UPDATE venfit.quote_comparison_row SET inclusion = 'HOLD', quote_id = NULL WHERE rfq_vendor_id = ?")
+                .param(vendor)
+                .update();
+        assertThat(arrived()).isZero();
+        classified(unread, "ACK");
+        assertThat(arrived()).isEqualTo(1);
+    }
+
+    /** 기한 뒤에 온 견적은 담당자가 반영 여부를 정할 때까지 남고, 견적 아닌 회신은 비교표에 들어가지 않아 나오지 않는다. */
+    @Test
+    void lateRepliesWaitOnlyForADecision() {
+        UUID vendor = vendor(rfq(), 1014, "NO_REPLY", "-1 hours");
+        classified(reply(vendor, null, "늦어서 죄송합니다"), "ACK");
+        assertThat(arrived()).isZero();
+        UUID late = quote(vendor, "196,000");
+        assertThat(arrived()).isEqualTo(1);
+        jdbc.sql("UPDATE venfit.quote SET late_decision = 'DECLINED' WHERE quote_id = ?")
+                .param(late)
+                .update();
         assertThat(arrived()).isZero();
     }
 
@@ -272,6 +297,12 @@ class BriefingTests {
                         .single();
         TestQuoteSupport.MAIL_BODIES.put(mail, body);
         return mail;
+    }
+
+    private void classified(UUID mail, String type) {
+        jdbc.sql("UPDATE venfit.mail_message SET reply_type = ? WHERE mail_message_id = ?")
+                .params(type, mail)
+                .update();
     }
 
     private UUID rfq() {

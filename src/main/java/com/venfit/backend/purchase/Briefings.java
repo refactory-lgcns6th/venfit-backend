@@ -82,7 +82,11 @@ class Briefings {
                         + LATEST_RUN
                         + "run.status = 'DONE' AND NOT l.selected AND NOT "
                         + PurchaseRequestDetails.TARGET_CONFIRMED),
-        /** 반영하지 않기로 했거나 대체된 견적의 회신은 건너뛴다. 같은 비교표를 다시 쓰는 경우가 있어 시각만으로 가리지 않고 비교표의 업체 행과 맞춰 본다. */
+        /**
+         * 비교표가 쓰는 회신과 같은 것을 본다. 견적이나 아직 분류하지 않은 회신이 있으면 그중 최신이고, 견적 아닌 회신은 견적이 없을 때만 본다. 반영하지 않기로
+         * 했거나 대체된 견적과 기한 뒤에 온 견적 아닌 회신은 비교표에 들어가지 않으므로 건너뛴다. 같은 비교표를 다시 쓰는 경우가 있어 시각만으로 가리지 않고 비교표의
+         * 업체 행과 맞춰 본다.
+         */
         REPLY_ARRIVED(
                 item("v.vendor_id", "NULL::timestamptz", "NULL")
                         + VENDOR
@@ -97,15 +101,16 @@ class Briefings {
                         """
                         + QuoteComparisons.mailLinkedTo("m", "v.rfq_vendor_id")
                         + """
-                          AND q.late_decision IS DISTINCT FROM 'DECLINED' AND q.status IS DISTINCT FROM 'SUPERSEDED'
-                            ORDER BY m.received_at DESC, m.mail_message_id DESC LIMIT 1) reply ON true
+                          AND CASE WHEN q.quote_id IS NULL THEN m.received_at <= v.reply_deadline
+                                   ELSE q.late_decision IS DISTINCT FROM 'DECLINED' AND q.status <> 'SUPERSEDED' END
+                            ORDER BY (q.quote_id IS NOT NULL OR m.reply_type IS NULL) DESC, m.received_at DESC, m.mail_message_id DESC LIMIT 1) reply ON true
                         WHERE l.open AND NOT l.selected AND NOT EXISTS (
                             SELECT 1 FROM venfit.quote_comparison_row w JOIN venfit.quote_comparison c ON c.quote_comparison_id = w.quote_comparison_id
                             WHERE w.rfq_vendor_id = v.rfq_vendor_id
                               AND c.quote_comparison_id = (SELECT x.quote_comparison_id FROM venfit.quote_comparison x
                                                            WHERE x.purchase_request_line_id = l.id AND x.kind = 'COMPARISON' ORDER BY x.version_no DESC LIMIT 1)
                               AND CASE WHEN reply.quote_id IS NOT NULL THEN w.quote_id = reply.quote_id AND reply.updated_at < c.created_at
-                                       ELSE w.inclusion <> 'NO_REPLY' AND (reply.reply_type IS NOT NULL OR w.quote_id IS NULL) END)\
+                                       ELSE w.inclusion <> 'NO_REPLY' AND w.quote_id IS NULL END)\
                         """),
         VENDOR_QUESTION(
                 item("v.vendor_id", "v.reply_deadline", "NULL")

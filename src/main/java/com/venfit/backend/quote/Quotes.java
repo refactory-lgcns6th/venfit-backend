@@ -352,6 +352,11 @@ public class Quotes {
 
     /** T-16: 견적 추출 및 코드 검증. */
     public ExtractResponse extract(UUID quoteId, ExtractRequest req, UUID headerLineId) {
+        return extract(quoteId, req, headerLineId, null, null);
+    }
+
+    ExtractResponse extract(
+            UUID quoteId, ExtractRequest req, UUID headerLineId, UUID taskRunId, String traceId) {
         UUID tenantId = support.tenantId();
         QuoteContext ctx = loadContext(quoteId, tenantId);
         RfqLines.requireSameLine(headerLineId, ctx.lineId());
@@ -392,6 +397,9 @@ public class Quotes {
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE, "견적 추출기를 사용할 수 없습니다.");
         }
+        if (ctx.itemName() == null || ctx.itemName().isBlank()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "품목명이 없어 견적을 추출할 수 없습니다.");
+        }
 
         MailTexts mailTexts = mailTextsProvider.getIfAvailable();
         // 메일 원문은 CRLF, 추출기가 준 조각은 LF일 수 있어 줄바꿈을 맞춘다.
@@ -416,9 +424,31 @@ public class Quotes {
                     List.of("mdStorageRef"));
         }
 
+        String itemCode =
+                ctx.erpItemCode() == null || ctx.erpItemCode().isBlank()
+                        ? null
+                        : ctx.erpItemCode().trim();
+        Object specs =
+                ctx.specs() == null
+                                || ctx.specs() instanceof Map<?, ?> m && m.isEmpty()
+                                || ctx.specs() instanceof List<?> l && l.isEmpty()
+                                || ctx.specs() instanceof String s && s.isBlank()
+                        ? null
+                        : ctx.specs();
+        var request =
+                new QuoteExtractor.Request(
+                        taskRunId,
+                        ctx.purchaseRequestId(),
+                        ctx.lineId(),
+                        mailBody,
+                        markdown,
+                        ctx.itemName().trim(),
+                        itemCode,
+                        specs);
+
         Extracted extracted;
         try {
-            extracted = extractor.extract(mailBody, markdown);
+            extracted = extractor.extract(request, traceId);
         } catch (RuntimeException e) {
             tx.executeWithoutResult(status -> {
                 jdbc.sql(
@@ -440,7 +470,7 @@ public class Quotes {
                         .update();
             });
             throw new ResponseStatusException(
-                    HttpStatus.SERVICE_UNAVAILABLE, "견적 추출 중 오류가 발생했습니다.");
+                    HttpStatus.SERVICE_UNAVAILABLE, "견적 추출 중 오류가 발생했습니다.", e);
         }
 
         rejectNulInExtracted(extracted);

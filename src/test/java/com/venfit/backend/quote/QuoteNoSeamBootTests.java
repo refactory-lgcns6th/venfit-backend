@@ -5,14 +5,21 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.venfit.backend.IntegrationTest;
+import com.venfit.backend.agentclient.AgentQuoteExtractor;
+import com.venfit.backend.agentclient.AgentQuoteExtractorConfiguration;
+import java.nio.file.Path;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.json.JsonMapper;
 
-/** QuoteExtractor 빈 없이도 앱이 뜨고, T-16은 REVIEWING을 유지하며 503을 준다. */
+/** QuoteExtractor·QuoteConverter 빈 없이도 앱이 뜨고, T-16은 REVIEWING을 유지하며 503을 준다. */
 @IntegrationTest
 class QuoteNoSeamBootTests {
 
@@ -22,9 +29,14 @@ class QuoteNoSeamBootTests {
     @Autowired Quotes quotes;
     @Autowired JdbcClient jdbc;
     @Autowired MockMvc mvc;
+    @Autowired JsonMapper json;
+    @Autowired ObjectProvider<QuoteConverter> converter;
+    @Autowired ObjectProvider<QuoteExtractions> extractions;
 
     @Test
     void missingExtractorKeepsReviewingAndReturns503() throws Exception {
+        assertThat(converter.getIfAvailable()).isNull();
+        assertThat(extractions.getIfAvailable()).isNull();
         UUID rfqId =
                 jdbc.sql(
                                 """
@@ -70,5 +82,28 @@ class QuoteNoSeamBootTests {
                         .query(String.class)
                         .single();
         assertThat(status).isEqualTo("REVIEWING");
+    }
+
+    /** 변환기가 없고 QUOTE_EXTRACT_ENABLED가 꺼져 있으면 R-04 주소가 설정돼도 앱이 뜨고 추출 스케줄러는 꺼진다. */
+    @Test
+    void agentExtractorRegistersOnlyWhenConfiguredAndExtractionsStayOffWithoutConverter(
+            @TempDir Path dir) {
+        var runner =
+                new ApplicationContextRunner()
+                        .withUserConfiguration(AgentQuoteExtractorConfiguration.class)
+                        .withBean(JsonMapper.class, () -> json);
+        runner.run(c -> {
+            assertThat(c).doesNotHaveBean(QuoteExtractor.class);
+            assertThat(c).doesNotHaveBean(QuoteConverter.class);
+            assertThat(c).doesNotHaveBean(QuoteExtractions.class);
+        });
+        runner.withPropertyValues(
+                        "AGENT_API_URL=http://127.0.0.1:1",
+                        "AGENT_API_TOKEN_FILE=" + dir.resolve("token"))
+                .run(c -> {
+                    assertThat(c).hasSingleBean(AgentQuoteExtractor.class);
+                    assertThat(c).doesNotHaveBean(QuoteConverter.class);
+                    assertThat(c).doesNotHaveBean(QuoteExtractions.class);
+                });
     }
 }

@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -51,7 +52,12 @@ class QuoteExtractions {
     }
 
     private record Task(
-            UUID taskRunId, UUID lineId, UUID quoteId, UUID rawDocId, int attemptCount) {}
+            UUID taskRunId,
+            UUID lineId,
+            UUID quoteId,
+            UUID rawDocId,
+            String traceId,
+            int attemptCount) {}
 
     /** 변환이 몇 분 걸릴 수 있어, 하나뿐인 예약 스레드를 막지 않게 따로 돌린다. */
     @Scheduled(fixedDelay = 1000)
@@ -82,32 +88,34 @@ class QuoteExtractions {
         if (task == null) {
             return false;
         }
-        if (task.attemptCount() > MAX_ATTEMPTS) {
-            // 마지막 시도 중 프로세스가 끝나 결과를 남기지 못한 작업이다.
-            fail(task, "ATTEMPTS_EXHAUSTED");
-            return true;
-        }
-        try {
-            String refused = run(task);
-            if (refused == null) {
-                end(task, "DONE", null);
-            } else {
-                fail(task, refused);
-            }
-        } catch (ApiException e) {
-            fail(task, e.code().name());
-        } catch (RuntimeException e) {
-            String reason = e.getClass().getSimpleName();
-            if (task.attemptCount() >= MAX_ATTEMPTS) {
-                fail(task, reason);
+        try (var ignored = MDC.putCloseable("trace_id", task.traceId())) {
+            if (task.attemptCount() > MAX_ATTEMPTS) {
+                // 마지막 시도 중 프로세스가 끝나 결과를 남기지 못한 작업이다.
+                fail(task, "ATTEMPTS_EXHAUSTED");
                 return true;
             }
-            end(task, "PENDING", null);
-            log.warn(
-                    "견적 추출 실패, 다시 시도 task_run_id={} attempt={} reason={}",
-                    task.taskRunId(),
-                    task.attemptCount(),
-                    reason);
+            try {
+                String refused = run(task);
+                if (refused == null) {
+                    end(task, "DONE", null);
+                } else {
+                    fail(task, refused);
+                }
+            } catch (ApiException e) {
+                fail(task, e.code().name());
+            } catch (RuntimeException e) {
+                String reason = QuoteCallException.reasonOf(e);
+                if (!QuoteCallException.isRetryable(e) || task.attemptCount() >= MAX_ATTEMPTS) {
+                    fail(task, reason);
+                    return true;
+                }
+                end(task, "PENDING", null);
+                log.warn(
+                        "견적 추출 실패, 다시 시도 task_run_id={} attempt={} reason={}",
+                        task.taskRunId(),
+                        task.attemptCount(),
+                        reason);
+            }
         }
         return true;
     }
@@ -125,10 +133,12 @@ class QuoteExtractions {
                             ORDER BY t.updated_at, t.task_run_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
                         )
                         UPDATE venfit.task_run t SET status = 'RUNNING', attempt_count = attempt_count + 1,
-                            started_at = COALESCE(started_at, now()), updated_at = now()
+                            started_at = COALESCE(started_at, now()),
+                            trace_id = COALESCE(t.trace_id, replace(gen_random_uuid()::text, '-', '')),
+                            updated_at = now()
                         FROM next WHERE t.task_run_id = next.task_run_id
                         RETURNING t.task_run_id, t.purchase_request_line_id AS line_id, (t.payload ->> 'quoteId')::uuid AS quote_id,
-                            (t.payload ->> 'rawDocId')::uuid AS raw_doc_id, t.attempt_count\
+                            (t.payload ->> 'rawDocId')::uuid AS raw_doc_id, t.trace_id, t.attempt_count\
                         """)
                 .param(support.tenantId())
                 .query(Task.class)
@@ -174,7 +184,9 @@ class QuoteExtractions {
         quotes.extract(
                 task.quoteId(),
                 new Quotes.ExtractRequest(null, null, task.rawDocId()),
-                task.lineId());
+                task.lineId(),
+                task.taskRunId(),
+                task.traceId());
         return null;
     }
 

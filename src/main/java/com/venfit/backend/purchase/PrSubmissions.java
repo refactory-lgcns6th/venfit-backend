@@ -678,7 +678,7 @@ class PrSubmissions {
     private String requester() {
         var user = access.currentUser();
         if (!user.roles().contains(Role.REQUESTER)) {
-            throw RfqLines.notFound();
+            throw new ApiException(ErrorCode.FORBIDDEN, "구매 요청자만 할 수 있습니다.");
         }
         return user.empNo();
     }

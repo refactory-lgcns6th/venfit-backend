@@ -492,8 +492,11 @@ class Evaluations {
         return required.contains(Verdict.UNKNOWN) ? Exclusion.REQUIRED_UNKNOWN : null;
     }
 
-    /** 국세청 상태를 확인한 번호는 그 상태를 따르고, 상태가 없으면 번호가 틀린 것과 미확인을 나눈다. */
+    /** 번호가 틀리면 함께 온 영업 상태를 믿지 않는다. */
     private static Exclusion businessExclusion(Business business) {
+        if (business.regNo() != null && !validRegNo(business.regNo())) {
+            return Exclusion.BIZ_NO_INVALID;
+        }
         String status = business.status() == null ? "" : business.status().strip();
         if ("계속사업자".equals(status)) {
             return null;
@@ -504,9 +507,7 @@ class Evaluations {
         if (status.startsWith("폐업")) {
             return Exclusion.CLOSED;
         }
-        return business.regNo() != null && !validRegNo(business.regNo())
-                ? Exclusion.BIZ_NO_INVALID
-                : Exclusion.STATUS_UNKNOWN;
+        return Exclusion.STATUS_UNKNOWN;
     }
 
     /** 사업자등록번호의 마지막 자리는 앞 아홉 자리로 계산한 검증 번호다. */

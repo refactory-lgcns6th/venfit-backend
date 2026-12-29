@@ -46,7 +46,7 @@ class EvaluationTests extends RfqApiTest {
                         INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id)
                             SELECT id, 900000001, now(), 'test', id FROM generate_series(7200, 7207) id;
                         INSERT INTO common_mirror.vendor SELECT id, '업체' || id, 900000001 FROM generate_series(7201, 7207) id;
-                        INSERT INTO common_mirror.business_registration SELECT lpad(id::text, 10, '0'), id, 900000001 FROM generate_series(7201, 7207) id;
+                        INSERT INTO common_mirror.business_registration SELECT '00000' || no, no / 10, 900000001 FROM unnest(ARRAY[72014, 72028, 72033, 72047, 72052, 72066, 72071]) no;
                         INSERT INTO common_mirror.business_status SELECT vendor_id, 900000001, registration_no, '계속사업자', '2026-12-01T00:00:00Z'
                             FROM common_mirror.business_registration WHERE vendor_id IN %1$s;
                         INSERT INTO common_mirror.source_vendor SELECT vendor_id, 900000001, vendor_id, vendor_name FROM common_mirror.vendor WHERE vendor_id IN %1$s;
@@ -86,7 +86,7 @@ class EvaluationTests extends RfqApiTest {
                         DELETE FROM common_mirror.supply_relation WHERE source_id = 900000001;
                         DELETE FROM common_mirror.source_vendor WHERE source_id = 900000001;
                         DELETE FROM common_mirror.business_status WHERE evidence_id = 900000001;
-                        DELETE FROM common_mirror.business_registration WHERE evidence_id = 900000001 AND vendor_id BETWEEN 7201 AND 7207 OR registration_no = '0000009014';
+                        DELETE FROM common_mirror.business_registration WHERE evidence_id = 900000001 AND vendor_id BETWEEN 7201 AND 7207 OR registration_no = '0000009016';
                         DELETE FROM common_mirror.vendor WHERE vendor_id BETWEEN 7201 AND 7207;
                         DELETE FROM common_mirror.evidence WHERE evidence_id BETWEEN 7200 AND 7208;
                         DELETE FROM common_mirror.listing_item WHERE listing_id = 900000001;
@@ -283,16 +283,16 @@ class EvaluationTests extends RfqApiTest {
         assertThat(saved(1014, body(1))).isEqualTo("RECOMMENDABLE/-/0000001014");
         jdbc.sql(
                         """
-                        INSERT INTO common_mirror.business_registration VALUES ('0000009014', 1014, 900000001);
-                        INSERT INTO common_mirror.business_status VALUES (9014, 900000001, '0000009014', '폐업자', now());
+                        INSERT INTO common_mirror.business_registration VALUES ('0000009016', 1014, 900000001);
+                        INSERT INTO common_mirror.business_status VALUES (9014, 900000001, '0000009016', '폐업자', now());
                         """)
                 .update();
         assertThat(saved(1014, body(1))).isEqualTo("EXCLUDED/STATUS_UNKNOWN/-");
         assertThat(saved(1014, with("businessRegNo", "000-00-01014")))
                 .isEqualTo("RECOMMENDABLE/-/0000001014");
-        assertThat(saved(1014, with("businessRegNo", "0000009014")))
-                .isEqualTo("EXCLUDED/CLOSED/0000009014");
-        assertThat(save(1014, with("businessRegNo", "0000007201")).code())
+        assertThat(saved(1014, with("businessRegNo", "0000009016")))
+                .isEqualTo("EXCLUDED/CLOSED/0000009016");
+        assertThat(save(1014, with("businessRegNo", "0000072014")).code())
                 .isEqualTo("VALIDATION_FAILED");
         assertThat(save(9999999, body(1)).status()).isEqualTo(404);
     }
@@ -314,12 +314,31 @@ class EvaluationTests extends RfqApiTest {
                 .update();
         assertThat(Evaluations.validRegNo("0000001014")).isTrue();
         assertThat(Evaluations.validRegNo("0000007202")).isFalse();
+        jdbc.sql(
+                        "UPDATE common_mirror.business_registration SET registration_no = '0000007202' WHERE vendor_id = 7202")
+                .update();
         assertThat(saved(1014, body(1))).isEqualTo("EXCLUDED/STATUS_UNKNOWN/0000001014");
         assertThat(saved(7202, body(1))).isEqualTo("EXCLUDED/BIZ_NO_INVALID/0000007202");
         assertThat(saved(1014, with("specMatch", "NOT_MATCHED")))
                 .isEqualTo("EXCLUDED/ITEM_NOT_HANDLED/0000001014");
         jdbc.sql("DELETE FROM common_mirror.supply_relation WHERE vendor_id = 7202").update();
         assertThat(saved(7202, body(1))).isEqualTo("EXCLUDED/ITEM_NOT_HANDLED/0000007202");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"계속사업자", "휴업자", "폐업자"})
+    void wrongNumberIsExcludedWhateverItsStatus(String status) {
+        jdbc.sql(
+                        """
+                        DELETE FROM common_mirror.business_status WHERE registration_no = '0000072028';
+                        UPDATE common_mirror.business_registration SET registration_no = '0000007202' WHERE vendor_id = 7202;
+                        INSERT INTO common_mirror.business_status VALUES (7202, 900000001, '0000007202', '%s', now());
+                        """
+                                .formatted(status))
+                .update();
+        assertThat(saved(7202, body(1))).isEqualTo("EXCLUDED/BIZ_NO_INVALID/0000007202");
+        assertThat(value("SELECT biz_status FROM venfit.eval_candidate")).isEqualTo(status);
+        assertThat(saved(7203, body(1))).isEqualTo("RECOMMENDABLE/-/0000072033");
     }
 
     @ParameterizedTest

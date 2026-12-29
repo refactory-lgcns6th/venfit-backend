@@ -1,6 +1,7 @@
 package com.venfit.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -802,6 +803,49 @@ class ToolAccessTests {
         jdbc.sql("UPDATE venfit.conversation SET " + change).update();
         refused(items(run), 403, "ACTION_NOT_ALLOWED");
         assertThat(erpQuery).isNull();
+    }
+
+    /** 화면의 검색과 조건, 결과가 같고, 실행을 시작한 직원의 그 채팅만 찾는다. */
+    @Test
+    void orchestratorsSearchOnlyTheEmployeesOwnConversations() throws Exception {
+        requesterLogin("REQUESTER", "BUYER");
+        UUID buyer = chat("BUYER", null, LINE);
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'M20101'").update();
+        UUID requester = chat("REQUESTER", null, null);
+        jdbc.sql(
+                        "INSERT INTO venfit.conversation (tenant_id, emp_no, channel, status) SELECT tenant_id, 'M99999', channel, 'OPEN' FROM venfit.conversation")
+                .update();
+        for (var run : Map.of("requester", requester, "buyer", buyer).entrySet()) {
+            String[] mine =
+                    jdbc.sql(
+                                    "SELECT conversation_id::text FROM venfit.conversation WHERE emp_no = 'M20101' AND channel = upper(?)")
+                            .param(run.getKey())
+                            .query(String.class)
+                            .list()
+                            .toArray(String[]::new);
+            assertThat(mine).isNotEmpty();
+            sessions(run.getValue(), run.getKey(), "")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data[*].conversationId", containsInAnyOrder(mine)));
+        }
+        sessions(requester, "requester", "?prNo=PR-NONE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+        rejected(sessions(requester, "requester", "?from=yesterday"), 400, "INVALID_QUERY");
+        for (String agent : List.of("intake", "quotation", "REQUESTER")) {
+            refused(sessions(requester, agent, ""), 403, "ACTION_NOT_ALLOWED");
+        }
+        refused(sessions(buyer, "requester", ""), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    private ResultActions sessions(UUID run, String agent, String query) throws Exception {
+        return mvc.perform(
+                onToolPort(
+                        get("/tools/v1/sessions" + query)
+                                .header("Authorization", "Bearer agent-token")
+                                .header("X-Run-Id", run)
+                                .header("X-Agent-Id", agent)
+                                .header("X-Pr-Line-Id", LINE)));
     }
 
     private static void erp(int status, String answer) {

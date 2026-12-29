@@ -3,6 +3,7 @@ package com.venfit.backend.chat;
 import com.fasterxml.jackson.annotation.JsonRawValue;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Page;
 import com.venfit.backend.rfq.RfqLines;
@@ -153,26 +154,28 @@ class ChatHistory {
     }
 
     /** U-003. 최근에 쓴 순서로 준다. 품목과 구매요청 번호 조건은 같은 품목행에서 모두 맞아야 한다. */
-    Page<Summary> list(Filter filter, String cursor, Integer limit) {
+    Page<Summary> list(CurrentUser user, Filter filter, String cursor, Integer limit) {
         int size = Page.limit(limit);
         Cursor after = StringUtils.hasText(cursor) ? Cursor.parse(cursor) : null;
         String itemCode = text("itemCode", filter.itemCode());
         String itemName = text("itemName", filter.itemName());
         String prNo = text("prNo", filter.prNo());
         var rows =
-                find("""
-                WHERE (:from::timestamptz IS NULL OR c.active_at >= :from::timestamptz)
-                  AND (:until::timestamptz IS NULL OR c.active_at < :until::timestamptz)
-                  AND (:afterId::uuid IS NULL OR (c.active_at, c.conversation_id) < (:afterTime::timestamptz, :afterId::uuid))
-                  AND (NOT :byWork OR EXISTS (SELECT 1 FROM (\
-                """
-                                + WORK
-                                + """
-                                        ) w WHERE (:itemCode::text IS NULL OR w.erp_item_code = :itemCode::text)
-                                              AND (:itemName::text IS NULL OR strpos(lower(w.item_name), lower(:itemName::text)) > 0)
-                                              AND (:prNo::text IS NULL OR w.erp_pr_no = :prNo::text)))
-                                ORDER BY c.active_at DESC, c.conversation_id DESC LIMIT :limit\
-                                """)
+                find(
+                                user,
+                                """
+                                WHERE (:from::timestamptz IS NULL OR c.active_at >= :from::timestamptz)
+                                  AND (:until::timestamptz IS NULL OR c.active_at < :until::timestamptz)
+                                  AND (:afterId::uuid IS NULL OR (c.active_at, c.conversation_id) < (:afterTime::timestamptz, :afterId::uuid))
+                                  AND (NOT :byWork OR EXISTS (SELECT 1 FROM (\
+                                """
+                                        + WORK
+                                        + """
+                                                ) w WHERE (:itemCode::text IS NULL OR w.erp_item_code = :itemCode::text)
+                                                      AND (:itemName::text IS NULL OR strpos(lower(w.item_name), lower(:itemName::text)) > 0)
+                                                      AND (:prNo::text IS NULL OR w.erp_pr_no = :prNo::text)))
+                                        ORDER BY c.active_at DESC, c.conversation_id DESC LIMIT :limit\
+                                        """)
                         .param("from", startOfDay("from", filter.from(), 0))
                         .param("until", startOfDay("to", filter.to(), 1))
                         .param("afterTime", after == null ? null : after.activeAt())
@@ -190,7 +193,7 @@ class ChatHistory {
     /** U-004. 대화는 저장된 그대로, 품목행 상태는 지금 값을 준다. */
     Detail detail(UUID conversationId) {
         Found found =
-                find("WHERE c.conversation_id = :id")
+                find(access.currentUser(), "WHERE c.conversation_id = :id")
                         .param("id", conversationId)
                         .query((rs, i) -> found(rs))
                         .optional()
@@ -231,9 +234,8 @@ class ChatHistory {
                 false);
     }
 
-    /** where는 본인의 대화 c에 더하는 조건이다. */
-    private JdbcClient.StatementSpec find(String where) {
-        var user = access.currentUser();
+    /** where는 user 본인의 대화 c에 더하는 조건이다. */
+    private JdbcClient.StatementSpec find(CurrentUser user, String where) {
         var channels =
                 Arrays.stream(ChatTurns.Channel.values())
                         .filter(c -> user.roles().contains(c.role))

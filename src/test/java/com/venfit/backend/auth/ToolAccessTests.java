@@ -1,6 +1,7 @@
 package com.venfit.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -809,7 +810,7 @@ class ToolAccessTests {
     @Test
     void orchestratorsSearchOnlyTheEmployeesOwnConversations() throws Exception {
         requesterLogin("REQUESTER", "BUYER");
-        UUID buyer = chat("BUYER", null, LINE);
+        UUID buyer = chat("BUYER", null, null);
         jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'M20101'").update();
         UUID requester = chat("REQUESTER", null, null);
         jdbc.sql(
@@ -831,21 +832,53 @@ class ToolAccessTests {
         sessions(requester, "requester", "?prNo=PR-NONE")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data").isEmpty());
+        String line =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.conversation (tenant_id, emp_no, channel, status, purchase_request_line_id, session_key)
+                                SELECT tenant_id, 'M20101', 'BUYER', 'OPEN', purchase_request_line_id, 'tool-test'
+                                FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid RETURNING conversation_id::text
+                                """)
+                        .param(LINE)
+                        .query(String.class)
+                        .single();
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET erp_item_code = 'CODE-1', item_name = '볼트' WHERE purchase_request_line_id = ?::uuid")
+                .param(LINE)
+                .update();
+        for (String query : List.of("?itemCode=CODE-1", "?itemName=볼트")) {
+            sessions(buyer, "buyer", query)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data[*].conversationId", contains(line)));
+        }
+        sessions(buyer, "buyer", "?prNo=CODE-1").andExpect(jsonPath("$.data").isEmpty());
+        // 헤더로 온 품목행은 담당인지 확인하고, 담당이 바뀐 품목행의 대화는 찾지 않는다
+        mvc.perform(sessionTool(buyer, "buyer", "").header("X-Pr-Line-Id", LINE))
+                .andExpect(status().isOk());
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P30101'").update();
+        refused(
+                mvc.perform(sessionTool(buyer, "buyer", "").header("X-Pr-Line-Id", LINE)),
+                404,
+                "NOT_FOUND");
+        sessions(buyer, "buyer", "?itemCode=CODE-1").andExpect(jsonPath("$.data").isEmpty());
         rejected(sessions(requester, "requester", "?from=yesterday"), 400, "INVALID_QUERY");
         for (String agent : List.of("intake", "quotation", "REQUESTER")) {
             refused(sessions(requester, agent, ""), 403, "ACTION_NOT_ALLOWED");
         }
         refused(sessions(buyer, "requester", ""), 403, "ACTION_NOT_ALLOWED");
+        refused(sessions(requester, "buyer", ""), 403, "ACTION_NOT_ALLOWED");
     }
 
     private ResultActions sessions(UUID run, String agent, String query) throws Exception {
-        return mvc.perform(
-                onToolPort(
-                        get("/tools/v1/sessions" + query)
-                                .header("Authorization", "Bearer agent-token")
-                                .header("X-Run-Id", run)
-                                .header("X-Agent-Id", agent)
-                                .header("X-Pr-Line-Id", LINE)));
+        return mvc.perform(sessionTool(run, agent, query));
+    }
+
+    private MockHttpServletRequestBuilder sessionTool(UUID run, String agent, String query) {
+        return onToolPort(
+                get("/tools/v1/sessions" + query)
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", agent));
     }
 
     private static void erp(int status, String answer) {

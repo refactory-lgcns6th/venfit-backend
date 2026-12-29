@@ -49,7 +49,7 @@ class ChatToolController {
     }
 
     /** 요청자가 아닌 에이전트는 모두 여기로 와서 도구 앞단이 거른다. */
-    @ToolCallers(Agent.BUYER)
+    @ToolCallers(value = Agent.BUYER, lineOptional = true)
     @GetMapping(PATH)
     Page<ChatHistory.Summary> forBuyer(
             @RequestAttribute(ToolRun.NAME) ToolRun run,

@@ -229,6 +229,8 @@ class MailSends {
             throw new ApiException(ErrorCode.FALLBACK_ACK_REQUIRED, "대체 모델이 쓴 메일입니다. 먼저 재확인해 주세요.");
         }
         String token = access.erpToken(true);
+        // 회신 수집이 오래 걸릴 수 있어 ERP는 그 뒤에 확인한다.
+        collectReplies(version.kind(), version.purchaseRequestLineId(), version.rfqVendorId());
         MailRfq rfq =
                 requireErpReady(
                         token,
@@ -236,7 +238,6 @@ class MailSends {
                         version.purchaseRequestLineId(),
                         version.rfqVendorId(),
                         to);
-        collectReplies(version.kind(), version.purchaseRequestLineId(), version.rfqVendorId());
 
         var started =
                 tx.execute(status -> {
@@ -790,9 +791,9 @@ class MailSends {
             String token = access.erpToken(true);
             // 이번이 첫 발송이 되므로 승인할 때의 조건을 다시 확인하고 같은 키로 부른다.
             List<String> to = json.readValue(send.content(), MailContent.class).to();
+            collectReplies(send.kind(), send.purchaseRequestLineId(), send.rfqVendorId());
             requireErpReady(
                     token, send.kind(), send.purchaseRequestLineId(), send.rfqVendorId(), to);
-            collectReplies(send.kind(), send.purchaseRequestLineId(), send.rfqVendorId());
             // ERP를 확인하는 동안 바뀌었을 수 있어 우리 쪽 조건은 부르기 직전에 읽는다.
             requireSendable(
                     lines.get(send.purchaseRequestLineId()),

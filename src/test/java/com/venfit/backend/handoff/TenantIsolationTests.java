@@ -565,11 +565,16 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         "/tools/v1/quotes/{quoteId}/extract mailMessageId",
                         "{'mailMessageId':'{linkedMailId}'}",
                         "/tools/v1/quotes/{quoteId}/extract rawDocId",
-                        "{'rawDocId':'{rawDocId}'}");
+                        "{'rawDocId':'{rawDocId}'}",
+                        "/tools/v1/runs/{taskRunId}/usage llmUsageId",
+                        "{'status':'PASS','llmUsageId':'10000000-0000-4000-8000-0000000000e1'}");
 
         /** ID를 확인하는 곳까지 가도록 자료의 상태를 맞추는 SQL. */
         private static final Map<String, List<String>> STATES =
                 Map.of(
+                        "/tools/v1/runs/{taskRunId}/usage llmUsageId",
+                        List.of(
+                                "INSERT INTO venfit.llm_usage (llm_usage_id, tenant_id, task_run_id, purchase_request_id, judgment_name, agent, model_id, model_tier, model_policy_version, region, prompt_version, input_hash, estimated_cost_usd, status) SELECT '10000000-0000-4000-8000-0000000000e1', tenant_id, task_run_id, purchase_request_id, 'mail_draft', 'quotation', 'm', 'MID', 1, 'r', '1', 'h', 0.1, 'STARTED' FROM venfit.task_run WHERE task_run_id = '{taskRunId}'"),
                         "/api/v1/erp-transfers/{draftId} rfqVendorId",
                         List.of("UPDATE venfit.handoff_receipt SET status = 'FAILED'"),
                         "/tools/v1/rfq-vendors/{rfqVendorId}/negotiation-targets quoteComparisonId",

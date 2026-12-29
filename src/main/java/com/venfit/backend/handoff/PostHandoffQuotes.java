@@ -48,32 +48,44 @@ class PostHandoffQuotes {
             """
             SELECT d.draft_id, d.status, CAST(e ->> 'quoteId' AS uuid) AS quote_id, e ->> 'decision' AS decision, e ->> 'reason' AS reason, e ->> 'hash' AS hash
             FROM venfit.draft d CROSS JOIN LATERAL jsonb_array_elements(d.context -> 'rehandoff') e
-            WHERE d.tenant_id = ? AND d.kind = 'ERP_TRANSFER'\
+            WHERE d.kind = 'ERP_TRANSFER'\
             """;
 
     /** 담당자가 업체를 빼서 닫은 묶음의 재반영은 없던 것으로 본다. */
-    private static String currentDecision(String quoteId) {
+    private static String currentDecision(String tenantId, String lineId, String quoteId) {
         return DECISIONS
-                + """
-                 AND d.purchase_request_line_id = ? AND d.status <> 'CLOSED' AND e ->> 'quoteId' = \
-                """
+                + " AND d.tenant_id = "
+                + tenantId
+                + " AND d.purchase_request_line_id = "
+                + lineId
+                + " AND d.status <> 'CLOSED' AND e ->> 'quoteId' = "
                 + quoteId
                 + " ORDER BY CAST(e ->> 'decidedAt' AS timestamptz) DESC LIMIT 1";
+    }
+
+    /** 품목행 lineId의 견적(별칭 quote)을 담당자가 유지하기로 했는지. */
+    static String kept(String quote, String lineId) {
+        return " COALESCE((SELECT k.decision = 'KEEP' FROM ("
+                + currentDecision(quote + ".tenant_id", lineId, quote + ".quote_id::text")
+                + ") k), false) ";
     }
 
     private final JdbcClient jdbc;
     private final HandoffSupport support;
     private final TransferDrafts transferDrafts;
+    private final Handoffs handoffs;
     private final TransactionTemplate tx;
 
     PostHandoffQuotes(
             JdbcClient jdbc,
             HandoffSupport support,
             TransferDrafts transferDrafts,
+            Handoffs handoffs,
             PlatformTransactionManager txManager) {
         this.jdbc = jdbc;
         this.support = support;
         this.transferDrafts = transferDrafts;
+        this.handoffs = handoffs;
         this.tx = new TransactionTemplate(txManager);
     }
 
@@ -136,7 +148,7 @@ class PostHandoffQuotes {
                         LEFT JOIN venfit.quote p ON p.quote_id = COALESCE(prior.quote_id, q.prev_quote_id)
                         LEFT JOIN LATERAL (\
                         """
-                                + currentDecision("q.quote_id::text")
+                                + currentDecision("?", "?", "q.quote_id::text")
                                 + """
                                 ) n ON true
                                 WHERE r.purchase_request_line_id = ? AND q.tenant_id = ? AND\
@@ -234,6 +246,7 @@ class PostHandoffQuotes {
                             "ERP 접수를 정정하거나 확인하고 있는 업체입니다. 진행 중인 전송 묶음에서 새 견적으로 보내 주세요.");
                 }
                 keep(line.lineId(), entries(quoteId, key, hash, req, buyer));
+                finishReviewed(line);
                 return new DecisionResponse(quoteId, KEEP, null);
             });
         }
@@ -291,7 +304,7 @@ class PostHandoffQuotes {
     private DecisionResponse decided(
             LineInfo line, UUID quoteId, String key, String hash, DecisionRequest req) {
         Decision same =
-                jdbc.sql(DECISIONS + " AND e ->> 'key' = ? LIMIT 1")
+                jdbc.sql(DECISIONS + " AND d.tenant_id = ? AND e ->> 'key' = ? LIMIT 1")
                         .params(support.tenantId(), key)
                         .query(Decision.class)
                         .optional()
@@ -327,7 +340,7 @@ class PostHandoffQuotes {
     }
 
     private static Decision current(JdbcClient jdbc, UUID tenantId, UUID lineId, UUID quoteId) {
-        return jdbc.sql(currentDecision("?"))
+        return jdbc.sql(currentDecision("?", "?", "?"))
                 .params(tenantId, lineId, quoteId.toString())
                 .query(Decision.class)
                 .optional()
@@ -351,6 +364,16 @@ class PostHandoffQuotes {
                         "decidedAt", OffsetDateTime.now(ZoneOffset.UTC).toString(),
                         "key", key,
                         "hash", hash));
+    }
+
+    /** 새 회신을 기다리던 묶음은 유지로 정해 더 볼 회신이 없으면 끝낸다. */
+    private void finishReviewed(LineInfo line) {
+        jdbc.sql(
+                        "SELECT draft_id FROM venfit.draft WHERE purchase_request_line_id = ? AND tenant_id = ? AND kind = 'ERP_TRANSFER' AND status = 'REPLY_REVIEW_WAIT'")
+                .params(line.lineId(), support.tenantId())
+                .query(UUID.class)
+                .optional()
+                .ifPresent(id -> handoffs.rollupStatuses(id, null, null, line, support.tenantId()));
     }
 
     private void keep(UUID lineId, List<Map<String, Object>> entries) {

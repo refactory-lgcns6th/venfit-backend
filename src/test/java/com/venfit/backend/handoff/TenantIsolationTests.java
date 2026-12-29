@@ -409,7 +409,11 @@ abstract class TenantIsolationTests extends RfqApiTest {
         mappings.getHandlerMethods()
                 .forEach((info, handler) -> {
                     if (handler.getBeanType().getName().startsWith("com.venfit.")) {
-                        for (var method : info.getMethodsCondition().getMethods()) {
+                        var methods = info.getMethodsCondition().getMethods();
+                        assertThat(methods)
+                                .as("%s에 HTTP 메서드를 명시해야 함. 비어 있으면 이 목록에서 빠짐", info)
+                                .isNotEmpty();
+                        for (var method : methods) {
                             for (String path : info.getPatternValues()) {
                                 apis.put(method + " " + path, method.asHttpMethod());
                             }

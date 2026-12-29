@@ -247,6 +247,27 @@ class RoleAccessTests extends TenantIsolationTests {
         assertThat(ADAPTER.calls).isEmpty();
     }
 
+    /** U-003·U-004. 구매 담당자 역할을 잃고 요청자 역할만 남으면 본인의 예전 구매 담당자 대화도 보이지 않는다. */
+    @Test
+    void ownBuyerConversationIsHiddenFromRequesterRole() {
+        ownConversation("M20101", "BUYER");
+        empNo = "M20101";
+
+        roles = Set.of(Role.BUYER);
+        assertThat(callApi(HttpMethod.GET, "/api/v1/chat/sessions").body().toString())
+                .contains(ids.get("conversationId"));
+        assertThat(callApi(HttpMethod.GET, "/api/v1/chat/sessions/{conversationId}").status())
+                .isEqualTo(200);
+
+        roles = Set.of(Role.REQUESTER);
+        var list = callApi(HttpMethod.GET, "/api/v1/chat/sessions");
+        assertThat(list.status()).isEqualTo(200);
+        assertThat(list.body().toString()).doesNotContain(ids.get("conversationId"));
+        var detail = callApi(HttpMethod.GET, "/api/v1/chat/sessions/{conversationId}");
+        assertThat(detail.status()).isEqualTo(404);
+        assertThat(detail.code()).isEqualTo("NOT_FOUND");
+    }
+
     /** 위 시험이 헛돌지 않는지 본다. 명세의 역할 하나만 있어도 본인은 같은 호출로 자료를 찾는다. */
     @Test
     void eachAllowedRoleFindsOwnRows() {

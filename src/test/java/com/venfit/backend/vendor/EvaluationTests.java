@@ -258,12 +258,19 @@ class EvaluationTests extends RfqApiTest {
         assertThat(save(1014, with("reason", "a\u0000b")).code()).isEqualTo("VALIDATION_FAILED");
         assertThat(save(1014, with("rank", null)).code()).isEqualTo("VALIDATION_FAILED");
 
-        // 후보를 바꾼 뒤 판정을 넣다가 실패해도 모두 되돌린다
+        // 후보와 근거를 바꾼 뒤 판정을 넣다가 실패해도 모두 되돌린다
+        String evidence =
+                "SELECT string_agg(e::text, ';' ORDER BY evidence_ref) FROM venfit.eval_evidence e";
+        String evidenceBefore = value(evidence);
+        String refsBefore = savedRefs();
+        assertThat(refsBefore).isEqualTo("BASE:900000001@101/BASE:900000001@101");
+        bundle(102);
         jdbc.sql(
                         "ALTER TABLE venfit.eval_judgment ADD CONSTRAINT test_t13 CHECK (criterion_key <> 'broken')")
                 .update();
         try {
             var broken = body(3);
+            broken.put("reasonEvidenceIds", List.of("7200", "900000001"));
             broken.put("judgments", List.of(judgment("broken", "MET", true)));
             try {
                 assertThat(save(1014, broken).status()).isGreaterThanOrEqualTo(400);
@@ -273,6 +280,8 @@ class EvaluationTests extends RfqApiTest {
         } finally {
             jdbc.sql("ALTER TABLE venfit.eval_judgment DROP CONSTRAINT test_t13").update();
         }
+        assertThat(value(evidence)).isEqualTo(evidenceBefore);
+        assertThat(savedRefs()).isEqualTo(refsBefore);
         assertAcked(true);
         assertThat(value("SELECT rank FROM venfit.eval_candidate")).isEqualTo("1");
         assertThat(value("SELECT string_agg(criterion_key, ',') FROM venfit.eval_judgment"))

@@ -741,14 +741,17 @@ public class TransferDrafts {
                 .list();
     }
 
-    /** 담당자가 뺀 업체를 빼고 모두 접수된 견적이 확인이 끝난 최신 유효 견적인지. */
+    /** 담당자가 뺀 업체를 빼고 모두 접수된 견적이 확인이 끝난 최신 유효 견적인지. 최신 견적을 유지(U-066)하기로 했으면 접수된 견적이 앞 견적이어도 된다. */
     static boolean settled(JdbcClient jdbc, List<ReceiptState> receipts, Set<UUID> buyerExcluded) {
         return jdbc.sql(
                         """
                         SELECT NOT EXISTS (SELECT 1 FROM venfit.handoff_receipt r JOIN venfit.rfq_vendor rv ON rv.rfq_vendor_id = r.rfq_vendor_id
+                            JOIN venfit.rfq f ON f.rfq_id = rv.rfq_id
                             WHERE r.handoff_receipt_id = ANY(?) AND NOT EXISTS (
-                            SELECT 1 FROM venfit.quote q WHERE q.quote_id = rv.latest_quote_id AND q.quote_id = r.quote_id AND q.is_latest AND q.status = 'VALID' AND\
+                            SELECT 1 FROM venfit.quote q WHERE q.quote_id = rv.latest_quote_id AND q.is_latest AND q.status = 'VALID' AND (q.quote_id = r.quote_id OR\
                         """
+                                + PostHandoffQuotes.kept("f.purchase_request_line_id")
+                                + ") AND"
                                 + QuoteComparisons.LATEST_SETTLED
                                 + "))")
                 .param(

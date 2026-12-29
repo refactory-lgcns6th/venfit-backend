@@ -104,7 +104,7 @@ class CentralApi {
         }
     }
 
-    private static String sha256(Path file) {
+    static String sha256(Path file) {
         try (var in =
                 new DigestInputStream(
                         Files.newInputStream(file), MessageDigest.getInstance("SHA-256"))) {

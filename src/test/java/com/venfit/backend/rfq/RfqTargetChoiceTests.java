@@ -5,12 +5,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.venfit.backend.common.CurrentUser.Role;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 class RfqTargetChoiceTests extends RfqApiTest {
 
     private static final String PATH =
             "/api/v1/purchase-request-lines/" + LINE + "/rfq-target-choices";
+    private static final String ACK =
+            "/api/v1/eval-runs/10000000-0000-4000-8000-000000000021/fallback-review/acknowledge";
     private static final String CANDIDATE = "10000000-0000-4000-8000-000000000031";
 
     @Test
@@ -107,13 +110,43 @@ class RfqTargetChoiceTests extends RfqApiTest {
                 .update();
         assertThat(choose(1014, "SELECTED", CANDIDATE).code()).isEqualTo("FALLBACK_ACK_REQUIRED");
         assertThat(count("rfq_vendor")).isZero();
-        jdbc.sql("UPDATE venfit.eval_run SET fallback_ack_at = now(), fallback_ack_by = 'P20101'")
-                .update();
+        var acked = write(ACK, null, Map.of());
+        assertThat(acked.status()).isEqualTo(200);
+        assertThat(acked.data().path("evalRunId").asString())
+                .isEqualTo("10000000-0000-4000-8000-000000000021");
+        assertThat(acked.data().path("fallbackAckBy").asString()).isEqualTo("P20101");
+        assertThat(
+                        read("/api/v1/purchase-request-lines/" + LINE + "/recommendation")
+                                .data()
+                                .path("runs")
+                                .get(0)
+                                .path("fallbackAckAt")
+                                .isString())
+                .isTrue();
         assertThat(choose(1014, "SELECTED", CANDIDATE).status()).isEqualTo(200);
 
         jdbc.sql("UPDATE venfit.rfq_vendor SET status = 'REPLY_WAIT', sent_at = now()").update();
         assertThat(choose(1014, "REMOVED", CANDIDATE).code()).isEqualTo("RFQ_ALREADY_SENT");
         assertThat(count("rfq_vendor WHERE status = 'REPLY_WAIT'")).isEqualTo(1);
+    }
+
+    @Test
+    void acknowledgesOnlyAFinishedRecommendationOfTheBuyerAndKeepsTheFirstRecord() {
+        login("P99999", Role.BUYER);
+        assertThat(write(ACK, null, Map.of()).status()).isEqualTo(404);
+        login("P20101", Role.REQUESTER);
+        assertThat(write(ACK, null, Map.of()).status()).isEqualTo(403);
+        login("P20101", Role.BUYER);
+        jdbc.sql("UPDATE venfit.eval_run SET status = 'RANKING'").update();
+        assertThat(write(ACK, null, Map.of()).status()).isEqualTo(404);
+        assertThat(count("eval_run WHERE fallback_ack_at IS NOT NULL")).isZero();
+
+        jdbc.sql("UPDATE venfit.eval_run SET status = 'DONE'").update();
+        var first = write(ACK, null, Map.of());
+        assertThat(first.status()).isEqualTo(200);
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P20102'").update();
+        login("P20102", Role.BUYER);
+        assertThat(write(ACK, null, Map.of()).data()).isEqualTo(first.data());
     }
 
     /** 다시 고른 업체는 U-050 확정을 새로 받아야 초안을 쓸 수 있다. */
@@ -136,6 +169,26 @@ class RfqTargetChoiceTests extends RfqApiTest {
         assertThat(ADAPTER.sends()).isEmpty();
         assertThat(approve(renewed, key()).data().path("status").asString()).isEqualTo("SUCCEEDED");
         assertThat(ADAPTER.sends()).hasSize(1);
+    }
+
+    /** 재추천 결과에 없는 업체는 화면이 추천 결과의 번호를 모르므로 업체 번호만으로 해제한다. */
+    @Test
+    void releasesVendorThatIsNoLongerRecommended() {
+        choose(1014, "SELECTED", CANDIDATE);
+        jdbc.sql("UPDATE venfit.eval_candidate SET status = 'EXCLUDED', shown_round = NULL")
+                .update();
+        var released = write(PATH, null, Map.of("vendorId", 1014, "action", "REMOVED"));
+        assertThat(released.status()).isEqualTo(200);
+        assertThat(released.data().path("selectedVendorIds").size()).isZero();
+        assertThat(count("rfq_vendor WHERE status = 'REMOVED'")).isEqualTo(1);
+        assertThat(choose(1014, "REMOVED", UUID.randomUUID().toString()).status()).isEqualTo(200);
+
+        var missing = write(PATH, null, Map.of("vendorId", 1014, "action", "SELECTED"));
+        assertThat(missing.status()).isEqualTo(422);
+        assertThat(missing.code()).isEqualTo("VALIDATION_FAILED");
+        login("P99999", Role.BUYER);
+        assertThat(write(PATH, null, Map.of("vendorId", 1014, "action", "REMOVED")).status())
+                .isEqualTo(404);
     }
 
     @Test

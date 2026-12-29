@@ -7,23 +7,34 @@ import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.annotation.Annotation;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.DefaultParameterNameDiscoverer;
+import org.springframework.core.ResolvableType;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpMethod;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /**
@@ -247,8 +258,22 @@ abstract class TenantIsolationTests extends RfqApiTest {
         ids.put(
                 "taskRunId",
                 insert(
-                        "task_run (tenant_id, start_kind, event_id, task, status, purchase_request_id, purchase_request_line_id, actor)",
-                        "'USER_ACTION', 'e', 'RFQ_DRAFT', 'RUNNING', '{purchaseRequestId}', '{purchaseRequestLineId}', 'P20101'"));
+                        "task_run (tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor)",
+                        "'USER_ACTION', 'e', 'RFQ_DRAFT', 'RUNNING', '{purchaseRequestLineId}', 'P20101'"));
+        ids.put(
+                "chatMessageId",
+                insert(
+                        "chat_message (tenant_id, conversation_id, turn_id, role, content)",
+                        "'{conversationId}', gen_random_uuid(), 'USER', '시험'"));
+        ids.put(
+                "turnId",
+                value(
+                        fill(
+                                "SELECT turn_id FROM venfit.chat_message WHERE chat_message_id = '{chatMessageId}'")));
+        jdbc.sql(
+                        fill(
+                                "UPDATE venfit.task_run SET purchase_request_id = '{purchaseRequestId}', mail_message_id = '{mailMessageId}', chat_message_id = '{chatMessageId}' WHERE task_run_id = '{taskRunId}'"))
+                .update();
     }
 
     private String waitingDraft(String kind, String column, String id) {
@@ -291,7 +316,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         + "_id");
     }
 
-    private String fill(String text) {
+    String fill(String text) {
         for (var id : ids.entrySet()) {
             text = text.replace("{" + id.getKey() + "}", id.getValue());
         }
@@ -316,7 +341,11 @@ abstract class TenantIsolationTests extends RfqApiTest {
         return path;
     }
 
-    private Reply callApi(HttpMethod method, String api) {
+    Reply callApi(HttpMethod method, String api) {
+        return callApi(method, api, "", UnaryOperator.identity());
+    }
+
+    Reply callApi(HttpMethod method, String api, String query, UnaryOperator<String> body) {
         // 요청자의 API는 요청자 본인의 것만 준다
         boolean requester =
                 api.contains("/chat/")
@@ -328,7 +357,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
         login(actor, Role.values());
         String key = key();
         return call(
-                MockMvcRequestBuilders.request(method, path(api))
+                MockMvcRequestBuilders.request(method, path(api) + query)
                         .header("Idempotency-Key", key)
                         .header("If-Match", "h")
                         .header("X-Pr-Id", ids.get("purchaseRequestId"))
@@ -339,10 +368,11 @@ abstract class TenantIsolationTests extends RfqApiTest {
                                 new ToolRun(UUID.fromString(ids.get("taskRunId")), "CHAT", actor))
                         .contentType("application/json")
                         .content(
-                                fill(
-                                        BODIES.getOrDefault(api, "{}")
-                                                .replace('\'', '"')
-                                                .replace("{key}", key))));
+                                body.apply(
+                                        fill(
+                                                BODIES.getOrDefault(api, "{}")
+                                                        .replace('\'', '"')
+                                                        .replace("{key}", key)))));
     }
 
     /**
@@ -519,6 +549,223 @@ abstract class TenantIsolationTests extends RfqApiTest {
             assertThat(listed())
                     .allSatisfy(
                             (api, id) -> assertThat(lists.get(api).body().toString()).contains(id));
+        }
+    }
+
+    /** 주소는 내 품목행으로 두고 본문이나 쿼리의 ID만 다른 고객사의 것으로 바꾼다. 주소에서 먼저 막히지 않아 그 ID를 직접 확인하는지 볼 수 있다. */
+    static class ForeignInputTests extends TenantIsolationTests {
+
+        /** 고객사 구분 없이 함께 쓰는 자료(품목 표현, 법령 조문)의 ID. */
+        private static final Set<String> SHARED = Set.of("termId", "legalChunkId");
+
+        /** BODIES에 없거나 다른 종류의 메일이라 따로 적는 본문. "주소 이름"으로 찾는다. */
+        private static final Map<String, String> INPUT_BODIES =
+                Map.of(
+                        "/api/v1/erp-transfers/{draftId} rfqVendorId",
+                        "{'excluded':[{'rfqVendorId':'{rfqVendorId}','reason':'시험'}]}",
+                        "/tools/v1/mail-drafts basisDraftVersionId",
+                        "{'kind':'NEGOTIATION_MAIL','rfqVendorId':'{rfqVendorId}','basisDraftVersionId':'{targetVersionId}','subject':'제목','body':'본문'}",
+                        "/tools/v1/purchase-request-lines/{purchaseRequestLineId}/final-reviews rfqVendorId",
+                        "{'basisQuoteComparisonId':'{quoteComparisonId}','explanations':[{'rfqVendorId':'{rfqVendorId}','text':'시험','evidenceIds':[]}]}",
+                        "/tools/v1/quotes/{quoteId}/extract mailMessageId",
+                        "{'mailMessageId':'{linkedMailId}'}",
+                        "/tools/v1/quotes/{quoteId}/extract rawDocId",
+                        "{'rawDocId':'{rawDocId}'}");
+
+        /** ID를 확인하는 곳까지 가도록 자료의 상태를 맞추는 SQL. */
+        private static final Map<String, List<String>> STATES =
+                Map.of(
+                        "/api/v1/erp-transfers/{draftId} rfqVendorId",
+                        List.of("UPDATE venfit.handoff_receipt SET status = 'FAILED'"),
+                        "/tools/v1/rfq-vendors/{rfqVendorId}/negotiation-targets quoteComparisonId",
+                        List.of(
+                                "UPDATE venfit.rfq_vendor SET status = 'NEGOTIATING' WHERE rfq_vendor_id = '{rfqVendorId}'"),
+                        "/api/v1/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-drafts rfqVendorIds",
+                        List.of(
+                                "UPDATE venfit.quote_comparison SET status = 'CONFIRMED', selected_rfq_vendor_id = '{rfqVendorId}', selected_quote_id = '{quoteId}', selection_reason = '시험', selected_by = 'P20101', selected_at = now() WHERE quote_comparison_id = '{finalReviewId}'",
+                                "UPDATE venfit.draft SET status = 'DONE' WHERE draft_id = '{transferId}'"),
+                        "/api/v1/rfqs/{rfqId}/notice-drafts rfqVendorIds",
+                        List.of(
+                                "UPDATE venfit.purchase_request SET deleted_at = now()",
+                                "UPDATE venfit.rfq_vendor SET sent_at = now()"),
+                        "/tools/v1/mail-drafts basisDraftVersionId",
+                        List.of(
+                                "INSERT INTO venfit.draft (tenant_id, kind, rfq_vendor_id, status, current_version_no, basis_draft_version_id) SELECT tenant_id, 'NEGOTIATION_MAIL', rfq_vendor_id, 'WRITING', 0, '{targetVersionId}' FROM venfit.rfq_vendor WHERE rfq_vendor_id = '{rfqVendorId}'"),
+                        "/tools/v1/rfqs/{rfqId}/replies rfqVendorId",
+                        List.of(
+                                "UPDATE venfit.mail_message SET raw_doc_id = '{rawDocId}' WHERE mail_message_id = '{linkedMailId}'",
+                                "INSERT INTO venfit.mail_message_link (tenant_id, mail_message_id, rfq_vendor_id, linked_by) SELECT tenant_id, '{linkedMailId}', rfq_vendor_id, 'SYSTEM' FROM venfit.rfq_vendor WHERE rfq_vendor_id = '{rfqVendorId}'"));
+
+        @Autowired DataSource db;
+
+        @Test
+        void otherTenantsIdInTheBodyIsRefused() {
+            var inputs = inputs(RequestBody.class);
+            assertThat(inputs).hasSizeGreaterThan(15);
+            assertThat(inputs)
+                    .allSatisfy((input, method) -> {
+                        String api = input.substring(0, input.indexOf(' '));
+                        var id =
+                                Pattern.compile(
+                                        "(\""
+                                                + input.substring(api.length() + 1)
+                                                + "\":\\[?\")([0-9a-f-]{36})\"");
+                        UnaryOperator<String> mine =
+                                body ->
+                                        INPUT_BODIES.containsKey(input)
+                                                ? fill(INPUT_BODIES.get(input).replace('\'', '"'))
+                                                : body;
+                        prepare(input);
+                        var before = rows();
+                        var foreign =
+                                callApi(
+                                        method,
+                                        api,
+                                        "",
+                                        body -> {
+                                            var found = id.matcher(mine.apply(body));
+                                            assertThat(found.find()).as("BODIES에 없는 ID").isTrue();
+                                            return found.replaceFirst(
+                                                    m -> m.group(1) + foreign(m.group(2)) + "\"");
+                                        });
+                        assertThat(foreign.status()).isIn(403, 404, 409, 422);
+                        assertThat(rows()).isEqualTo(before);
+                        // 내 품목행의 자료를 ERP에서 먼저 읽는 API가 있다
+                        assertThat(ADAPTER.calls).allMatch(c -> "GET".equals(c.method()));
+                        prepare(input);
+                        var own = callApi(method, api, "", mine);
+                        assertThat(own.status() + own.code())
+                                .as("내 ID를 넣어도 같은 결과")
+                                .isNotEqualTo(foreign.status() + foreign.code());
+                    });
+        }
+
+        @Test
+        void otherTenantsIdInTheQueryFindsNothing() {
+            var inputs = inputs(RequestParam.class);
+            assertThat(inputs).hasSizeGreaterThan(8);
+            prepare("/tools/v1/rfqs/{rfqId}/replies rfqVendorId");
+            assertThat(inputs)
+                    .allSatisfy((input, method) -> {
+                        String api = input.substring(0, input.indexOf(' '));
+                        String name = input.substring(api.length() + 1);
+                        String id = ids.get("targetId".equals(name) ? "draftVersionId" : name);
+                        assertThat(id).as("seed에 없는 ID").isNotNull();
+                        var own =
+                                callApi(
+                                        method,
+                                        api,
+                                        "?" + name + "=" + id,
+                                        UnaryOperator.identity());
+                        var foreign =
+                                callApi(
+                                        method,
+                                        api,
+                                        "?" + name + "=" + foreign(id),
+                                        UnaryOperator.identity());
+                        assertThat(own.status()).isEqualTo(200);
+                        assertThat(foreign.status()).isIn(200, 404);
+                        assertThat(foreign.body().toString())
+                                .doesNotContain(
+                                        ids.values().stream()
+                                                .map(this::foreign)
+                                                .filter(f -> !ids.containsValue(f))
+                                                .toList());
+                        assertThat(own.data()).as("내 ID를 넣어도 같은 결과").isNotEqualTo(foreign.data());
+                    });
+        }
+
+        /** 내 자료를 심고, 그 전체를 ID만 바꿔 다른 고객사의 자료로 복제한다. */
+        private void prepare(String input) {
+            new ResourceDatabasePopulator(new ClassPathResource("seed/common-test.sql"))
+                    .execute(db);
+            seed();
+            STATES.getOrDefault(input, List.of()).forEach(sql -> jdbc.sql(fill(sql)).update());
+            resetAdapter();
+            String copy =
+                    jdbc
+                            .sql(
+                                    "SELECT table_name FROM information_schema.columns WHERE table_schema = 'venfit' AND column_name = 'tenant_id'")
+                            .query(String.class)
+                            .list()
+                            .stream()
+                            .map(
+                                    """
+                                    INSERT INTO venfit.%1$s OVERRIDING SYSTEM VALUE
+                                    SELECT (jsonb_populate_record(NULL::venfit.%1$s, regexp_replace(to_jsonb(t)::text, '(-[0-9a-f]{4}-)4([0-9a-f]{3}-[89ab])', '\\15\\2', 'g')::jsonb)).*
+                                    FROM venfit.%1$s t ON CONFLICT DO NOTHING;
+                                    """
+                                            ::formatted)
+                            .collect(Collectors.joining());
+            // 표의 순서와 관계없이 넣으려고 참조 확인을 잠시 끈다. 한 번에 보낸 SQL은 한 트랜잭션이라 끝나면 되돌아간다
+            new JdbcTemplate(db).execute("SET LOCAL session_replication_role = replica;" + copy);
+            assertThat(
+                            jdbc.sql(
+                                            "SELECT count(*) FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?::uuid")
+                                    .param(foreign(ids.get("rfqVendorId")))
+                                    .query(Integer.class)
+                                    .single())
+                    .isEqualTo(1);
+        }
+
+        /** 복제할 때 UUID의 판 번호 4를 5로 바꾼 것과 같은 ID. */
+        private String foreign(String id) {
+            return id.replaceFirst("(-[0-9a-f]{4}-)4([0-9a-f]{3}-[89ab])", "$15$2");
+        }
+
+        /** "주소 이름"으로 적은, 본문이나 쿼리로 받는 ID. 다음 쪽의 위치(cursor)는 자료를 가리키지 않아 뺀다. */
+        private Map<String, HttpMethod> inputs(Class<? extends Annotation> source) {
+            var inputs = new TreeMap<String, HttpMethod>();
+            mappings.getHandlerMethods()
+                    .forEach((info, handler) -> {
+                        if (!handler.getBeanType().getName().startsWith("com.venfit.")) {
+                            return;
+                        }
+                        for (var parameter : handler.getMethodParameters()) {
+                            if (parameter.hasParameterAnnotation(source)) {
+                                parameter.initParameterNameDiscovery(
+                                        new DefaultParameterNameDiscoverer());
+                                for (String name :
+                                        idNames(
+                                                parameter.getParameterName(),
+                                                ResolvableType.forMethodParameter(parameter))) {
+                                    for (String path : info.getPatternValues()) {
+                                        info.getMethodsCondition()
+                                                .getMethods()
+                                                .forEach(m ->
+                                                        inputs.put(
+                                                                path + " " + name,
+                                                                m.asHttpMethod()));
+                                    }
+                                }
+                            }
+                        }
+                    });
+            inputs.keySet()
+                    .removeIf(i -> {
+                        String name = i.substring(i.indexOf(' ') + 1);
+                        return "cursor".equals(name) || SHARED.contains(name);
+                    });
+            return inputs;
+        }
+
+        private static List<String> idNames(String name, ResolvableType type) {
+            Class<?> raw = type.toClass();
+            if (raw == UUID.class) {
+                return List.of(name);
+            }
+            if (List.class.isAssignableFrom(raw)) {
+                return idNames(name, type.getGeneric(0));
+            }
+            return !raw.isRecord()
+                    ? List.of()
+                    : Stream.of(raw.getRecordComponents())
+                            .flatMap(c ->
+                                    idNames(
+                                            c.getName(),
+                                            ResolvableType.forMethodReturnType(c.getAccessor()))
+                                            .stream())
+                            .toList();
         }
     }
 }

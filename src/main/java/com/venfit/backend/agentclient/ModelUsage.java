@@ -16,6 +16,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -146,6 +147,7 @@ class ModelUsage {
             long input,
             long output,
             BigDecimal costUsd,
+            boolean costKnown,
             OffsetDateTime updatedAt) {}
 
     private record Line(UUID purchaseRequestLineId, int used) {}
@@ -414,24 +416,43 @@ class ModelUsage {
         JsonNode value = config();
         Map<String, ModelLimit> perModel = perModel(value);
         var totals = new LinkedHashMap<String, ModelTotal>();
+        var unknownCost = new HashSet<String>();
         jdbc.sql(
                         "SELECT u.model_id, "
                                 + INPUT
                                 + " AS input, COALESCE(u.output_tokens, 0)::bigint AS output, "
                                 + COST
-                                + " AS cost_usd, u.updated_at FROM venfit.llm_usage u WHERE u.tenant_id = ? AND u.purchase_request_id = ? AND u.status <> 'BLOCKED' ORDER BY u.updated_at, u.llm_usage_id")
+                                + " AS cost_usd, u.cost_usd IS NOT NULL AS cost_known, u.updated_at FROM venfit.llm_usage u WHERE u.tenant_id = ? AND u.purchase_request_id = ? AND u.status <> 'BLOCKED' ORDER BY u.updated_at, u.llm_usage_id")
                 .params(access.tenantId(), requestId)
                 .query(Call.class)
                 .list()
-                .forEach(c ->
-                        totals.merge(
-                                c.modelId(),
-                                add(null, c, perModel),
-                                (sum, first) -> add(sum, c, perModel)));
+                .forEach(c -> {
+                    if (!c.costKnown()) {
+                        unknownCost.add(c.modelId());
+                    }
+                    totals.merge(
+                            c.modelId(),
+                            add(null, c, perModel),
+                            (sum, first) -> add(sum, c, perModel));
+                });
+        // 예상 비용은 한도 계산에만 쓴다. 실제 비용을 모르는 호출이 있으면 U-111처럼 null로 보여 준다
+        unknownCost.forEach(m ->
+                totals.computeIfPresent(
+                        m,
+                        (k, t) ->
+                                new ModelTotal(
+                                        k,
+                                        t.callCount(),
+                                        t.inputTokens(),
+                                        t.outputTokens(),
+                                        null,
+                                        t.limitReachedAt())));
         BigDecimal cost =
-                totals.values().stream()
-                        .map(ModelTotal::costUsd)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+                unknownCost.isEmpty()
+                        ? totals.values().stream()
+                                .map(ModelTotal::costUsd)
+                                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                        : null;
         Long metadataLimit = count(value.path("metadataCalls"));
         List<MetadataCalls> metadata =
                 jdbc

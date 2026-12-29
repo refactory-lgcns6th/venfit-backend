@@ -30,7 +30,7 @@ public @interface ToolCallers {
     /** SYSTEM이 시작한 자동 작업(task_run.task) 중 이 도구를 쓸 수 있는 것. 적지 않으면 자동 작업은 이 도구를 쓸 수 없다. */
     String[] systemTasks() default {};
 
-    /** 끝난 실행도 부를 수 있는지. 종료 알림(T-34)을 다시 보내는 때만 쓰고, 상태는 도구가 확인한다. */
+    /** 끝난 실행도 부를 수 있는지. 종료 알림(T-34)의 재전송과 진행 중이던 모델 호출의 결과(T-33)에만 쓰고, 상태는 도구가 확인한다. */
     boolean endedRuns() default false;
 
     /** X-Agent-Id의 값은 소문자다. 앞의 일곱은 venfit-agent의 roles.py와 같다. */

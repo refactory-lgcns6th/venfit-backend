@@ -161,9 +161,11 @@ class ModelUsageTests extends RfqApiTest {
         assertThat(sonnet.path("callCount").asInt()).isEqualTo(2);
         assertThat(sonnet.path("inputTokens").asInt()).isEqualTo(90);
         assertThat(sonnet.path("outputTokens").asInt()).isEqualTo(10);
-        assertThat(sonnet.path("costUsd").decimalValue()).isEqualByComparingTo("0.15");
+        assertThat(sonnet.get("costUsd").isNull()).isTrue();
+        assertThat(summary.path("perModel").get(1).path("costUsd").decimalValue())
+                .isEqualByComparingTo("0.30");
         assertThat(sonnet.has("limitReachedAt")).isFalse();
-        assertThat(summary.path("totalCostUsd").decimalValue()).isEqualByComparingTo("0.45");
+        assertThat(summary.get("totalCostUsd").isNull()).isTrue();
         assertThat(summary.path("limits").path("perModel").path("sonnet").path("calls").asInt())
                 .isEqualTo(10);
         assertThat(summary.path("stopped").asBoolean()).isFalse();
@@ -210,6 +212,8 @@ class ModelUsageTests extends RfqApiTest {
                 .isEqualTo(ErrorCode.NOT_FOUND);
         settle(run, id, 1, 0, 0, 1, "0.01");
         settle(run, id, 1, 0, 0, 1, "0.01");
+        assertThat(read(path()).data().path("totalCostUsd").decimalValue())
+                .isEqualByComparingTo("0.01");
         assertThat(code(() -> settle(run, id, 2, 0, 0, 1, "0.01")))
                 .isEqualTo(ErrorCode.ACTION_NOT_ALLOWED);
         assertThat(code(() -> usage.record(run, null, null, entry("sonnet", null))))

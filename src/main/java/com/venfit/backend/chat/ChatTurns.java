@@ -28,7 +28,7 @@ import tools.jackson.databind.json.JsonMapper;
 class ChatTurns {
 
     // shortcut: 명세의 기본 보존 기간이다, app_config의 retention 형식이 정해지면 거기서 읽는다
-    private static final int RETENTION_DAYS = 90;
+    static final int RETENTION_DAYS = 90;
 
     private static final TypeReference<List<AgentChat.Event>> EVENTS = new TypeReference<>() {};
 
@@ -55,7 +55,7 @@ class ChatTurns {
         REQUESTER(Role.REQUESTER),
         BUYER(Role.BUYER);
 
-        private final Role role;
+        final Role role;
 
         Channel(Role role) {
             this.role = role;

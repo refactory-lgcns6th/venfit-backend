@@ -7,10 +7,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.jayway.jsonpath.JsonPath;
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpServer;
 import com.venfit.backend.common.ToolCallers;
 import com.venfit.backend.common.ToolRun;
+import jakarta.servlet.http.Cookie;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -231,18 +233,7 @@ class ToolAccessTests {
         refused(call(UUID.randomUUID()), 404, "NOT_FOUND");
         UUID run = run("RUNNING", "P20101", LINE);
         // 같은 담당자의 다른 품목행
-        UUID second =
-                jdbc.sql(
-                                """
-                                INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, item_name, erp_item_code,
-                                    specs, requested_qty, requested_uom, erp_qty, erp_uom, requested_delivery_date, line_status, erp_line_ref)
-                                SELECT tenant_id, purchase_request_id, 2, raw_text, item_name, erp_item_code,
-                                    specs, requested_qty, requested_uom, erp_qty, erp_uom, requested_delivery_date, line_status, '00002'
-                                FROM venfit.purchase_request_line
-                                RETURNING purchase_request_line_id
-                                """)
-                        .query(UUID.class)
-                        .single();
+        UUID second = secondLine();
         MockHttpServletRequestBuilder other =
                 get(TOOL.replace(LINE, second.toString()))
                         .header("Authorization", "Bearer agent-token")
@@ -506,6 +497,90 @@ class ToolAccessTests {
                 .containsEntry("status", state)
                 .containsEntry("result", result)
                 .containsEntry("none_reason", noneReason);
+    }
+
+    /** T-28은 담당자가 화면(U-040)에서 보는 것과 같은 추천을 준다. */
+    @ParameterizedTest
+    @CsvSource({
+        "CHAT_TURN, CHAT, buyer",
+        "USER_ACTION, RECOMMEND_MORE, recommendation",
+        "USER_ACTION, FINAL_REVIEW, handoff"
+    })
+    void savedRecommendationIsTheSameAsOnTheScreen(String kind, String task, String agent)
+            throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, kind, task);
+        var tokens = idp.refresh(new LoginSessions.Tokens("old", "refresh"));
+        var session = new Cookie(Cookies.SESSION, sessions.create("P20101", tokens));
+        String screen =
+                body(
+                        mvc.perform(
+                                get("/api/v1/purchase-request-lines/" + LINE + "/recommendation")
+                                        .cookie(session)));
+        assertThat(screen).contains("\"vendors\":[{");
+        assertThat(body(recommendation(run, agent, LINE, ""))).isEqualTo(screen);
+        String evalRun = JsonPath.read(screen, "$.data.runs[0].evalRunId");
+        assertThat(body(recommendation(run, agent, LINE, "?evalRunId=" + evalRun)))
+                .isEqualTo(screen);
+    }
+
+    @Test
+    void savedRecommendationIsRefusedOutsideTheEmployeesRun() throws Exception {
+        UUID chat = run("RUNNING", "P20101", LINE);
+        rejected(recommendation(chat, "quotation", LINE, ""), 403, "ACTION_NOT_ALLOWED");
+        rejected(recommendation(chat, "buyer", UUID.randomUUID().toString(), ""), 404, "NOT_FOUND");
+        rejected(
+                recommendation(chat, "buyer", LINE, "?evalRunId=" + UUID.randomUUID()),
+                404,
+                "NOT_FOUND");
+        UUID automatic = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        rejected(recommendation(automatic, "recommendation", LINE, ""), 403, "ACTION_NOT_ALLOWED");
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P99999'").update();
+        rejected(recommendation(chat, "buyer", LINE, ""), 404, "NOT_FOUND");
+    }
+
+    /** 추천이 없으면 오류가 아니라 빈 목록이고, 다른 품목행의 평가는 번호를 알아도 읽지 못한다. */
+    @Test
+    void recommendationOfAnotherLineIsNotReturned() throws Exception {
+        UUID chat = run("RUNNING", "P20101", LINE);
+        String saved =
+                jdbc.sql(
+                                "UPDATE venfit.eval_run SET purchase_request_line_id = ? RETURNING eval_run_id")
+                        .param(secondLine())
+                        .query(String.class)
+                        .single();
+        recommendation(chat, "buyer", LINE, "")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.runs").isEmpty());
+        rejected(recommendation(chat, "buyer", LINE, "?evalRunId=" + saved), 404, "NOT_FOUND");
+    }
+
+    private UUID secondLine() {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, item_name, erp_item_code,
+                            specs, requested_qty, requested_uom, erp_qty, erp_uom, requested_delivery_date, line_status, erp_line_ref)
+                        SELECT tenant_id, purchase_request_id, 2, raw_text, item_name, erp_item_code,
+                            specs, requested_qty, requested_uom, erp_qty, erp_uom, requested_delivery_date, line_status, '00002'
+                        FROM venfit.purchase_request_line
+                        RETURNING purchase_request_line_id
+                        """)
+                .query(UUID.class)
+                .single();
+    }
+
+    private ResultActions recommendation(UUID run, String agent, String line, String query)
+            throws Exception {
+        return mvc.perform(
+                onToolPort(
+                        get("/tools/v1/purchase-request-lines/" + line + "/recommendation" + query)
+                                .header("Authorization", "Bearer agent-token")
+                                .header("X-Run-Id", run)
+                                .header("X-Agent-Id", agent)
+                                .header("X-Pr-Line-Id", LINE)));
+    }
+
+    private static String body(ResultActions result) throws Exception {
+        return result.andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
     }
 
     @Test

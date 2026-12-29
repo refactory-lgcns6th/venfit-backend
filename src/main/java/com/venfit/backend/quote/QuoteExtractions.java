@@ -2,8 +2,12 @@ package com.venfit.backend.quote;
 
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.rfq.Documents;
+import jakarta.annotation.PreDestroy;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,6 +33,7 @@ class QuoteExtractions {
     private final Documents documents;
     private final JdbcClient jdbc;
     private final AtomicBoolean busy = new AtomicBoolean();
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     QuoteExtractions(
             Quotes quotes,
@@ -52,17 +57,23 @@ class QuoteExtractions {
     @Scheduled(fixedDelay = 1000)
     void poll() {
         if (busy.compareAndSet(false, true)) {
-            Thread.ofVirtual()
-                    .start(() -> {
-                        try {
-                            runNext();
-                        } catch (RuntimeException e) {
-                            log.error("견적 추출 작업 처리 실패 error={}", e.getClass().getSimpleName());
-                        } finally {
-                            busy.set(false);
-                        }
-                    });
+            executor.execute(() -> {
+                try {
+                    runNext();
+                } catch (RuntimeException e) {
+                    log.error("견적 추출 작업 처리 실패 error={}", e.getClass().getSimpleName());
+                } finally {
+                    busy.set(false);
+                }
+            });
         }
+    }
+
+    /** 처리 중인 작업이 끝나기를 기다린다. 그래도 남은 작업은 다른 파드가 다시 가져간다. */
+    @PreDestroy
+    void stop() throws InterruptedException {
+        executor.shutdown();
+        executor.awaitTermination(20, TimeUnit.SECONDS);
     }
 
     /** 처리한 작업이 있으면 true. */
@@ -167,7 +178,7 @@ class QuoteExtractions {
         return null;
     }
 
-    /** 담당자가 PDF를 다시 고르거나 값을 직접 채울 수 있게 견적도 추출 실패로 바꾼다. 그사이 PDF를 바꿨으면 건드리지 않는다. */
+    /** 담당자가 PDF를 다시 고를 수 있게 견적도 추출 실패로 바꾼다. 그사이 PDF를 바꿨으면 건드리지 않는다. */
     private void fail(Task task, String reason) {
         jdbc.sql(
                         """

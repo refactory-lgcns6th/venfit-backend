@@ -160,6 +160,101 @@ class QuoteExtractionsTests {
                 .isInstanceOf(ApiException.class);
     }
 
+    /** 다시 읽는 동안 같은 PDF를 또 골라도 변환본 연결이 남는다. */
+    @Test
+    void choosingTheSamePdfWhileReadingKeepsTheConversion() throws Exception {
+        UUID pdf = pdf("견적서");
+        UUID quote = quotes.open(reply(pdf));
+        TestQuoteSupport.overrideExtractor =
+                (mail, md) -> {
+                    throw new IllegalStateException("모델 응답 없음");
+                };
+        var extractions = with(content -> Optional.of(MARKDOWN));
+        extractions.runNext();
+        TestQuoteSupport.overrideExtractor =
+                (mail, md) -> {
+                    quotes.selectSource(quote, new Quotes.SourceSelectionRequest(pdf));
+                    return new QuoteExtractor.Extracted(null, TestQuoteSupport.parse(md, "pdf"));
+                };
+        later();
+        extractions.runNext();
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT status || '/' || (md_raw_doc_id IS NOT NULL) FROM venfit.quote WHERE quote_id = ?")
+                                .param(quote)
+                                .query(String.class)
+                                .single())
+                .isEqualTo("VALID/true");
+    }
+
+    /** 저장한 변환본이 있으면 에이전트가 보낸 저장 위치를 원문으로 읽지 않는다. */
+    @Test
+    void theStoredConversionWinsOverTheRequest() throws Exception {
+        UUID pdf = pdf("견적서");
+        UUID quote = quotes.open(reply(pdf));
+        TestQuoteSupport.overrideExtractor =
+                (mail, md) -> {
+                    throw new IllegalStateException("모델 응답 없음");
+                };
+        with(content -> Optional.of(MARKDOWN)).runNext();
+        TestQuoteSupport.overrideExtractor = null;
+        quotes.extract(
+                quote, new Quotes.ExtractRequest("s3://bucket/key", null, pdf), QuoteFixtures.LINE);
+        assertThat(quotes.detail(quote).finalAmount()).isEqualTo("196000.00");
+    }
+
+    /** 멈춘 작업은 15분 뒤 다시 가져오고, 늦게 끝난 앞 시도는 새 시도의 결과를 바꾸지 않는다. */
+    @Test
+    void anAbandonedTaskIsTakenOver() throws Exception {
+        UUID quote = quotes.open(reply(pdf("견적서")));
+        var next = with(content -> Optional.of(MARKDOWN));
+        with(
+                        content -> {
+                            assertThat(next.runNext()).isFalse();
+                            running("16 minutes", 1);
+                            assertThat(next.runNext()).isTrue();
+                            throw new IllegalStateException("늦은 실패");
+                        })
+                .runNext();
+        assertThat(state(quote)).isEqualTo("VALID/CONVERTED DONE/2");
+
+        UUID lost = quotes.open(reply(pdf("다음 견적서")));
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET status = 'RUNNING' WHERE status = 'PENDING' AND task = 'QUOTE_EXTRACT'")
+                .update();
+        running("16 minutes", 5);
+        assertThat(next.runNext()).isTrue();
+        assertThat(state(lost)).isEqualTo("EXTRACT_FAILED/FAILED FAILED/6");
+    }
+
+    /** 보류 중에도 추출까지는 하고(E-04), 끝난 품목행은 읽지 않는다. */
+    @Test
+    void aHeldLineIsReadButAClosedOneIsNot() throws Exception {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind)
+                        SELECT tenant_id, purchase_request_id, purchase_request_line_id, 'HOLD', 'USER' FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?\
+                        """)
+                .param(QuoteFixtures.LINE)
+                .update();
+        UUID quote = quotes.open(reply(pdf("견적서")));
+        var extractions = with(content -> Optional.of(MARKDOWN));
+        assertThat(extractions.runNext()).isTrue();
+        assertThat(state(quote)).isEqualTo("VALID/CONVERTED DONE/1");
+        quotes.open(reply(pdf("다음 견적서")));
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED'")
+                .update();
+        assertThat(extractions.runNext()).isFalse();
+    }
+
+    private void running(String age, int attempts) {
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET updated_at = now() - ?::interval, attempt_count = ? WHERE status = 'RUNNING' AND task = 'QUOTE_EXTRACT'")
+                .params(age, attempts)
+                .update();
+    }
+
     private QuoteExtractions with(QuoteConverter converter) {
         return new QuoteExtractions(quotes, support, converter, extractor, documents, jdbc);
     }

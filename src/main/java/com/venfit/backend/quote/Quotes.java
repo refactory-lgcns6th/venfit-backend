@@ -395,16 +395,17 @@ public class Quotes {
         MailTexts mailTexts = mailTextsProvider.getIfAvailable();
         // 메일 원문은 CRLF, 추출기가 준 조각은 LF일 수 있어 줄바꿈을 맞춘다.
         String mailBody = lf(mailTexts == null ? null : mailTexts.body(ctx.mailMessageId()));
-        // 저장해 둔 변환본을 읽는다. mdStorageRef로 원문을 받으면 그것을 쓴다.
+        // shortcut: 저장해 둔 변환본이 없으면 mdStorageRef를 저장 위치가 아니라 마크다운 원문으로 본다, 변환을 모두 백엔드가 하게 되면
+        // 뺀다(#224)
         String markdown =
-                req != null && req.mdStorageRef() != null && !req.mdStorageRef().isBlank()
-                        ? lf(req.mdStorageRef())
-                        : source.mdRawDocId() == null
+                source.mdRawDocId() != null
+                        ? lf(
+                                new String(
+                                        documents.content(source.mdRawDocId()),
+                                        StandardCharsets.UTF_8))
+                        : req == null || req.mdStorageRef() == null || req.mdStorageRef().isBlank()
                                 ? null
-                                : lf(
-                                        new String(
-                                                documents.content(source.mdRawDocId()),
-                                                StandardCharsets.UTF_8));
+                                : lf(req.mdStorageRef());
 
         if (!"CONVERTED".equals(ctx.convertStatus())
                 && (markdown == null || !markdown.contains("\n"))) {
@@ -443,8 +444,7 @@ public class Quotes {
 
         rejectNulInExtracted(extracted);
         return tx.execute(txStatus ->
-                saveVerified(
-                        quoteId, tenantId, ctx, source.rawDocId(), mailBody, markdown, extracted));
+                saveVerified(quoteId, tenantId, ctx, source, mailBody, markdown, extracted));
     }
 
     /** U-070: 견적판 상세 조회. */
@@ -1953,7 +1953,7 @@ public class Quotes {
             UUID quoteId,
             UUID tenantId,
             QuoteContext ctx,
-            UUID rawDocId,
+            Source source,
             String mailBody,
             String markdown,
             Extracted extracted) {
@@ -1970,7 +1970,7 @@ public class Quotes {
                 .single();
 
         QuoteRow current = loadQuoteRow(quoteId, tenantId);
-        if (!Objects.equals(rawDocId, loadSource(quoteId, tenantId).rawDocId())) {
+        if (!Objects.equals(source.rawDocId(), loadSource(quoteId, tenantId).rawDocId())) {
             throw new ApiException(
                     ErrorCode.VALIDATION_FAILED,
                     "읽는 동안 담당자가 견적서 PDF를 바꿨습니다. 바뀐 PDF로 다시 추출해 주세요.",
@@ -2247,7 +2247,7 @@ public class Quotes {
                             delivery_date = ?, lead_time_days = ?, lead_time_basis = ?, delivery_raw = ?,
                             moq = ?, price_terms = ?, payment_terms = ?, valid_until = ?,
                             source_locations = ?::jsonb, field_status = ?::jsonb, missing_fields = ?, convert_status = 'CONVERTED',
-                            status = ?, is_latest = ?, updated_at = clock_timestamp()
+                            md_raw_doc_id = COALESCE(md_raw_doc_id, ?), status = ?, is_latest = ?, updated_at = clock_timestamp()
                         WHERE quote_id = ? AND tenant_id = ?\
                         """)
                 .params(
@@ -2269,6 +2269,8 @@ public class Quotes {
                         support.toJson(sourceLocations),
                         support.toJson(fieldStatus),
                         missingFields.isEmpty() ? null : missingFields.toArray(String[]::new),
+                        // 읽는 동안 담당자가 같은 PDF를 다시 고르면 변환본 연결이 지워진다
+                        source.mdRawDocId(),
                         newStatus,
                         newIsLatest,
                         quoteId,

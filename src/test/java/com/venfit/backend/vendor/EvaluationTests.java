@@ -63,6 +63,7 @@ class EvaluationTests extends RfqApiTest {
     void clearMirror() {
         jdbc.sql(
                         """
+                        DELETE FROM common_mirror.metadata_fact WHERE fact_id = 7208;
                         DELETE FROM common_mirror.product_spec WHERE product_spec_id = 900000001;
                         DELETE FROM common_mirror.graph_schema_version WHERE graph_schema_version_id = 900000001;
                         DELETE FROM common_mirror.supply_relation WHERE source_id = 900000001;
@@ -393,19 +394,96 @@ class EvaluationTests extends RfqApiTest {
         assertThat(save(1014, with("reasonEvidenceIds", List.of("7208"))).status()).isEqualTo(200);
     }
 
+    /** 정의 판본을 아는 고객사 공통 관측 */
     private int local(String tenant, long vendorId, String validUntil) {
+        return local(tenant, vendorId, validUntil, "1, 'CUSTOMER', NULL, NULL");
+    }
+
+    /** terms는 "정의 판본, 수집 출처, 재사용할 구매요청, 철회 시각"이다. */
+    private int local(String tenant, long vendorId, String validUntil, String terms) {
         String id =
                 jdbc.sql(
                                 """
                                 WITH e AS (INSERT INTO venfit.local_evidence (tenant_id, source_url, snippet, checked_at)
                                            VALUES (?::uuid, 'https://example.invalid', '발췌', now()) RETURNING tenant_id, evidence_id)
-                                INSERT INTO venfit.vendor_meta (tenant_id, vendor_id, meta_code, value, valid_until, evidence_id)
-                                SELECT tenant_id, ?, 'cert', '{}', ?::date, evidence_id FROM e RETURNING evidence_id::text
-                                """)
+                                INSERT INTO venfit.vendor_meta (tenant_id, vendor_id, meta_code, value, valid_until, evidence_id,
+                                    meta_version, collection_origin, reuse_pr_id, revoked_at)
+                                SELECT tenant_id, ?, 'cert', '{}', ?::date, evidence_id, %s FROM e RETURNING evidence_id::text
+                                """
+                                        .formatted(terms))
                         .params(tenant, vendorId, validUntil)
                         .query(String.class)
                         .single();
-        return save(1014, with("reasonEvidenceIds", List.of(id))).status();
+        var reply = save(1014, with("reasonEvidenceIds", List.of(id)));
+        if (reply.status() != 200) {
+            assertThat(reply.code()).isEqualTo("EVIDENCE_REQUIRED");
+        }
+        return reply.status();
+    }
+
+    @Test
+    void onlyObservationsReusableForThisRequestAreEvidence() {
+        String tenant = value("SELECT tenant_id FROM venfit.eval_run");
+        String here =
+                "(SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = '"
+                        + LINE
+                        + "')";
+        String elsewhere = UUID.randomUUID().toString();
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request (purchase_request_id, tenant_id, conversation_id, requester_emp_no, buyer_emp_no, status, request_key)
+                        SELECT ?::uuid, tenant_id, conversation_id, requester_emp_no, buyer_emp_no, status, 'T-13-other'
+                        FROM venfit.purchase_request WHERE purchase_request_id = %s
+                        """
+                                .formatted(here))
+                .param(elsewhere)
+                .update();
+
+        assertThat(local(tenant, 1014, null, "1, 'CUSTOMER', NULL, NULL")).isEqualTo(200);
+        assertThat(local(tenant, 1014, null, "1, 'REQUEST', " + here + ", NULL")).isEqualTo(200);
+        String before =
+                value(
+                        "SELECT array_to_string(reason_evidence_ids, ',') FROM venfit.eval_candidate");
+        assertThat(local(tenant, 1014, null, "1, 'CUSTOMER', NULL, now()")).isEqualTo(422);
+        assertThat(local(tenant, 1014, null, "NULL, 'CUSTOMER', NULL, NULL")).isEqualTo(422);
+        assertThat(local(tenant, 1014, null, "1, NULL, NULL, NULL")).isEqualTo(422);
+        assertThat(local(tenant, 1014, null, "1, 'REQUEST', '" + elsewhere + "', NULL"))
+                .isEqualTo(422);
+        assertThat(
+                        value(
+                                "SELECT array_to_string(reason_evidence_ids, ',') FROM venfit.eval_candidate"))
+                .isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            nullValues = "-",
+            value = {
+                "1014, -, -, 200",
+                "1014, 2999-01-01, 2999-01-01, 200",
+                "7201, -, -, 422",
+                "1014, 2020-01-01, -, 422",
+                "1014, -, 2020-01-01, 422"
+            })
+    void newVendorFactIsEvidenceOnlyForItsVendorWhileReusable(
+            long owner, String validUntil, String reuseUntil, int expected) {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', 7201);
+                        INSERT INTO common_mirror.metadata_fact (fact_id, vendor_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id)
+                            VALUES (7208, 1014, 'official_homepage', 1, 'VENDOR', '"https://example.invalid"', now(), 7208);
+                        """)
+                .update();
+        jdbc.sql(
+                        "UPDATE common_mirror.metadata_fact SET vendor_id = ?, valid_until = ?::date, reuse_until = ?::timestamptz WHERE fact_id = 7208")
+                .params(owner, validUntil, reuseUntil)
+                .update();
+        var reply = save(1014, with("reasonEvidenceIds", List.of("7208")));
+        assertThat(reply.status()).isEqualTo(expected);
+        if (expected == 422) {
+            assertThat(reply.code()).isEqualTo("EVIDENCE_REQUIRED");
+            assertThat(count("eval_candidate")).isZero();
+        }
     }
 
     @Test

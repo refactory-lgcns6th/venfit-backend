@@ -137,7 +137,7 @@ class Evaluations {
         lock(run, lineId, evalRunId);
         validate(input);
         Business business = business(vendorId, input.businessRegNo());
-        requireEvidence(vendorId, input);
+        requireEvidence(lineId, vendorId, input);
         Map<String, Judgment> finals = finals(input.judgments());
         Exclusion exclusion = exclusion(evalRunId, vendorId, input, business, finals);
         if (input.status() == Status.EXCLUDED && exclusion == null) {
@@ -265,7 +265,7 @@ class Evaluations {
     }
 
     /** 추천과 충족·미충족 판정에는 근거가 있어야 하고, 적은 근거는 모두 이 업체의 것이어야 한다. */
-    private void requireEvidence(long vendorId, Evaluation e) {
+    private void requireEvidence(UUID lineId, long vendorId, Evaluation e) {
         if (e.status() == Status.RECOMMENDABLE && e.reasonEvidenceIds().isEmpty()) {
             throw noEvidence("reasonEvidenceIds");
         }
@@ -273,20 +273,22 @@ class Evaluations {
                 .anyMatch(j -> j.verdict() != Verdict.UNKNOWN && j.evidenceIds().isEmpty())) {
             throw noEvidence("judgments.evidenceIds");
         }
-        if (!usable(vendorId, e.reasonEvidenceIds())) {
+        if (!usable(lineId, vendorId, e.reasonEvidenceIds())) {
             throw noEvidence("reasonEvidenceIds");
         }
         if (!usable(
-                vendorId, e.judgments().stream().flatMap(j -> j.evidenceIds().stream()).toList())) {
+                lineId,
+                vendorId,
+                e.judgments().stream().flatMap(j -> j.evidenceIds().stream()).toList())) {
             throw noEvidence("judgments.evidenceIds");
         }
     }
 
     /**
-     * 공통 근거는 이 업체의 자료에 쓰인 것, 고객사 근거는 이 고객사가 이 업체에서 얻어 아직 유효한 것만 쓴다. shortcut: 특정 구매요청에서만 쓸 수 있는 근거를
-     * 가리지 못한다. #164의 재사용 범위가 정해지면 품목행을 함께 본다
+     * 공통 근거는 이 업체의 자료에 쓰인 것, 고객사 근거는 이 고객사가 이 업체에서 얻은 관측 중 이 구매요청에 다시 쓸 수 있는 것만 쓴다. 정의 판본이나 수집 출처를
+     * 모르는 관측은 쓰지 않는다.
      */
-    private boolean usable(long vendorId, List<String> evidenceIds) {
+    private boolean usable(UUID lineId, long vendorId, List<String> evidenceIds) {
         if (evidenceIds.stream().anyMatch(Objects::isNull)) {
             return false;
         }
@@ -306,15 +308,22 @@ class Evaluations {
                                                 OR EXISTS (SELECT 1 FROM common_mirror.certification x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id)
                                                 OR EXISTS (SELECT 1 FROM common_mirror.financial_record x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id)
                                                 OR EXISTS (SELECT 1 FROM common_mirror.supply_relation x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id)
+                                                OR EXISTS (SELECT 1 FROM common_mirror.metadata_fact x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id
+                                                           AND (x.valid_until IS NULL OR x.valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date)
+                                                           AND (x.reuse_until IS NULL OR x.reuse_until > now()))
                                                 -- 같은 게시 품목을 여러 업체가 공급할 수 있어 품목 근거는 규격에 쓰인 것만 함께 쓴다
                                                 OR EXISTS (SELECT 1 FROM common_mirror.product_spec x JOIN common_mirror.supply_relation r USING (listing_item_id)
                                                            WHERE r.vendor_id = :vendor AND x.evidence_id = e.evidence_id))
                                             UNION
                                             SELECT l.evidence_id::text FROM venfit.local_evidence l JOIN venfit.vendor_meta m USING (tenant_id, evidence_id)
                                             WHERE l.tenant_id = :tenant AND m.vendor_id = :vendor AND l.evidence_id::text IN (:ids)
-                                              AND (m.valid_until IS NULL OR m.valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date)) usable
+                                              AND (m.valid_until IS NULL OR m.valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date)
+                                              AND m.revoked_at IS NULL AND m.meta_version IS NOT NULL
+                                              AND (m.collection_origin = 'CUSTOMER' OR m.collection_origin = 'REQUEST' AND m.reuse_pr_id =
+                                                  (SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = :line))) usable
                                         """)
                                 .param("ids", ids)
+                                .param("line", lineId)
                                 .param("vendor", vendorId)
                                 .param("tenant", access.tenantId())
                                 .query(Integer.class)

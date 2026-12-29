@@ -1,6 +1,7 @@
 package com.venfit.backend.vendor;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -51,12 +53,26 @@ class EvaluationTests extends RfqApiTest {
                         INSERT INTO common_mirror.supply_relation (supply_relation_id, evidence_id, source_id, listing_id, listing_item_id, source_vendor_id, role_code, vendor_id)
                             SELECT id, id, 900000001, 900000001, id, v, 'SELLER', v
                             FROM (SELECT vendor_id AS v, CASE vendor_id WHEN 1014 THEN 7200 ELSE vendor_id END AS id FROM common_mirror.vendor WHERE vendor_id IN %1$s) x;
-                        DELETE FROM venfit.eval_candidate;
+                        DELETE FROM venfit.eval_evidence; DELETE FROM venfit.eval_candidate;
                         UPDATE venfit.eval_run SET status = 'RANKING', result = NULL, completed_at = NULL, criteria = '[]', fallback_ack_by = 'P20101', fallback_ack_at = now();
                         """
                                 .formatted(VENDORS))
                 .update();
+        bundle(101);
         run = start("VENDOR_RECOMMEND", EVAL);
+    }
+
+    /** 백엔드에 적용된 공통 자료의 배포 판본을 바꾼다. */
+    private void bundle(long version) {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.app_config (config_key, tenant_id, value, updated_by)
+                        SELECT 'mirror/applied/aurora', tenant_id, jsonb_build_object('bundle_version', ?::bigint), 'A00001'
+                        FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid
+                        ON CONFLICT (config_key) DO UPDATE SET tenant_id = excluded.tenant_id, value = excluded.value
+                        """)
+                .params(version, LINE)
+                .update();
     }
 
     @AfterEach
@@ -75,7 +91,8 @@ class EvaluationTests extends RfqApiTest {
                         DELETE FROM common_mirror.evidence WHERE evidence_id BETWEEN 7200 AND 7208;
                         DELETE FROM common_mirror.listing_item WHERE listing_id = 900000001;
                         DELETE FROM common_mirror.listing WHERE listing_id = 900000001;
-                        DELETE FROM venfit.vendor_meta; DELETE FROM venfit.local_evidence;
+                        DELETE FROM venfit.vendor_meta; DELETE FROM venfit.local_evidence; DELETE FROM venfit.eval_evidence;
+                        DELETE FROM venfit.app_config WHERE config_key = 'mirror/applied/aurora';
                         """)
                 .update();
     }
@@ -516,6 +533,144 @@ class EvaluationTests extends RfqApiTest {
                 assertThat(reply.code()).isEqualTo("EVIDENCE_REQUIRED");
             }
         }
+    }
+
+    private void insertCertificate(String validUntil) {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', 7201);
+                        INSERT INTO common_mirror.certification (certification_id, vendor_id, certification_type, certification_name, evidence_id, valid_until)
+                            VALUES (7208, 1014, 'ISO', 'ISO 9001', 7208, '%s');
+                        """
+                                .formatted(validUntil))
+                .update();
+    }
+
+    private Reply saveJudgment(String verdict, String evidenceId) {
+        var judgment = judgment("cert", verdict, false);
+        judgment.put("evidenceIds", List.of(evidenceId));
+        return save(1014, with("judgments", List.of(judgment)));
+    }
+
+    @Test
+    void expiredCertificateIsEvidenceOnlyForUnmet() {
+        insertCertificate("2020-01-01");
+        for (String verdict : List.of("MET", "UNKNOWN")) {
+            assertThat(saveJudgment(verdict, "7208").code())
+                    .as(verdict)
+                    .isEqualTo("EVIDENCE_REQUIRED");
+        }
+        assertThat(save(1014, with("reasonEvidenceIds", List.of("7208"))).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+        assertThat(count("eval_evidence")).isZero();
+
+        assertThat(saveJudgment("UNMET", "7208").status()).isEqualTo(200);
+        assertThat(
+                        value(
+                                "SELECT snapshot #>> '{items,0,validUntil}' FROM venfit.eval_evidence WHERE evidence_ref = 'BASE:7208@101'"))
+                .isEqualTo("2020-01-01");
+    }
+
+    /** 관측의 기한이 지난 것은 지금 효력을 모른다는 뜻일 뿐 미충족의 근거가 아니다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"valid_until", "reuse_until"})
+    void expiredObservationIsNotEvidenceEvenForUnmet(String deadline) {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', 7201);
+                        INSERT INTO common_mirror.metadata_fact (fact_id, vendor_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id, %s)
+                            VALUES (7208, 1014, 'official_homepage', 1, 'VENDOR', '1', now(), 7208, '2020-01-01');
+                        """
+                                .formatted(deadline))
+                .update();
+        assertThat(saveJudgment("UNMET", "7208").code()).isEqualTo("EVIDENCE_REQUIRED");
+
+        String tenant = value("SELECT tenant_id FROM venfit.eval_run");
+        assertThat(local(tenant, 1014, "2020-01-01")).isEqualTo(422);
+        assertThat(
+                        saveJudgment("UNMET", value("SELECT evidence_id FROM venfit.vendor_meta"))
+                                .code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+        assertThat(count("eval_evidence")).isZero();
+    }
+
+    @Test
+    void evidenceIsSavedWithItsVersionAndSnapshot() {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', 7201);
+                        INSERT INTO common_mirror.metadata_fact (fact_id, vendor_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id)
+                            VALUES (7208, 1014, 'official_homepage', 3, 'VENDOR', '"https://example.invalid"', now(), 7208);
+                        """)
+                .update();
+        saved(1014, with("reasonEvidenceIds", List.of("7200", "7208")));
+        assertThat(
+                        value(
+                                "SELECT string_agg(concat_ws(' ', evidence_ref, source_kind, source_versions), ', ' ORDER BY evidence_ref) FROM venfit.eval_evidence WHERE evidence_ref LIKE 'BASE:720%'"))
+                .isEqualTo(
+                        "BASE:7200@101 BASE {\"bundleVersion\": \"101\"}, BASE:7208@101 BASE {\"metaVersion\": \"3\", \"bundleVersion\": \"101\"}");
+        assertThat(
+                        value(
+                                """
+                                SELECT concat_ws('/', snapshot ->> 'vendorName' = (SELECT vendor_name FROM common_mirror.vendor WHERE vendor_id = 1014),
+                                    snapshot #>> '{items,0,code}', snapshot #>> '{items,0,value}', snapshot ->> 'locator', snapshot ->> 'capturedAt' IS NOT NULL, snapshot ?? 'snippet')
+                                FROM venfit.eval_evidence WHERE evidence_ref = 'BASE:7208@101'
+                                """))
+                .isEqualTo("t/official_homepage/https://example.invalid/test/t/f");
+
+        assertThat(local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, null))
+                .isEqualTo(200);
+        assertThat(
+                        value(
+                                """
+                                SELECT concat_ws('/', evidence_ref = 'CUSTOMER:' || m.evidence_id || '@1', source_versions ->> 'metaVersion', source_versions ->> 'checkedAt' IS NOT NULL,
+                                    source_versions ?? 'bundleVersion', snapshot #>> '{items,0,code}', snapshot ->> 'sourceUrl', snapshot ->> 'snippet')
+                                FROM venfit.eval_evidence, venfit.vendor_meta m WHERE source_kind = 'CUSTOMER'
+                                """))
+                .isEqualTo("t/1/t/f/cert/https://example.invalid/발췌");
+    }
+
+    @Test
+    void savingAgainKeepsTheEvidenceOfTheEarlierEvaluation() {
+        insertCertificate("2999-01-01");
+        saveJudgment("MET", "7208");
+        String all =
+                "SELECT string_agg(e::text, ';' ORDER BY evidence_ref) FROM venfit.eval_evidence e WHERE evidence_ref LIKE '%@101'";
+        String before = value(all);
+        assertThat(before).contains("BASE:7208@101", "2999-01-01");
+
+        bundle(102);
+        jdbc.sql(
+                        "UPDATE common_mirror.certification SET valid_until = '2020-01-01' WHERE certification_id = 7208")
+                .update();
+        for (int i = 0; i < 2; i++) {
+            assertThat(saveJudgment("UNMET", "7208").status()).isEqualTo(200);
+        }
+        assertThat(save(1014, body(1)).status()).isEqualTo(200); // 이번에는 쓰지 않은 근거도 남는다
+
+        assertThat(value(all)).isEqualTo(before);
+        assertThat(count("eval_evidence WHERE evidence_ref = 'BASE:7208@102'")).isEqualTo(1);
+        assertThat(count("eval_candidate")).isEqualTo(1);
+    }
+
+    @Test
+    void anotherCustomersEvidenceIsNeitherUsedNorSaved() {
+        assertThat(local(UUID.randomUUID().toString(), 1014, null)).isEqualTo(422);
+        String other = value("SELECT evidence_id FROM venfit.vendor_meta");
+        assertThat(saveJudgment("UNMET", other).code()).isEqualTo("EVIDENCE_REQUIRED");
+        assertThat(count("eval_evidence")).isZero();
+        assertThat(count("eval_candidate")).isZero();
+    }
+
+    @Test
+    void evidenceWithoutAnAppliedBundleIsNotSaved() {
+        jdbc.sql("DELETE FROM venfit.app_config WHERE config_key = 'mirror/applied/aurora'")
+                .update();
+        assertThatThrownBy(() -> save(1014, body(1)))
+                .hasRootCauseInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage("적용한 공통 자료의 배포 판본이 없습니다.");
+        assertThat(count("eval_evidence")).isZero();
+        assertThat(count("eval_candidate")).isZero();
     }
 
     @Test

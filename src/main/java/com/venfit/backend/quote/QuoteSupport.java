@@ -152,6 +152,22 @@ class QuoteSupport {
 
     /** 잠근 품목행이 닫히거나 선정을 마쳤으면 새 견적 자료를 만들지 않는다. */
     void requireUnselected(UUID lineId, UUID correctableVendorId) {
+        requireNotClosed(lineId);
+        int confirmed =
+                jdbc.sql(
+                                """
+                                SELECT count(*) FROM venfit.quote_comparison
+                                WHERE purchase_request_line_id = ? AND tenant_id = ? AND status = 'CONFIRMED'\
+                                """)
+                        .params(lineId, tenantId())
+                        .query(Integer.class)
+                        .single();
+        if (confirmed > 0 && !correcting(lineId, correctableVendorId)) {
+            throw new ApiException(ErrorCode.ALREADY_SELECTED, "이미 업체 선정이 완료된 품목행입니다.");
+        }
+    }
+
+    void requireNotClosed(UUID lineId) {
         boolean closed =
                 jdbc.sql(
                                 """
@@ -165,18 +181,6 @@ class QuoteSupport {
                         .single();
         if (closed) {
             throw new ApiException(ErrorCode.LINE_CLOSED, "닫히거나 삭제된 품목행입니다.");
-        }
-        int confirmed =
-                jdbc.sql(
-                                """
-                                SELECT count(*) FROM venfit.quote_comparison
-                                WHERE purchase_request_line_id = ? AND tenant_id = ? AND status = 'CONFIRMED'\
-                                """)
-                        .params(lineId, tenantId())
-                        .query(Integer.class)
-                        .single();
-        if (confirmed > 0 && !correcting(lineId, correctableVendorId)) {
-            throw new ApiException(ErrorCode.ALREADY_SELECTED, "이미 업체 선정이 완료된 품목행입니다.");
         }
     }
 

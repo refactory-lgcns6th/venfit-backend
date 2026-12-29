@@ -415,7 +415,10 @@ class PrDraftsTests {
                 "\"categorical\":{\"a\":1}",
                 "\"value\":10,\"categorical\":\"M10\"",
                 "\"value\":10,\"maxValue\":12",
-                "\"minValue\":10,\"categorical\":\"M10\""
+                "\"minValue\":10,\"categorical\":\"M10\"",
+                "\"minValue\":true,\"maxValue\":12",
+                "\"minValue\":10,\"maxValue\":\"12mm\"",
+                "\"maxValue\":false"
             })
     void malformedSpecValueIsRejectedAndKeepsTheReconfirmation(String value) {
         save(1, BOLT);
@@ -430,6 +433,36 @@ class PrDraftsTests {
                                                 + "}]}")))
                 .isEqualTo("422 VALIDATION_FAILED");
         assertThat(all()).isEqualTo(before);
+    }
+
+    /** 보낸 경계가 숫자여도 저장된 반대쪽 경계가 숫자가 아니면 합친 범위를 받지 않는다. */
+    @Test
+    void aStoredBoundThatIsNotANumberIsNotMerged() {
+        save(1, BOLT);
+        save(2, change("\"itemName\":\"너트\""));
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET specs = '{\"specList\":[{\"specName\":\"압력\",\"minValue\":true}]}' WHERE purchase_request_id = ?")
+                .param(draft)
+                .update();
+        String before = all();
+        String range = "\"specs\":{\"specList\":[{\"specName\":\"압력\",%s\"maxValue\":12}]}";
+        assertThat(save(3, change(range.formatted("")))).isEqualTo("422 VALIDATION_FAILED");
+        assertThat(all()).isEqualTo(before);
+        assertThat(save(3, change(range.formatted("\"minValue\":10,")))).isEqualTo("200 4");
+        assertThat(reconfirm(1)).isEqualTo("{requestedQty,requestedUom}");
+    }
+
+    @Test
+    void sameSpecsWithExtraSpacesKeepTheReconfirmation() {
+        save(1, BOLT);
+        save(2, change("\"itemName\":\"너트\""));
+        String specs = json.readTree(specs(1)).toString();
+        String padded =
+                specs.replace("\"specName\":\"", "\"specName\":\" ")
+                        .replace("\"categorical\":\"", "\"categorical\":\" ");
+        assertThat(padded).isNotEqualTo(specs);
+        assertThat(save(3, change("\"specs\":" + padded))).isEqualTo("200 4");
+        assertThat(reconfirm(1)).isEqualTo("{specs,requestedQty,requestedUom}");
     }
 
     @Test

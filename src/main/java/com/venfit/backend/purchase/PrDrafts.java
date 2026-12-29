@@ -78,6 +78,11 @@ public class PrDrafts {
             JsonNode maxValue,
             JsonNode categorical) {
 
+        /** 앞뒤 공백만 다른 이름은 같은 규격이다. */
+        Spec {
+            specName = text(specName);
+        }
+
         boolean answered() {
             return filled(value) || filled(minValue) || filled(maxValue) || filled(categorical);
         }
@@ -108,7 +113,10 @@ public class PrDrafts {
             JsonNode max = kept(orNull(maxValue), sameRange ? old.maxValue() : null);
             BigDecimal low = number(min);
             BigDecimal high = number(max);
-            if (low != null && high != null && low.compareTo(high) > 0) {
+            // 물려받은 경계까지 합친 범위가 숫자이고 순서가 맞아야 한다
+            if (min != null && low == null
+                    || max != null && high == null
+                    || low != null && high != null && low.compareTo(high) > 0) {
                 throw invalid("specs");
             }
             return new Spec(specName, newUnit, orNull(value), min, max, orNull(categorical));
@@ -495,19 +503,20 @@ public class PrDrafts {
                 && entries(specs).stream().anyMatch(s -> has(before, s) || !has(given, s));
     }
 
-    /** 8과 "8.0"처럼 표기만 다른 숫자는 같은 값이다. */
     private static boolean has(List<JsonNode> entries, JsonNode entry) {
-        return entries.stream()
-                .anyMatch(e ->
-                        e.equals(
-                                (a, b) -> {
-                                    BigDecimal x = Spec.number(a);
-                                    BigDecimal y = Spec.number(b);
-                                    return (x == null || y == null ? a.equals(b) : same(x, y))
-                                            ? 0
-                                            : 1;
-                                },
-                                entry));
+        return entries.stream().anyMatch(e -> e.equals((a, b) -> sameValue(a, b) ? 0 : 1, entry));
+    }
+
+    /** 8과 "8.0"처럼 표기만 다른 숫자와 앞뒤 공백만 다른 글자는 같은 값이다. */
+    private static boolean sameValue(JsonNode a, JsonNode b) {
+        BigDecimal x = Spec.number(a);
+        BigDecimal y = Spec.number(b);
+        if (x != null && y != null) {
+            return same(x, y);
+        }
+        return a.isString() && b.isString()
+                ? a.asString().strip().equals(b.asString().strip())
+                : a.equals(b);
     }
 
     private static List<JsonNode> entries(JsonNode specs) {

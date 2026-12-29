@@ -10,6 +10,7 @@ import com.venfit.backend.common.ToolRun;
 import java.text.ParseException;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -41,6 +42,13 @@ class SessionAccess implements Access {
     @Override
     public CurrentUser currentUser() {
         return login().user();
+    }
+
+    @Override
+    public Supplier<CurrentUser> liveUser() {
+        String id = login().sessionId();
+        return () ->
+                logins.login(id, sessions.find(id).orElseThrow(SessionAccess::required)).user();
     }
 
     @Override
@@ -96,7 +104,7 @@ class SessionAccess implements Access {
 
     /** 다른 요청이 이미 갱신했으면 그 토큰을 쓴다. */
     private String renewLogin(String sessionId, String old) {
-        Session session = sessions.touch(sessionId).orElseThrow(SessionAccess::required);
+        Session session = sessions.find(sessionId).orElseThrow(SessionAccess::required);
         if (old.equals(session.tokens().access())) {
             session =
                     sessions.renew(sessionId, session, idp::refresh)

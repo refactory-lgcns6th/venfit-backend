@@ -300,6 +300,13 @@ public class FakeAdapter {
                                 last,
                                 "{\"lineNo\":\"00001\",\"deleted\":true}",
                                 "{\"ready\":false,\"reason\":\"DELETED\"}");
+                case "ONLY_SECOND_DELETED" ->
+                        pr(
+                                ex,
+                                last,
+                                "{\"lineNo\":\"00002\",\"deleted\":true}",
+                                "{\"ready\":false,\"reason\":\"DELETED\"}");
+                case "NOT_FOUND" -> error(ex, 404, "NOT_FOUND");
                 case "OTHER_PR" -> pr(ex, "0010009999", LINES, "{\"ready\":true}");
                 case "NO_LINE" -> pr(ex, last, "", "{\"ready\":true}");
                 case "VDF_MIXED" ->

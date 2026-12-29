@@ -3,6 +3,7 @@ package com.venfit.backend.negotiation;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.negotiation.NegotiationSupport.Vendor;
 import com.venfit.backend.quote.QuoteComparisons;
@@ -69,14 +70,17 @@ class TargetRanges {
             BigDecimal basisQty,
             boolean mine) {}
 
-    Range range(UUID headerLineId, UUID rfqVendorId, UUID quoteComparisonId) {
+    Range range(ToolRun run, UUID headerLineId, UUID rfqVendorId, UUID quoteComparisonId) {
         Vendor vendor = support.vendor(rfqVendorId);
         RfqLines.requireSameLine(headerLineId, vendor.purchaseRequestLineId());
-        return range(vendor, quoteComparisonId, pastPrice(vendor));
+        return range(vendor, quoteComparisonId, pastPrice(run, vendor));
     }
 
-    /** 그 업체와 이 품목을 가장 최근에 거래한 단가(A-06). 조회하지 못하거나 단위를 확인하지 못하면 null이다. 트랜잭션 밖에서 부른다. */
-    BigDecimal pastPrice(Vendor vendor) {
+    /**
+     * 그 업체와 이 품목을 가장 최근에 거래한 단가(A-06). ERP 장애로 조회하지 못하거나 단위를 확인하지 못하면 null이다. 로그인 만료와 권한 거절은 거래 이력이
+     * 없는 것과 구분되게 오류로 답한다. 트랜잭션 밖에서 부른다.
+     */
+    BigDecimal pastPrice(ToolRun run, Vendor vendor) {
         Line line =
                 jdbc.sql(
                                 "SELECT erp_item_code, COALESCE(erp_uom, requested_uom) AS uom FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?")
@@ -88,7 +92,7 @@ class TargetRanges {
             return null;
         }
         try {
-            String token = access.erpReadToken();
+            String token = access.erpToken(run);
             // 거래 실적에는 단위가 없어 품목의 발주 단위로 확인한다.
             var items = erp.items(token, null, null, null, line.erpItemCode()).data().items();
             if (items == null
@@ -110,7 +114,12 @@ class TargetRanges {
                             .map(t -> new BigDecimal(t.unitPrice()))
                             .filter(p -> p.signum() > 0)
                             .orElse(null);
-        } catch (ApiException | RestClientException | NumberFormatException e) {
+        } catch (ApiException e) {
+            if (e.code() == ErrorCode.ERP_FORBIDDEN || e.code() == ErrorCode.AUTH_REQUIRED) {
+                throw e;
+            }
+            return null;
+        } catch (RestClientException | NumberFormatException e) {
             return null;
         }
     }

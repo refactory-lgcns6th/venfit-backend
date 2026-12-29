@@ -4,11 +4,14 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.handoff.HandoffSupport.LineInfo;
 import com.venfit.backend.quote.QuoteComparisons;
 import com.venfit.backend.rfq.RfqLines;
 import java.math.BigDecimal;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -53,7 +56,7 @@ public class TransferDrafts {
     }
 
     /** T-22: 업체별 최신 유효 견적 1건씩으로 ERP 전송 묶음 초안을 준비한다. */
-    public TransferDraftResponse prepareForTool(UUID lineId, UUID headerLineId) {
+    public TransferDraftResponse prepareForTool(ToolRun run, UUID lineId, UUID headerLineId) {
         RfqLines.requireSameLine(headerLineId, lineId);
         UUID tenantId = support.tenantId();
 
@@ -61,7 +64,7 @@ public class TransferDrafts {
         PreparedInput input = tx.execute(s -> loadInput(lineId, tenantId));
 
         // 2단계: A-05 거래처 등록 상태 확인(트랜잭션 밖) 및 페이로드 생성(U-129와 공통).
-        String readToken = access.erpReadToken();
+        String readToken = access.erpToken(run);
         BuiltPayload built =
                 buildPayload(
                         input.line(),
@@ -735,13 +738,7 @@ public class TransferDrafts {
                         ORDER BY r.rfq_vendor_id, dv.version_no DESC, r.created_at DESC, r.handoff_receipt_id DESC\
                         """)
                 .params(draftId, parseBuyerExcluded(context).keySet().toArray(UUID[]::new))
-                .query((rs, i) ->
-                        new ReceiptState(
-                                rs.getObject("handoff_receipt_id", UUID.class),
-                                rs.getObject("rfq_vendor_id", UUID.class),
-                                rs.getString("status"),
-                                rs.getString("receipt_no"),
-                                rs.getObject("matched", Boolean.class)))
+                .query(TransferDrafts::receiptState)
                 .list();
     }
 
@@ -766,23 +763,40 @@ public class TransferDrafts {
 
     /** 추가 묶음의 업체 중 앞 묶음까지 통틀어 ERP에 마지막으로 접수된 것이 보낸 것과 다른 업체가 있는지. 있으면 그 업체를 뺐어도 정정해야 끝난다. */
     static boolean wrongInErp(JdbcClient jdbc, UUID draftId, Map<String, Object> context) {
+        return lastReceivedInScope(jdbc, draftId, context).stream()
+                .anyMatch(r -> !Boolean.TRUE.equals(r.matched()));
+    }
+
+    /** 추가 묶음의 업체별로 앞 묶음까지 통틀어 ERP에 마지막으로 접수된 것. */
+    static List<ReceiptState> lastReceivedInScope(
+            JdbcClient jdbc, UUID draftId, Map<String, Object> context) {
         Set<UUID> scope = parseScopeVendorIds(context);
-        return scope != null
-                && jdbc.sql(
-                                """
-                                SELECT EXISTS (SELECT 1 FROM (
-                                    SELECT DISTINCT ON (r.rfq_vendor_id) r.matched
-                                    FROM venfit.handoff_receipt r
-                                    JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
-                                    JOIN venfit.draft d ON d.draft_id = dv.draft_id
-                                    WHERE d.purchase_request_line_id = (SELECT purchase_request_line_id FROM venfit.draft WHERE draft_id = ?)
-                                      AND d.kind = 'ERP_TRANSFER' AND r.rfq_vendor_id = ANY(?) AND r.status = 'RECEIVED'
-                                    ORDER BY r.rfq_vendor_id, d.created_at DESC, dv.version_no DESC, r.created_at DESC, r.handoff_receipt_id DESC) last
-                                WHERE last.matched IS NOT TRUE)\
-                                """)
-                        .params(draftId, scope.toArray(UUID[]::new))
-                        .query(Boolean.class)
-                        .single();
+        if (scope == null) {
+            return List.of();
+        }
+        return jdbc.sql(
+                        """
+                        SELECT DISTINCT ON (r.rfq_vendor_id)
+                               r.handoff_receipt_id, r.rfq_vendor_id, r.status, r.receipt_no, r.matched
+                        FROM venfit.handoff_receipt r
+                        JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
+                        JOIN venfit.draft d ON d.draft_id = dv.draft_id
+                        WHERE d.purchase_request_line_id = (SELECT purchase_request_line_id FROM venfit.draft WHERE draft_id = ?)
+                          AND d.kind = 'ERP_TRANSFER' AND r.rfq_vendor_id = ANY(?) AND r.status = 'RECEIVED'
+                        ORDER BY r.rfq_vendor_id, d.created_at DESC, dv.version_no DESC, r.created_at DESC, r.handoff_receipt_id DESC\
+                        """)
+                .params(draftId, scope.toArray(UUID[]::new))
+                .query(TransferDrafts::receiptState)
+                .list();
+    }
+
+    private static ReceiptState receiptState(ResultSet rs, int row) throws SQLException {
+        return new ReceiptState(
+                rs.getObject("handoff_receipt_id", UUID.class),
+                rs.getObject("rfq_vendor_id", UUID.class),
+                rs.getString("status"),
+                rs.getString("receipt_no"),
+                rs.getObject("matched", Boolean.class));
     }
 
     private static Set<UUID> parseScopeVendorIds(Map<String, Object> context) {
@@ -1197,8 +1211,14 @@ public class TransferDrafts {
                                         "RECEIVED".equals(r.status())
                                                 && Boolean.TRUE.equals(r.matched()))
                         && !wrongInErp(jdbc, draftId, updatedContext);
+        // 추가 묶음이면 앞 묶음에서 접수된 업체의 새 회신도 기다린다.
         boolean completeNow =
-                received && settled(jdbc, counted, parseBuyerExcluded(updatedContext).keySet());
+                received
+                        && settled(jdbc, counted, parseBuyerExcluded(updatedContext).keySet())
+                        && settled(
+                                jdbc,
+                                lastReceivedInScope(jdbc, draftId, updatedContext),
+                                parseBuyerExcluded(updatedContext).keySet());
         // 추가 묶음의 업체가 새 회신 확인 때문에 잠깐 빠진 것이면 닫지 않고 기다린다. 앞 묶음에서 늦게 접수된 업체는 더 보낼 것이 없다.
         Set<UUID> scope = parseScopeVendorIds(updatedContext);
         Set<UUID> buyerExcluded = parseBuyerExcluded(updatedContext).keySet();

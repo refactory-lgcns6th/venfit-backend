@@ -154,11 +154,15 @@ class Evaluations {
     /** 평가한 등록번호와 공통 자료의 영업 상태. 번호를 정하지 못했으면 모두 null이다. */
     private record Business(String regNo, String status, OffsetDateTime asOf) {}
 
-    /** 인증은 기한이 남아도 지금 효력을 알 수 없다(UNCONFIRMED). 만료는 공통 자료의 인증에서만 확인한다. */
+    /**
+     * 인증은 기한이 남아도 지금 효력을 알 수 없다(UNCONFIRMED). 만료는 공통 자료의 인증에서만 확인한다. 평가한 등록번호를 정하지 못하면 어느 번호의 영업
+     * 상태인지 모른다(AMBIGUOUS).
+     */
     private enum Effect {
         VALID,
         EXPIRED,
-        UNCONFIRMED
+        UNCONFIRMED,
+        AMBIGUOUS
     }
 
     private record Item(String code, Effect effect) {}
@@ -177,7 +181,7 @@ class Evaluations {
         lock(run, lineId, evalRunId);
         validate(input);
         Business business = business(vendorId, input.businessRegNo());
-        List<Evidence> evidence = requireEvidence(lineId, vendorId, input);
+        List<Evidence> evidence = requireEvidence(lineId, vendorId, business.regNo(), input);
         Map<String, Judgment> finals = finals(input.judgments());
         Exclusion exclusion = exclusion(evalRunId, vendorId, input, business, finals);
         if (input.status() == Status.EXCLUDED && exclusion == null) {
@@ -308,7 +312,7 @@ class Evaluations {
     }
 
     /** 추천과 충족·미충족 판정에는 근거가 있어야 하고, 적은 근거는 모두 이 업체의 것이어야 한다. */
-    private List<Evidence> requireEvidence(UUID lineId, long vendorId, Evaluation e) {
+    private List<Evidence> requireEvidence(UUID lineId, long vendorId, String regNo, Evaluation e) {
         if (e.status() == Status.RECOMMENDABLE && e.reasonEvidenceIds().isEmpty()) {
             throw noEvidence("reasonEvidenceIds");
         }
@@ -324,7 +328,8 @@ class Evaluations {
         }
         Set<String> ids = new HashSet<>(e.reasonEvidenceIds());
         e.judgments().forEach(j -> ids.addAll(j.evidenceIds()));
-        List<Evidence> evidence = ids.isEmpty() ? List.of() : evidence(lineId, vendorId, ids);
+        List<Evidence> evidence =
+                ids.isEmpty() ? List.of() : evidence(lineId, vendorId, regNo, ids);
         Map<String, List<Item>> items = new HashMap<>();
         for (Evidence x : evidence) {
             items.put(x.id(), List.of(json.readValue(x.effects(), Item[].class)));
@@ -333,7 +338,10 @@ class Evaluations {
         if (!e.reasonEvidenceIds().stream()
                 .allMatch(id ->
                         items.getOrDefault(id, List.of()).stream()
-                                .anyMatch(i -> i.code() != null && i.effect() == Effect.VALID))) {
+                                .anyMatch(i ->
+                                        i.code() != null
+                                                && (i.effect() == Effect.VALID
+                                                        || i.effect() == Effect.AMBIGUOUS)))) {
             throw noEvidence("reasonEvidenceIds");
         }
         if (!e.judgments().stream().allMatch(j -> supported(j, items))) {
@@ -360,11 +368,12 @@ class Evaluations {
             Set<Effect> effects = new HashSet<>();
             (unknown && same.isEmpty() || !itemKey ? all : same)
                     .stream()
-                            .filter(i -> unknown || i.code() != null)
+                            .filter(i ->
+                                    unknown || i.code() != null && i.effect() != Effect.AMBIGUOUS)
                             .forEach(i -> effects.add(i.effect()));
             boolean ok =
                     unknown
-                            ? effects.contains(Effect.VALID) || effects.contains(Effect.UNCONFIRMED)
+                            ? !Set.of(Effect.EXPIRED).containsAll(effects)
                             : effects.equals(Set.of(Effect.VALID))
                                     || j.verdict() == Verdict.UNMET
                                             && effects.equals(Set.of(Effect.EXPIRED));
@@ -377,9 +386,10 @@ class Evaluations {
 
     /**
      * 공통 근거는 이 업체의 자료에 쓰인 것, 고객사 근거는 이 고객사가 이 업체에서 얻은 관측 중 이 구매요청에 다시 쓸 수 있는 것만 쓴다. 정의 판본이나 수집 출처를
-     * 모르는 관측은 쓰지 않는다. 관측은 기한이 지나면 지금 효력을 알 수 없어 뺀다.
+     * 모르는 관측은 쓰지 않는다. 관측은 기한이 지나면 지금 효력을 알 수 없어 뺀다. 등록번호와 영업 상태는 평가한 번호(정하지 못했으면 이 업체의 모든 번호)의 것만,
+     * 상태는 business()처럼 번호마다 최신 것만 쓴다.
      */
-    private List<Evidence> evidence(UUID lineId, long vendorId, Set<String> ids) {
+    private List<Evidence> evidence(UUID lineId, long vendorId, String regNo, Set<String> ids) {
         return jdbc.sql(
                         """
                         WITH facts (kind, id, code, value, valid_from, valid_until, meta_version, checked_at, effect) AS (
@@ -387,10 +397,14 @@ class Evaluations {
                             FROM common_mirror.vendor WHERE vendor_id = :vendor
                             UNION ALL
                             SELECT 'BASE', evidence_id::text, 'business_no', to_jsonb(registration_no), NULL, NULL, NULL, NULL, 'VALID'
-                            FROM common_mirror.business_registration WHERE vendor_id = :vendor
+                            FROM common_mirror.business_registration WHERE vendor_id = :vendor AND registration_no = COALESCE(:regNo, registration_no)
                             UNION ALL
-                            SELECT 'BASE', x.evidence_id::text, 'business_status', to_jsonb(x.status_name), NULL, NULL, NULL, x.checked_at, 'VALID'
-                            FROM common_mirror.business_status x JOIN common_mirror.business_registration b USING (registration_no) WHERE b.vendor_id = :vendor
+                            SELECT 'BASE', x.evidence_id::text, 'business_status', to_jsonb(x.status_name), NULL, NULL, NULL, x.checked_at,
+                                   CASE WHEN :regNo::text IS NULL THEN 'AMBIGUOUS' ELSE 'VALID' END
+                            FROM common_mirror.business_registration b
+                            CROSS JOIN LATERAL (SELECT * FROM common_mirror.business_status s WHERE s.registration_no = b.registration_no
+                                                ORDER BY checked_at DESC, business_status_id DESC LIMIT 1) x
+                            WHERE b.vendor_id = :vendor AND b.registration_no = COALESCE(:regNo, b.registration_no)
                             UNION ALL
                             SELECT 'BASE', evidence_id::text, CASE WHEN is_head_office THEN 'headquarters_address' ELSE 'site_address' END, to_jsonb(address),
                                    NULL, NULL, NULL, NULL, 'VALID'
@@ -466,6 +480,7 @@ class Evaluations {
                 .param("ids", ids)
                 .param("line", lineId)
                 .param("vendor", vendorId)
+                .param("regNo", regNo)
                 .param("tenant", access.tenantId())
                 .query(Evidence.class)
                 .list();

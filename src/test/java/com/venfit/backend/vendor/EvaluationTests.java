@@ -86,7 +86,7 @@ class EvaluationTests extends RfqApiTest {
                         DELETE FROM common_mirror.graph_schema_version WHERE graph_schema_version_id = 900000001;
                         DELETE FROM common_mirror.supply_relation WHERE source_id = 900000001;
                         DELETE FROM common_mirror.source_vendor WHERE source_id = 900000001;
-                        DELETE FROM common_mirror.business_status WHERE evidence_id = 900000001;
+                        DELETE FROM common_mirror.business_status WHERE evidence_id = 900000001 OR business_status_id BETWEEN 9014 AND 9016;
                         DELETE FROM common_mirror.business_registration WHERE evidence_id = 900000001 AND vendor_id BETWEEN 7201 AND 7207 OR registration_no = '0000009016';
                         DELETE FROM common_mirror.vendor WHERE vendor_id BETWEEN 7201 AND 7207;
                         DELETE FROM common_mirror.evidence WHERE evidence_id BETWEEN 7200 AND 7208;
@@ -296,6 +296,62 @@ class EvaluationTests extends RfqApiTest {
         assertThat(save(1014, with("businessRegNo", "0000072014")).code())
                 .isEqualTo("VALIDATION_FAILED");
         assertThat(save(9999999, body(1)).status()).isEqualTo(404);
+    }
+
+    /**
+     * 1014에 두 번째 번호를 더한다. 근거 7205는 두 번째 번호, 7206은 첫 번호의 이전 상태, 7207은 첫 번호의 최신 상태(시각이 같으면 뒤의 행)에만
+     * 쓰인다.
+     */
+    private void addSecondNumber() {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.business_registration VALUES ('0000009016', 1014, 7204);
+                        INSERT INTO common_mirror.business_status VALUES (9014, 7205, '0000009016', '계속사업자', '2026-12-03T00:00:00Z'),
+                            (9015, 7206, '0000001014', '휴업자', '2026-12-02T00:00:00Z'), (9016, 7207, '0000001014', '계속사업자', '2026-12-02T00:00:00Z');
+                        """)
+                .update();
+    }
+
+    @Test
+    void onlyTheLatestStatusOfTheEvaluatedNumberIsEvidence() {
+        addSecondNumber();
+        Map.of(
+                        "business_status/7207", 200, // 고른 번호의 최신 상태
+                        "business_status/7206", 422, // 같은 번호의 이전 상태
+                        "business_status/7205", 422, // 다른 번호의 최신 상태
+                        "business_no/7204", 422) // 다른 번호
+                .forEach((item, expected) -> {
+                    String key = item.split("/")[0];
+                    String id = item.split("/")[1];
+                    var body = with("businessRegNo", "0000001014");
+                    var judgment = judgment(key, "MET", true);
+                    judgment.put("evidenceIds", List.of(id));
+                    body.put("judgments", List.of(judgment));
+                    assertThat(save(1014, body).status()).as(item).isEqualTo(expected);
+                    body = with("businessRegNo", "0000001014");
+                    body.put("reasonEvidenceIds", List.of(id));
+                    assertThat(save(1014, body).status()).as(item + " 추천 이유").isEqualTo(expected);
+                });
+        var other = with("businessRegNo", "0000009016");
+        other.put("reasonEvidenceIds", List.of("7204", "7205"));
+        assertThat(saved(1014, other)).isEqualTo("RECOMMENDABLE/-/0000009016");
+    }
+
+    @Test
+    void undecidedNumberIsSavedAsUnknownWithTheStatusOfEachNumber() {
+        addSecondNumber();
+        for (String id : List.of("7204", "7205", "7207")) {
+            assertThat(saved(1014, with("reasonEvidenceIds", List.of(id))))
+                    .isEqualTo("EXCLUDED/STATUS_UNKNOWN/-");
+        }
+        assertThat(save(1014, with("reasonEvidenceIds", List.of("7206"))).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+        // 어느 번호의 상태인지 모르므로 미확인 판정에만 쓴다
+        assertThat(saveJudgment("business_status", "UNKNOWN", "7207").status()).isEqualTo(200);
+        for (String verdict : List.of("MET", "UNMET")) {
+            assertThat(saveJudgment("business_status", verdict, "7207").code())
+                    .isEqualTo("EVIDENCE_REQUIRED");
+        }
     }
 
     @ParameterizedTest

@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpServer;
 import com.venfit.backend.common.ToolCallers;
 import com.venfit.backend.common.ToolRun;
@@ -78,6 +79,16 @@ class ToolAccessTests {
 
     static volatile String askedBy;
 
+    static final String REQUEST = "10000000-0000-4000-8000-000000000001";
+
+    static volatile int erpStatus;
+
+    static volatile String erpAnswer;
+
+    static volatile String erpQuery;
+
+    static volatile String erpToken;
+
     @Autowired MockMvc mvc;
 
     @Autowired JdbcClient jdbc;
@@ -109,7 +120,21 @@ class ToolAccessTests {
                     x.getResponseBody().write(body);
                     x.close();
                 });
+        kubernetes.createContext(
+                "/erp/v1/items",
+                x -> {
+                    erpQuery = x.getRequestURI().getQuery();
+                    erpToken = x.getRequestHeaders().getFirst("X-ERP-Access-Token");
+                    byte[] body = erpAnswer.getBytes(StandardCharsets.UTF_8);
+                    x.getResponseHeaders().add("Content-Type", "application/json");
+                    x.sendResponseHeaders(erpStatus, body.length);
+                    x.getResponseBody().write(body);
+                    x.close();
+                });
         kubernetes.start();
+        registry.add(
+                "spring.http.serviceclient.erp.base-url",
+                () -> "http://127.0.0.1:" + kubernetes.getAddress().getPort());
         registry.add("venfit.auth.issuer", IDP::issuer);
         registry.add("venfit.auth.base-url", () -> "https://localhost:8000");
         registry.add(
@@ -125,6 +150,8 @@ class ToolAccessTests {
         review = reviewed(true, AGENT, "venfit-backend-tools");
         jdbc.sql("DELETE FROM venfit_auth.login_session").update();
         login();
+        erp(200, "{\"data\":{\"result\":\"NONE\",\"items\":[]}}");
+        erpQuery = null;
     }
 
     @Test
@@ -274,6 +301,18 @@ class ToolAccessTests {
                 404,
                 "NOT_FOUND");
         refused(call(run("RUNNING", null, LINE)), 404, "NOT_FOUND");
+    }
+
+    @Test
+    void revokedLoginStopsTheNextToolCall() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE);
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT", "P20101")));
+        IDP.failure = 500;
+        IDP.failureCode = "server_error";
+        refused(call(run), 503, "ERP_UNAVAILABLE");
+        IDP.failure = 400;
+        IDP.failureCode = "invalid_grant";
+        refused(call(run), 401, "AUTH_REQUIRED");
     }
 
     @Test
@@ -538,6 +577,232 @@ class ToolAccessTests {
         assertThat(new LocalToolCaller("a").isAgent("b")).isFalse();
         assertThat(new LocalToolCaller("a").isAgent("a")).isTrue();
         assertThat(server.getBean(ToolCaller.class)).isInstanceOf(KubernetesToolCaller.class);
+    }
+
+    /** T-02. 초안이 없는 채팅은 대상 헤더 없이 조회한다. */
+    @Test
+    void requesterChatFindsItemsWithoutATarget(CapturedOutput output) throws Exception {
+        requesterLogin("REQUESTER");
+        UUID run = chat("REQUESTER", null, null);
+        items(run)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.result").value("NONE"))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        assertThat(erpQuery).isEqualTo("name=비밀 품목&50A");
+        assertThat(SignedJWT.parse(erpToken).getJWTClaimsSet().getStringClaim("empNo"))
+                .isEqualTo("M20101");
+
+        String item =
+                "{\"itemCode\":\"%s\",\"standardName\":\"핀\",\"spec\":\"6mm\",\"orderUnit\":\"EA\",\"packageRule\":{\"unit\":\"BOX\",\"qty\":\"10\"}}";
+        erp(200, "{\"data\":{\"result\":\"SINGLE\",\"items\":[" + item.formatted("A") + "]}}");
+        items(run)
+                .andExpect(jsonPath("$.data.result").value("SINGLE"))
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].itemCode").value("A"))
+                .andExpect(jsonPath("$.data.items[0].packageRule.qty").value("10"));
+        erp(
+                200,
+                "{\"data\":{\"result\":\"MULTIPLE\",\"items\":["
+                        + item.formatted("A")
+                        + ","
+                        + item.formatted("B")
+                        + "]}}");
+        items(run)
+                .andExpect(jsonPath("$.data.result").value("MULTIPLE"))
+                .andExpect(jsonPath("$.data.items[1].itemCode").value("B"));
+        assertThat(output).doesNotContain("비밀 품목", erpToken, "agent-token");
+    }
+
+    /** 조회 실패는 후보 없음이 아니고, 다시 부르면 조회된다. 어느 쪽도 저장하지 않는다. */
+    @Test
+    void itemLookupFailuresStayErrorsAndStoreNothing() throws Exception {
+        requesterLogin("REQUESTER");
+        UUID run = chat("REQUESTER", REQUEST, LINE);
+        String before = stored();
+        String error = "{\"error\":{\"code\":\"%s\",\"message\":\"x\",\"details\":[]}}";
+        erp(403, error.formatted("ERP_FORBIDDEN"));
+        rejected(items(run), 403, "ERP_FORBIDDEN");
+        erp(422, error.formatted("VALIDATION_FAILED"));
+        rejected(items(run), 422, "VALIDATION_FAILED");
+        for (int code : List.of(503, 404, 401)) {
+            erp(code, error.formatted(code == 404 ? "NOT_FOUND" : "ERP_UNAVAILABLE"));
+            rejected(items(run), 503, "ERP_UNAVAILABLE");
+        }
+        for (String broken :
+                List.of("<html>", "{}", "{\"data\":null}", "{\"data\":{\"items\":[]}}")) {
+            erp(200, broken);
+            rejected(items(run), 503, "ERP_UNAVAILABLE");
+        }
+        erp(200, "{\"data\":{\"result\":\"NONE\",\"items\":[]}}");
+        items(run).andExpect(status().isOk());
+        assertThat(stored()).isEqualTo(before);
+
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        erpQuery = null;
+        refused(items(run), 401, "AUTH_REQUIRED");
+        assertThat(erpQuery).isNull();
+    }
+
+    @Test
+    void requesterTargetsAreCheckedEvenWithoutHeaders() throws Exception {
+        requesterLogin("REQUESTER");
+        UUID free = chat("REQUESTER", null, null);
+        UUID linked = chat("REQUESTER", REQUEST, null);
+        UUID onLine = chat("REQUESTER", null, LINE);
+        UUID otherRequest = otherRequest();
+        for (UUID run : List.of(free, linked, onLine)) {
+            items(run).andExpect(status().isOk());
+            items(run, "X-Pr-Id", REQUEST, "X-Pr-Line-Id", LINE).andExpect(status().isOk());
+            // 없는 품목행, 같은 요청자의 다른 구매요청에 붙인 품목행
+            refused(items(run, "X-Pr-Line-Id", UUID.randomUUID()), 404, "NOT_FOUND");
+            refused(items(run, "X-Pr-Id", otherRequest, "X-Pr-Line-Id", LINE), 404, "NOT_FOUND");
+            refused(items(run, "X-Pr-Id", "x"), 422, "VALIDATION_FAILED");
+        }
+        // 자기 것이라도 실행에 연결된 구매요청이 아니면 안 된다
+        items(free, "X-Pr-Id", otherRequest).andExpect(status().isOk());
+        refused(items(linked, "X-Pr-Id", otherRequest), 404, "NOT_FOUND");
+
+        erpQuery = null;
+        for (String change :
+                List.of(
+                        "requester_emp_no = 'M99999'",
+                        "requester_emp_no = 'M20101', tenant_id = '00000000-0000-4000-8000-0000000000c2'")) {
+            jdbc.sql("UPDATE venfit.purchase_request SET " + change).update();
+            refused(items(linked), 404, "NOT_FOUND");
+            refused(items(onLine), 404, "NOT_FOUND");
+            refused(items(free, "X-Pr-Id", REQUEST), 404, "NOT_FOUND");
+            refused(items(free, "X-Pr-Line-Id", LINE), 404, "NOT_FOUND");
+        }
+        jdbc.sql("UPDATE venfit.task_run SET tenant_id = '00000000-0000-4000-8000-0000000000c2'")
+                .update();
+        refused(items(free), 404, "NOT_FOUND");
+        assertThat(erpQuery).isNull();
+    }
+
+    @Test
+    void onlyTheRequestersChatUsesTheItemTool() throws Exception {
+        requesterLogin("REQUESTER", "BUYER");
+        refused(items(chat("BUYER", null, null)), 403, "ACTION_NOT_ALLOWED");
+        UUID run = chat("REQUESTER", null, null);
+        for (String agent : List.of("requester", "buyer", "recommendation", "event", "INTAKE")) {
+            refused(
+                    mvc.perform(itemTool(run, agent).header("Authorization", "Bearer agent-token")),
+                    403,
+                    "ACTION_NOT_ALLOWED");
+        }
+        refused(
+                mvc.perform(itemTool(run, "intake").header("Authorization", "")),
+                403,
+                "ACTION_NOT_ALLOWED");
+        // 요청자 도구가 아니면 요청자 채팅에서도 품목행 헤더가 있어야 한다
+        refused(
+                mvc.perform(
+                        onToolPort(
+                                get(TOOL)
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", "quotation"))),
+                422,
+                "VALIDATION_FAILED");
+        refused(items(run("RUNNING", "SYSTEM", LINE)), 403, "ACTION_NOT_ALLOWED");
+        refused(
+                items(run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND")),
+                403,
+                "ACTION_NOT_ALLOWED");
+        jdbc.sql("UPDATE venfit.task_run SET actor = 'SYSTEM', start_kind = 'SCHEDULE'").update();
+        refused(items(run), 403, "ACTION_NOT_ALLOWED");
+        jdbc.sql("UPDATE venfit.task_run SET actor = 'M20101', start_kind = 'CHAT_TURN'").update();
+        items(run).andExpect(status().isOk());
+
+        requesterLogin("BUYER");
+        refused(items(run), 404, "NOT_FOUND");
+        jdbc.sql("UPDATE venfit.task_run SET status = 'DONE', ended_at = now()").update();
+        refused(items(run), 403, "ACTION_NOT_ALLOWED");
+        assertThat(erpQuery).isEqualTo("name=비밀 품목&50A");
+    }
+
+    /** 실행이 다른 사람이나 다른 고객사의 대화에 잘못 이어졌으면 요청자 채팅으로 보지 않는다. */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {"emp_no = 'M99999'", "tenant_id = '00000000-0000-4000-8000-0000000000c2'"})
+    void itemToolNeedsTheRequestersOwnConversation(String change) throws Exception {
+        requesterLogin("REQUESTER");
+        UUID run = chat("REQUESTER", null, null);
+        items(run).andExpect(status().isOk());
+        erpQuery = null;
+        jdbc.sql("UPDATE venfit.conversation SET " + change).update();
+        refused(items(run), 403, "ACTION_NOT_ALLOWED");
+        assertThat(erpQuery).isNull();
+    }
+
+    private static void erp(int status, String answer) {
+        erpStatus = status;
+        erpAnswer = answer;
+    }
+
+    private void requesterLogin(String... roles) {
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        IDP.empNo = "M20101";
+        IDP.roles = List.of(roles);
+        sessions.create("M20101", idp.refresh(new LoginSessions.Tokens("old", "refresh")));
+    }
+
+    /** 채팅 서비스가 만드는 것과 같은 모양의 실행. */
+    private UUID chat(String channel, String request, String line) {
+        UUID run = run("RUNNING", "M20101", line);
+        jdbc.sql(
+                        """
+                        WITH c AS (
+                          INSERT INTO venfit.conversation (tenant_id, emp_no, channel, status)
+                          SELECT tenant_id, actor, :channel, 'OPEN' FROM venfit.task_run WHERE task_run_id = :run
+                          RETURNING conversation_id, tenant_id),
+                        m AS (
+                          INSERT INTO venfit.chat_message (tenant_id, conversation_id, turn_id, role, content)
+                          SELECT tenant_id, conversation_id, gen_random_uuid(), 'USER', '질문' FROM c
+                          RETURNING chat_message_id)
+                        UPDATE venfit.task_run SET purchase_request_id = :request::uuid, chat_message_id = (SELECT chat_message_id FROM m)
+                        WHERE task_run_id = :run
+                        """)
+                .param("channel", channel)
+                .param("request", request)
+                .param("run", run)
+                .update();
+        return run;
+    }
+
+    /** 같은 요청자의 다른 구매요청. */
+    private UUID otherRequest() {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request (tenant_id, conversation_id, requester_emp_no, status)
+                        SELECT tenant_id, conversation_id, requester_emp_no, 'DRAFTING' FROM venfit.purchase_request
+                        RETURNING purchase_request_id
+                        """)
+                .query(UUID.class)
+                .single();
+    }
+
+    private String stored() {
+        return jdbc.sql(
+                        "SELECT p::text || l::text || (SELECT count(*) FROM venfit.tenant_code_map) FROM venfit.purchase_request p JOIN venfit.purchase_request_line l USING (purchase_request_id)")
+                .query(String.class)
+                .single();
+    }
+
+    private ResultActions items(UUID run, Object... headers) throws Exception {
+        var request = itemTool(run, "intake").header("Authorization", "Bearer agent-token");
+        for (int i = 0; i < headers.length; i += 2) {
+            request.header((String) headers[i], headers[i + 1]);
+        }
+        return mvc.perform(request);
+    }
+
+    private MockHttpServletRequestBuilder itemTool(UUID run, String agent) {
+        return onToolPort(
+                get("/tools/v1/erp/items")
+                        .param("name", "비밀 품목&50A")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", agent));
     }
 
     private void login() {

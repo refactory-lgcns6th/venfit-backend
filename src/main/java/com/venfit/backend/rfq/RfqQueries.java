@@ -14,7 +14,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 /** U-051 견적요청 상세와 업체별 상태. U-050 전의 회신 기한은 기본값이라 보여 주지 않는다. */
 @Service
-class RfqQueries {
+public class RfqQueries {
 
     private final RfqLines lines;
     private final Access access;
@@ -28,7 +28,7 @@ class RfqQueries {
         this.json = json;
     }
 
-    record RfqView(
+    public record RfqView(
             UUID rfqId,
             UUID purchaseRequestLineId,
             String erpPrNo,
@@ -39,7 +39,7 @@ class RfqQueries {
             JsonNode snapshot,
             List<VendorView> vendors) {}
 
-    record VendorView(
+    public record VendorView(
             UUID rfqVendorId,
             long vendorId,
             String vendorName,
@@ -50,7 +50,7 @@ class RfqQueries {
             Map<String, Integer> sentCounts,
             List<DraftSummary> drafts) {}
 
-    record DraftSummary(UUID draftId, String kind, String status, OffsetDateTime sentAt) {}
+    public record DraftSummary(UUID draftId, String kind, String status, OffsetDateTime sentAt) {}
 
     private record Row(
             UUID rfqId,
@@ -59,6 +59,18 @@ class RfqQueries {
             String snapshot,
             OffsetDateTime replyDeadline,
             String status) {}
+
+    /** 품목행의 가장 최근 견적요청. 없으면 null이다. */
+    public RfqView latest(UUID purchaseRequestLineId) {
+        lines.owned(purchaseRequestLineId);
+        return jdbc.sql(
+                        "SELECT rfq_id FROM venfit.rfq WHERE purchase_request_line_id = ? AND tenant_id = ? ORDER BY created_at DESC, rfq_id DESC LIMIT 1")
+                .params(purchaseRequestLineId, access.tenantId())
+                .query(UUID.class)
+                .optional()
+                .map(this::rfq)
+                .orElse(null);
+    }
 
     @Transactional(readOnly = true)
     RfqView rfq(UUID rfqId) {

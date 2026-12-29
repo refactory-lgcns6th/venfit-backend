@@ -1,21 +1,28 @@
 package com.venfit.backend.chat;
 
+import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.Data;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.Page;
 import com.venfit.backend.rfq.RfqLines;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.io.IOException;
+import java.time.LocalDate;
 import java.util.UUID;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.format.annotation.DateTimeFormat.ISO;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -24,10 +31,14 @@ class ChatController {
 
     private final ChatTurns turns;
     private final ChatStreams streams;
+    private final ChatHistory history;
+    private final Access access;
 
-    ChatController(ChatTurns turns, ChatStreams streams) {
+    ChatController(ChatTurns turns, ChatStreams streams, ChatHistory history, Access access) {
         this.turns = turns;
         this.streams = streams;
+        this.history = history;
+        this.access = access;
     }
 
     record Open(@NotNull ChatTurns.Channel channel) {}
@@ -38,6 +49,29 @@ class ChatController {
     @PostMapping
     Data<ChatTurns.Session> open(@Valid @RequestBody Open request) {
         return new Data<>(turns.open(request.channel()));
+    }
+
+    /** U-003 */
+    @GetMapping
+    Page<ChatHistory.Summary> list(
+            @RequestParam(required = false) String itemCode,
+            @RequestParam(required = false) String itemName,
+            @RequestParam(required = false) String prNo,
+            @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate to,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(required = false) Integer limit) {
+        return history.list(
+                access.currentUser(),
+                new ChatHistory.Filter(itemCode, itemName, prNo, from, to),
+                cursor,
+                limit);
+    }
+
+    /** U-004 */
+    @GetMapping("/{conversationId}")
+    Data<ChatHistory.Detail> detail(@PathVariable UUID conversationId) {
+        return new Data<>(history.detail(conversationId));
     }
 
     /**

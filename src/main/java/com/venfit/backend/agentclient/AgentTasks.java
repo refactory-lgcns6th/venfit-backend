@@ -130,6 +130,7 @@ class AgentTasks {
                     start.purchaseRequestLineId(),
                     input.retain(names),
                     start.traceId());
+            log.info("에이전트 작업 시작 task={} task_run_id={}", start.task(), start.taskRunId());
             // 답이 오기 전에 T-34로 끝났으면 그대로 둔다
             jdbc.sql(
                             """

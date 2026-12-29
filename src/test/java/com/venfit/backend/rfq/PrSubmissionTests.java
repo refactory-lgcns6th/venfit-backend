@@ -1,6 +1,7 @@
 package com.venfit.backend.rfq;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.venfit.backend.ExposureTests;
 import com.venfit.backend.common.CurrentUser.Role;
@@ -128,6 +129,26 @@ class PrSubmissionTests extends RfqApiTest {
                 .update();
         assertThat(read(recommendation).data().path("runs").get(0).path("fallbackAckAt").asString())
                 .isEqualTo("2026-12-27T01:02:03.000000Z");
+    }
+
+    @Test
+    void registrationEventUsesResponseTraceId() throws Exception {
+        var response =
+                mvc.perform(
+                                post(PR + "/submit")
+                                        .header("Idempotency-Key", key())
+                                        .contentType("application/json")
+                                        .content("{\"confirmedVersionNo\":1}"))
+                        .andReturn()
+                        .getResponse();
+
+        assertThat(response.getStatus()).isEqualTo(202);
+        String trace = response.getHeader("X-Trace-Id");
+        assertThat(trace).matches("[0-9a-f]{32}");
+        assertThat(
+                        value(
+                                "SELECT payload ->> 'traceId' FROM venfit.task_run WHERE task = 'PUBLISH' AND payload ->> 'type' = 'pr.registered'"))
+                .isEqualTo(trace);
     }
 
     @ParameterizedTest

@@ -42,7 +42,7 @@ class ChatHistory {
     /** 대화 c와 이어진 업무. 본문에 적힌 번호로는 잇지 않는다. 품목행이 아직 없는 구매요청도 한 줄이다. */
     private static final String WORK =
             """
-            SELECT p.erp_pr_no, p.created_at, l.purchase_request_line_id, l.line_no, l.erp_item_code, l.item_name,
+            SELECT p.erp_pr_no, p.status IN ('SUBMITTING', 'RESULT_WAIT') AS submitted, p.created_at, l.purchase_request_line_id, l.line_no, l.erp_item_code, l.item_name,
                    COALESCE(l.closed_reason, l.line_status) AS line_status,
                    p.status IN ('CANCELLED', 'DELETED') OR l.closed_at IS NOT NULL AS ended,
                    EXISTS (SELECT 1 FROM venfit.draft d WHERE d.purchase_request_line_id = l.purchase_request_line_id
@@ -66,6 +66,7 @@ class ChatHistory {
                 SELECT COALESCE(bool_and(w.ended), false) AS ended,
                        COALESCE(bool_or(NOT w.ended AND NOT w.transferred), false) AS active,
                        CASE WHEN count(w.erp_pr_no) > 0 THEN 'LINKED'
+                            WHEN COALESCE(bool_or(w.submitted), false) OR c.channel = 'BUYER' AND c.purchase_request_line_id IS NULL THEN 'UNVERIFIED'
                             WHEN count(w.purchase_request_line_id) > 0 AND count(w.erp_item_code) = 0 THEN 'ITEM_UNIDENTIFIED'
                             ELSE 'BEFORE_REGISTRATION' END AS link_status,
                        COALESCE(array_agg(DISTINCT w.erp_pr_no) FILTER (WHERE w.erp_pr_no IS NOT NULL), '{}') AS pr_nos,
@@ -89,7 +90,9 @@ class ChatHistory {
     enum LinkStatus {
         LINKED,
         BEFORE_REGISTRATION,
-        ITEM_UNIDENTIFIED
+        ITEM_UNIDENTIFIED,
+        /** ERP 등록 결과를 아직 모르거나, 품목행이 없는 담당자 대화라 어느 업무의 것인지 알 수 없다. */
+        UNVERIFIED
     }
 
     record Item(String itemCode, String itemName) {}

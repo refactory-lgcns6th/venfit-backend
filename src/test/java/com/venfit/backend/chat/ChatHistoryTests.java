@@ -86,6 +86,32 @@ class ChatHistoryTests {
                 .isEqualTo(json.readTree("[{\"itemCode\":\"MAT-1\",\"itemName\":\"육각 볼트 M8\"}]"));
     }
 
+    /** 등록됐을 수도 있는 대화를 등록 전으로 보이지 않는다. */
+    @Test
+    void unknownLinkIsNotShownAsBeforeRegistration() {
+        UUID waiting = conversation("M77", 1);
+        UUID request = request(waiting, "RESULT_WAIT", null);
+        line(request, 1, "MAT-1", "볼트", "NEEDS_ANSWER");
+        for (String status : List.of("SUBMITTING", "RESULT_WAIT")) {
+            jdbc.sql("UPDATE venfit.purchase_request SET status = ? WHERE purchase_request_id = ?")
+                    .params(status, request)
+                    .update();
+            assertThat(texts(get(""), "linkStatus")).containsExactly("UNVERIFIED");
+        }
+        assertThat(get("/" + waiting).data().path("linkStatus").asString()).isEqualTo("UNVERIFIED");
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET status = 'CORRECTION_WAIT' WHERE purchase_request_id = ?")
+                .param(request)
+                .update();
+        assertThat(texts(get(""), "linkStatus")).containsExactly("BEFORE_REGISTRATION");
+
+        jdbc.sql("UPDATE venfit.conversation SET channel = 'BUYER' WHERE conversation_id = ?")
+                .param(conversation("P78", 1))
+                .update();
+        login("P78", Role.BUYER);
+        assertThat(texts(get(""), "linkStatus")).containsExactly("UNVERIFIED");
+    }
+
     @Test
     void everyConditionMustMatchTheSameLine() {
         UUID bolt = conversation("M77", 1);

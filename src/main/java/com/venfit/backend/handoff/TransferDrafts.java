@@ -1018,9 +1018,10 @@ public class TransferDrafts {
             String expectedHash,
             Map<UUID, String> buyerExcluded) {
         PatchDraftRow draft = loadPatchableDraft(draftId, tenantId, buyerEmpNo, false);
+        LineInfo line = support.findLine(draft.lineId(), buyerEmpNo);
+        requireOpen(line);
         verifyPatchable(draft, expectedHash);
 
-        LineInfo line = support.findLine(draft.lineId(), buyerEmpNo);
         Map<String, Object> ctx = support.parseMap(draft.contextJson());
         Set<UUID> scopeIds = parseScopeVendorIds(ctx);
 
@@ -1119,6 +1120,13 @@ public class TransferDrafts {
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "전송 묶음을 찾을 수 없습니다."));
     }
 
+    /** 보류는 U-131에서 막으므로 여기서는 수정을 허용한다. */
+    private static void requireOpen(LineInfo line) {
+        if (Handoffs.blockedBy(line) == ErrorCode.LINE_CLOSED) {
+            throw new ApiException(ErrorCode.LINE_CLOSED, "삭제되거나 종료된 품목행입니다.");
+        }
+    }
+
     private void verifyPatchable(PatchDraftRow draft, String expectedHash) {
         if ("DONE".equals(draft.status()) || "CLOSED".equals(draft.status())) {
             throw new ApiException(ErrorCode.ALREADY_COMPLETED, "이미 완료된 전송 묶음입니다.");
@@ -1163,7 +1171,7 @@ public class TransferDrafts {
             List<Map<String, Object>> excludedJson,
             Collection<ReceiptSummary> filledReceipts,
             Collection<ReceiptSummary> lastReceived) {
-        support.lockLine(line.lineId(), buyerEmpNo);
+        requireOpen(support.lockLine(line.lineId(), buyerEmpNo));
         PatchDraftRow draft = loadPatchableDraft(draftId, tenantId, buyerEmpNo, true);
         if (draft.currentVersionNo() != readVersionNo
                 || !Objects.equals(draft.status(), readStatus)) {

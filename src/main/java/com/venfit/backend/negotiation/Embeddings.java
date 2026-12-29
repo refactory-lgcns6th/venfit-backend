@@ -25,9 +25,9 @@ class Embeddings {
         this.json = json;
     }
 
-    /** pgvector가 읽는 [0.1,0.2] 모양의 글자. */
-    String embed(String text) {
-        if (bedrock == null) {
+    /** pgvector가 읽는 [0.1,0.2] 모양의 글자. 설정이 저장된 벡터의 차원(stored)과 다르면 모델을 부르지 않는다. */
+    String embed(String text, int stored) {
+        if (bedrock == null || dimension != stored) {
             throw unavailable(null);
         }
         byte[] body = json.writeValueAsBytes(Map.of("inputText", text, "dimensions", dimension));

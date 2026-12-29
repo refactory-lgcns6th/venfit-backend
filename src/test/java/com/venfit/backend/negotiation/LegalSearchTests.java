@@ -22,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -32,6 +33,7 @@ import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
 import tools.jackson.databind.json.JsonMapper;
 
 @IntegrationTest
+@TestPropertySource(properties = "TERM_EMBEDDING_MODEL_ID=") // .env의 실제 모델을 부르지 않는다
 class LegalSearchTests {
 
     private static final String TITLE = "법령 검색 시험";
@@ -83,11 +85,14 @@ class LegalSearchTests {
                                         AwsBasicCredentials.create("test", "test")))
                         .httpClientBuilder(UrlConnectionHttpClient.builder())
                         .build();
-        search =
-                new LegalSearch(
-                        jdbc,
-                        new Embeddings(bedrock, "amazon.titan-embed-text-v2:0", 1024, json),
-                        json);
+        search = search(1024);
+    }
+
+    private LegalSearch search(int dimension) {
+        return new LegalSearch(
+                jdbc,
+                new Embeddings(bedrock, "amazon.titan-embed-text-v2:0", dimension, json),
+                json);
     }
 
     // 공통 시드는 이 표를 비우지 않는다.
@@ -139,7 +144,7 @@ class LegalSearchTests {
         answerSize = 1024;
         answerStatus = 403;
         assertUnavailable();
-        // 시험 환경에는 모델이 없다
+        // 모델을 정하지 않은 설치본
         mvc.perform(
                         post("/tools/v1/legal/search")
                                 .header("X-Pr-Line-Id", LINE)
@@ -158,6 +163,16 @@ class LegalSearchTests {
         asked = null;
         assertThatThrownBy(() -> find("가".repeat(50_001), Map.of()))
                 .isInstanceOf(ApiException.class);
+        assertThat(asked).isNull();
+    }
+
+    /** 모델 응답이 설정과 같아도 저장된 벡터와 차원이 다르면 비교할 수 없다. */
+    @Test
+    void dimensionOtherThanStoredIsUnavailable() {
+        chunk("제1조", true, 1, 0);
+        search = search(512);
+        answerSize = 512;
+        assertUnavailable();
         assertThat(asked).isNull();
     }
 

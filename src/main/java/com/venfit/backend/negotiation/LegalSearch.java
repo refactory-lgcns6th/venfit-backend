@@ -63,6 +63,14 @@ class LegalSearch {
             throw new ApiException(
                     ErrorCode.VALIDATION_FAILED, "검색할 내용이 너무 깁니다.", List.of("query", "facts"));
         }
+        int stored =
+                jdbc.sql(
+                                """
+                                SELECT atttypmod FROM pg_attribute
+                                WHERE attrelid = 'venfit.legal_chunk'::regclass AND attname = 'embedding'\
+                                """)
+                        .query(Integer.class)
+                        .single();
         return new Data<>(
                 new Found(
                         jdbc.sql(
@@ -70,7 +78,7 @@ class LegalSearch {
                                         SELECT legal_chunk_id, article_no, doc_title, doc_version, content AS excerpt, effective_date
                                         FROM venfit.legal_chunk WHERE is_active ORDER BY embedding <=> ?::vector LIMIT ?\
                                         """)
-                                .params(embeddings.embed(text), LIMIT)
+                                .params(embeddings.embed(text, stored), LIMIT)
                                 .query(Clause.class)
                                 .list()));
     }

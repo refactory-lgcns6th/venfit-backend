@@ -87,7 +87,7 @@
 ## 법령 검색
 
 - `TERM_EMBEDDING_MODEL_ID`에 Bedrock 임베딩 모델을 설정하면 T-19가 `legal_chunk`를 검색한다. 비워 두면 T-19만 503으로 답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
-- `TERM_EMBEDDING_DIMENSION`(기본 1024)은 저장된 벡터와 같아야 한다. 두 값은 `graph-sync`와 같게 둔다.
+- `TERM_EMBEDDING_DIMENSION`(기본 1024)은 저장된 벡터와 같아야 하며, 다르면 T-19만 503으로 답한다. 두 값은 `graph-sync`와 같게 둔다.
 
 ## 로그인
 

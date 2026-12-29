@@ -22,6 +22,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -413,7 +414,7 @@ class PurchaseRequestDetails {
     }
 
     /** SQL에 넘길 시각. 1~9999년 밖은 PostgreSQL이 읽지 못한다. */
-    private static String timestamp(String field, Instant at) {
+    static String timestamp(String field, Instant at) {
         if (at.isBefore(Instant.parse("0001-01-01T00:00:00Z"))
                 || !at.isBefore(Instant.parse("+10000-01-01T00:00:00Z"))) {
             throw invalid(field);
@@ -421,13 +422,25 @@ class PurchaseRequestDetails {
         return at.toString();
     }
 
-    private static ApiException invalid(String field) {
+    static ApiException invalid(String field) {
         return new ApiException(ErrorCode.INVALID_QUERY, "검색 조건을 확인해 주세요.", List.of(field));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {
         var value = rs.getObject(column, OffsetDateTime.class);
         return value == null ? null : value.toInstant();
+    }
+
+    /** 품목행 하나의 단계. 추천이 끝나기 전이면 null이다. */
+    Stage stage(UUID purchaseRequestLineId) {
+        return jdbc.sql(
+                        "SELECT s.stage FROM "
+                                + LINES
+                                + " WHERE l.tenant_id = ? AND l.purchase_request_line_id = ?")
+                .params(access.tenantId(), purchaseRequestLineId)
+                .query((rs, i) -> Optional.ofNullable(stage(rs, "stage")))
+                .single()
+                .orElse(null);
     }
 
     private static Stage stage(ResultSet rs, String column) throws SQLException {

@@ -2598,7 +2598,9 @@ public class Quotes {
             boolean same =
                     ignoreCase
                             ? unit(mVal).equals(unit(pVal))
-                            : normalizeWs(mVal).equals(normalizeWs(pVal));
+                            : "priceTerms".equals(name)
+                                    ? priceTerms(mVal).equals(priceTerms(pVal))
+                                    : normalizeWs(mVal).equals(normalizeWs(pVal));
             if (!same) {
                 recordMismatch(
                         name, mVal, loc(mailField), pVal, loc(pdfField), fieldStatus, mismatches);
@@ -3043,6 +3045,13 @@ public class Quotes {
 
     private static String loc(Field f) {
         return f == null ? null : f.location();
+    }
+
+    /** "부가세 별도", "VAT별도", "(별도)"는 같은 조건이다. 소수점과 그 밖의 말은 남겨 다른 조건을 같다고 하지 않는다. */
+    private static String priceTerms(String s) {
+        return s.toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s()\\[\\],:]", "")
+                .replaceAll("부가가치세|부가세|vat", "");
     }
 
     private static String normalizeWs(String s) {

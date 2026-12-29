@@ -23,6 +23,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -660,6 +661,46 @@ class QuoteExtractionTests {
                 .andExpect(jsonPath("$.data.finalAmount").doesNotExist())
                 .andExpect(jsonPath("$.data.fieldStatus.finalAmount.status").value("UNVERIFIED"));
         assertThat(quoteStatus(quoteId)).isEqualTo("INCOMPLETE");
+    }
+
+    /** 말만 다른 부가세 조건은 같은 값으로 보고, 뜻이 다르면 불일치로 남긴다. */
+    @ParameterizedTest
+    @CsvSource({
+        "부가세 별도, VAT별도, VERIFIED",
+        "부가가치세 별도, 별도, VERIFIED",
+        "VAT 포함, 부가세 포함, VERIFIED",
+        "부가세 별도, VAT 포함, MISMATCH",
+        "부가세 별도, 운송비 별도, MISMATCH",
+        "할인 1.5% 부가세 별도, 할인 15% 부가세 별도, MISMATCH",
+    })
+    void priceTermsAreComparedByMeaning(String inMail, String inPdf, String expected) {
+        var setup =
+                QuoteFixtures.insertRfqAndThreeVendors(
+                        jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
+        String amount = "합계: 196,000원 (%s)";
+        UUID mail =
+                QuoteFixtures.insertReply(
+                        jdbc,
+                        setup.v14(),
+                        "<terms@test>",
+                        "sales@v14.example",
+                        "RE",
+                        ITEM + amount.formatted(inMail) + DELIVERY,
+                        "QUOTE",
+                        OffsetDateTime.now(ZoneOffset.UTC),
+                        false,
+                        PDF);
+        UUID quote = quotes.open(mail);
+        quotes.extract(
+                quote,
+                new Quotes.ExtractRequest(ITEM + amount.formatted(inPdf) + DELIVERY, mail),
+                QuoteFixtures.LINE);
+        var read = quotes.detail(quote);
+        assertThat(read.fieldStatus().get("priceTerms"))
+                .asInstanceOf(InstanceOfAssertFactories.MAP)
+                .containsEntry("status", expected);
+        assertThat(read.priceTerms()).isEqualTo(expected.equals("VERIFIED") ? inMail : null);
+        assertThat(quoteStatus(quote)).isEqualTo("VALID");
     }
 
     @Test

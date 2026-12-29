@@ -22,6 +22,11 @@ public @interface ToolCallers {
     /** 품목행 없는 구매 담당자 채팅에서도 쓰는 도구인지. 구매 담당자 채팅에서만 쓸 수 있고, 품목행이 있으면 담당인지 확인한다. */
     boolean lineOptional() default false;
 
+    /**
+     * 모델을 부르는 모든 실행이 쓰는 도구인지(T-24, T-33). 역할은 실행을 시작한 채팅을 따르고(채팅이 아니면 구매 담당자), 채팅에서는 품목행이 없어도 된다.
+     */
+    boolean everyRun() default false;
+
     /** SYSTEM이 시작한 자동 작업(task_run.task) 중 이 도구를 쓸 수 있는 것. 적지 않으면 자동 작업은 이 도구를 쓸 수 없다. */
     String[] systemTasks() default {};
 

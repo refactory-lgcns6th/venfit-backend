@@ -58,7 +58,7 @@ public class PrDeletions {
 
     private record Request(UUID purchaseRequestId, String erpPrNo) {}
 
-    private record Line(UUID id, String erpLineRef, boolean closed) {}
+    private record Line(UUID id, String erpLineRef, boolean closed, boolean gone) {}
 
     private record Vendor(UUID id, String status) {}
 
@@ -131,7 +131,7 @@ public class PrDeletions {
         }
         List<Line> lines =
                 jdbc.sql(
-                                "SELECT purchase_request_line_id AS id, erp_line_ref, closed_at IS NOT NULL AS closed FROM venfit.purchase_request_line WHERE purchase_request_id = ? ORDER BY line_no")
+                                "SELECT purchase_request_line_id AS id, erp_line_ref, closed_at IS NOT NULL AS closed, COALESCE(closed_reason = 'LINE_DELETED', false) AS gone FROM venfit.purchase_request_line WHERE purchase_request_id = ? ORDER BY line_no")
                         .param(requestId)
                         .query(Line.class)
                         .list();
@@ -143,11 +143,11 @@ public class PrDeletions {
         if (closing.isEmpty()) {
             return;
         }
-        // 응답에 없는 품목행이 있으면 전체 삭제로 보지 않는다.
+        // 응답에 없는 품목행이 있으면 전체 삭제로 보지 않는다. 전에 삭제로 닫은 품목행은 응답에서 빠져도 삭제된 것이다.
         boolean whole =
                 !deleted.containsValue(false)
                         && lines.stream()
-                                .allMatch(l -> deleted.getOrDefault(l.erpLineRef(), false));
+                                .allMatch(l -> deleted.getOrDefault(l.erpLineRef(), l.gone()));
         String reason = whole ? "PR_DELETED" : "LINE_DELETED";
         for (UUID id : closing) {
             closeLine(id, reason);

@@ -1,5 +1,6 @@
 package com.venfit.backend.chat;
 
+import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.Data;
 import com.venfit.backend.common.ErrorCode;
@@ -31,11 +32,13 @@ class ChatController {
     private final ChatTurns turns;
     private final ChatStreams streams;
     private final ChatHistory history;
+    private final Access access;
 
-    ChatController(ChatTurns turns, ChatStreams streams, ChatHistory history) {
+    ChatController(ChatTurns turns, ChatStreams streams, ChatHistory history, Access access) {
         this.turns = turns;
         this.streams = streams;
         this.history = history;
+        this.access = access;
     }
 
     record Open(@NotNull ChatTurns.Channel channel) {}
@@ -59,7 +62,10 @@ class ChatController {
             @RequestParam(required = false) String cursor,
             @RequestParam(required = false) Integer limit) {
         return history.list(
-                new ChatHistory.Filter(itemCode, itemName, prNo, from, to), cursor, limit);
+                access.currentUser(),
+                new ChatHistory.Filter(itemCode, itemName, prNo, from, to),
+                cursor,
+                limit);
     }
 
     /** U-004 */

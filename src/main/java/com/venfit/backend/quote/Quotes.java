@@ -352,11 +352,17 @@ public class Quotes {
 
     /** T-16: 견적 추출 및 코드 검증. */
     public ExtractResponse extract(UUID quoteId, ExtractRequest req, UUID headerLineId) {
-        return extract(quoteId, req, headerLineId, null, null);
+        return extract(quoteId, req, headerLineId, null, null, true);
     }
 
+    /** markFailed가 거짓이면 추출하지 못해도 견적 상태를 바꾸지 않는다. 다시 가져간 작업인지는 부르는 쪽만 알 수 있다. */
     ExtractResponse extract(
-            UUID quoteId, ExtractRequest req, UUID headerLineId, UUID taskRunId, String traceId) {
+            UUID quoteId,
+            ExtractRequest req,
+            UUID headerLineId,
+            UUID taskRunId,
+            String traceId,
+            boolean markFailed) {
         UUID tenantId = support.tenantId();
         QuoteContext ctx = loadContext(quoteId, tenantId);
         RfqLines.requireSameLine(headerLineId, ctx.lineId());
@@ -450,6 +456,9 @@ public class Quotes {
         try {
             extracted = extractor.extract(request, traceId);
         } catch (RuntimeException e) {
+            if (!markFailed) {
+                throw e;
+            }
             tx.executeWithoutResult(status -> {
                 jdbc.sql(
                                 "SELECT 1 FROM venfit.purchase_request_line WHERE purchase_request_line_id = ? AND tenant_id = ? FOR UPDATE")
@@ -2034,11 +2043,12 @@ public class Quotes {
             String markdown,
             Extracted extracted) {
         // U-127·U-128·Handoffs와 같은 순서로 품목행을 먼저 잠근 뒤 업체를 잠근다.
-        jdbc.sql(
-                        "SELECT 1 FROM venfit.purchase_request_line WHERE purchase_request_line_id = ? AND tenant_id = ? FOR UPDATE")
-                .params(ctx.lineId(), tenantId)
-                .query(Integer.class)
-                .single();
+        boolean closed =
+                jdbc.sql(
+                                "SELECT closed_at IS NOT NULL FROM venfit.purchase_request_line WHERE purchase_request_line_id = ? AND tenant_id = ? FOR UPDATE")
+                        .params(ctx.lineId(), tenantId)
+                        .query(Boolean.class)
+                        .single();
         jdbc.sql(
                         "SELECT 1 FROM venfit.rfq_vendor WHERE rfq_vendor_id = ? AND tenant_id = ? FOR UPDATE")
                 .params(ctx.rfqVendorId(), tenantId)
@@ -2055,6 +2065,9 @@ public class Quotes {
         if (isExtracted(current.status())) {
             rejectReplaced(quoteId);
             return toExtractResponse(current);
+        }
+        if (closed) {
+            throw new ApiException(ErrorCode.LINE_CLOSED, "견적을 읽는 동안 종료된 품목행입니다.");
         }
 
         Fields mail = extracted == null ? null : extracted.mail();

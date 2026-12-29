@@ -25,6 +25,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
 
 /** 등록된 추출 작업을 실제로 돌려 변환본 저장과 견적값까지 본다. */
 @IntegrationTest
@@ -45,6 +46,7 @@ class QuoteExtractionsTests {
     @Autowired QuoteExtractor extractor;
     @Autowired Documents documents;
     @Autowired JdbcClient jdbc;
+    @Autowired PlatformTransactionManager transactions;
     @Autowired ObjectProvider<QuoteExtractions> bean;
 
     @Value("${venfit.files.dir:/tmp/venfit}")
@@ -149,6 +151,7 @@ class QuoteExtractionsTests {
                                 .query(String.class)
                                 .single())
                 .isEqualTo("REVIEWING/PENDING/true");
+        assertThat(conversions(license)).as("쓰이지 않을 변환본").isZero();
 
         with(content -> Optional.of(MARKDOWN)).runNext();
         assertThat(quotes.detail(quote).finalAmount()).isEqualTo("196000.00");
@@ -227,6 +230,95 @@ class QuoteExtractionsTests {
         assertThat(state(lost)).isEqualTo("EXTRACT_FAILED/FAILED FAILED/6");
     }
 
+    /** 다시 가져간 시도가 읽는 동안 앞 시도가 끝나도 견적 상태와 변환본을 바꾸지 않는다. */
+    @Test
+    void aLateAttemptLeavesTheQuoteToTheNewOne() throws Exception {
+        UUID pdf = pdf("견적서");
+        UUID quote = quotes.open(reply(pdf));
+        with(
+                        content -> {
+                            running("0 minutes", 2);
+                            return Optional.empty();
+                        })
+                .runNext();
+        assertThat(state(quote)).isEqualTo("REVIEWING/PENDING RUNNING/2");
+
+        running("16 minutes", 2);
+        with(
+                        content -> {
+                            running("0 minutes", 4);
+                            return Optional.of(MARKDOWN);
+                        })
+                .runNext();
+        assertThat(state(quote)).isEqualTo("REVIEWING/PENDING RUNNING/4");
+        assertThat(conversions(pdf)).isZero();
+
+        running("16 minutes", 1);
+        TestQuoteSupport.overrideExtractor =
+                (mail, md) -> {
+                    running("0 minutes", 3);
+                    throw new IllegalStateException("모델 응답 없음");
+                };
+        with(content -> Optional.of(MARKDOWN)).runNext();
+        assertThat(state(quote)).isEqualTo("REVIEWING/CONVERTED RUNNING/3");
+    }
+
+    /** 마지막 시도가 값을 저장한 직후 프로세스가 끝났으면 실패가 아니라 완료로 끝낸다. */
+    @Test
+    void aSavedLastAttemptIsFinishedAsDone() throws Exception {
+        UUID quote = quotes.open(reply(pdf("견적서")));
+        with(content -> Optional.of(MARKDOWN)).runNext();
+        jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING' WHERE task = 'QUOTE_EXTRACT'")
+                .update();
+        running("16 minutes", 5);
+        TestQuoteSupport.overrideExtractor =
+                (mail, md) -> {
+                    throw new AssertionError("다시 부르지 않는다");
+                };
+        assertThat(with(content -> Optional.empty()).runNext()).isTrue();
+        assertThat(state(quote)).isEqualTo("VALID/CONVERTED DONE/6");
+    }
+
+    @Test
+    void aLineClosedWhileReadingGetsNoValues() throws Exception {
+        UUID quote = quotes.open(reply(pdf("견적서")));
+        TestQuoteSupport.overrideExtractor =
+                (mail, md) -> {
+                    jdbc.sql(
+                                    "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED' WHERE purchase_request_line_id = ?")
+                            .param(QuoteFixtures.LINE)
+                            .update();
+                    return new QuoteExtractor.Extracted(null, TestQuoteSupport.parse(md, "pdf"));
+                };
+        with(content -> Optional.of(MARKDOWN)).runNext();
+        assertThat(state(quote)).isEqualTo("REVIEWING/CONVERTED FAILED/1");
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT final_amount IS NULL AND NOT EXISTS (SELECT 1 FROM venfit.task_run WHERE task = 'QUOTE_COMPARE') FROM venfit.quote WHERE quote_id = ?")
+                                .param(quote)
+                                .query(Boolean.class)
+                                .single())
+                .isTrue();
+    }
+
+    /** 이 PDF의 변환본으로 저장한 자료와 파일 수 */
+    private long conversions(UUID pdf) throws Exception {
+        String key =
+                jdbc.sql("SELECT storage_ref FROM venfit.raw_doc WHERE raw_doc_id = ?")
+                                .param(pdf)
+                                .query(String.class)
+                                .single()
+                        + "-md-";
+        try (var saved = Files.list(files)) {
+            return saved.filter(f -> f.getFileName().toString().startsWith(key)).count()
+                    + jdbc.sql(
+                                    "SELECT count(*) FROM venfit.raw_doc WHERE starts_with(document_key, ?)")
+                            .param(key)
+                            .query(Long.class)
+                            .single();
+        }
+    }
+
     /** 보류 중에도 추출까지는 하고(E-04), 끝난 품목행은 읽지 않는다. */
     @Test
     void aHeldLineIsReadButAClosedOneIsNot() throws Exception {
@@ -256,7 +348,8 @@ class QuoteExtractionsTests {
     }
 
     private QuoteExtractions with(QuoteConverter converter) {
-        return new QuoteExtractions(quotes, support, converter, extractor, documents, jdbc);
+        return new QuoteExtractions(
+                quotes, support, converter, extractor, documents, jdbc, transactions);
     }
 
     private void later() {

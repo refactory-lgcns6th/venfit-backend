@@ -45,6 +45,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -69,6 +70,7 @@ class QuoteAgentExtractTests {
     @Autowired QuoteExtractor extractor;
     @Autowired Documents documents;
     @Autowired JdbcClient jdbc;
+    @Autowired PlatformTransactionManager transactions;
     @Autowired JsonMapper json;
 
     @Value("${venfit.files.dir:/tmp/venfit}")
@@ -504,7 +506,8 @@ class QuoteAgentExtractTests {
     }
 
     private QuoteExtractions with(QuoteConverter converter) {
-        return new QuoteExtractions(quotes, support, converter, extractor, documents, jdbc);
+        return new QuoteExtractions(
+                quotes, support, converter, extractor, documents, jdbc, transactions);
     }
 
     private void later() {

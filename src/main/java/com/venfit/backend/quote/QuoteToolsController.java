@@ -45,7 +45,8 @@ class QuoteToolsController {
                         body,
                         headerLineId,
                         run == null ? null : run.taskRunId(),
-                        MDC.get("trace_id")));
+                        MDC.get("trace_id"),
+                        true));
     }
 
     @ToolCallers(value = Agent.QUOTATION, systemTasks = "QUOTE_COMPARE")

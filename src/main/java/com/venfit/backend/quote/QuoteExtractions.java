@@ -1,6 +1,7 @@
 package com.venfit.backend.quote;
 
 import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.rfq.Documents;
 import jakarta.annotation.PreDestroy;
 import java.util.Optional;
@@ -17,6 +18,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** 등록된 QUOTE_EXTRACT를 하나씩 꺼내 PDF를 변환하고 값을 추출한다. 보류 중인 품목행도 추출까지는 한다(E-04). */
 @Component
@@ -33,6 +36,7 @@ class QuoteExtractions {
     private final QuoteConverter converter;
     private final Documents documents;
     private final JdbcClient jdbc;
+    private final TransactionTemplate tx;
     private final AtomicBoolean busy = new AtomicBoolean();
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -43,12 +47,14 @@ class QuoteExtractions {
             // 추출기가 없으면 작업이 모두 실패로 끝나므로 뜰 때 알 수 있게 한다
             QuoteExtractor extractor,
             Documents documents,
-            JdbcClient jdbc) {
+            JdbcClient jdbc,
+            PlatformTransactionManager transactions) {
         this.quotes = quotes;
         this.support = support;
         this.converter = converter;
         this.documents = documents;
         this.jdbc = jdbc;
+        this.tx = new TransactionTemplate(transactions);
     }
 
     private record Task(
@@ -89,11 +95,6 @@ class QuoteExtractions {
             return false;
         }
         try (var ignored = MDC.putCloseable("trace_id", task.traceId())) {
-            if (task.attemptCount() > MAX_ATTEMPTS) {
-                // 마지막 시도 중 프로세스가 끝나 결과를 남기지 못한 작업이다.
-                fail(task, "ATTEMPTS_EXHAUSTED");
-                return true;
-            }
             try {
                 String refused = run(task);
                 if (refused == null) {
@@ -102,14 +103,18 @@ class QuoteExtractions {
                     fail(task, refused);
                 }
             } catch (ApiException e) {
-                fail(task, e.code().name());
+                if (e.code() == ErrorCode.LINE_CLOSED) {
+                    end(task, "FAILED", e.code().name()); // 끝난 품목행의 견적은 그대로 둔다
+                } else {
+                    fail(task, e.code().name());
+                }
             } catch (RuntimeException e) {
                 String reason = QuoteCallException.reasonOf(e);
                 if (!QuoteCallException.isRetryable(e) || task.attemptCount() >= MAX_ATTEMPTS) {
                     fail(task, reason);
                     return true;
                 }
-                end(task, "PENDING", null);
+                endUnread(task, "PENDING", null);
                 log.warn(
                         "견적 추출 실패, 다시 시도 task_run_id={} attempt={} reason={}",
                         task.taskRunId(),
@@ -162,22 +167,17 @@ class QuoteExtractions {
             return "SOURCE_CHANGED";
         }
         if (!target.waiting()) {
-            return null; // 같은 PDF를 앞 작업이 이미 읽었다
+            return null; // 같은 PDF를 앞 작업이나 앞 시도가 이미 읽었다
+        }
+        if (task.attemptCount() > MAX_ATTEMPTS) {
+            return "ATTEMPTS_EXHAUSTED"; // 마지막 시도 중 프로세스가 끝나 결과를 남기지 못했다
         }
         if (target.mdRawDocId() == null) {
             String markdown = converter.convert(documents.content(task.rawDocId())).orElse(null);
             if (markdown == null || markdown.isBlank()) {
                 return "UNREADABLE_PDF";
             }
-            UUID converted = documents.addMarkdown(task.rawDocId(), markdown);
-            if (jdbc.sql(
-                                    """
-                                    UPDATE venfit.quote SET md_raw_doc_id = ?, convert_status = 'CONVERTED', updated_at = clock_timestamp()
-                                    WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED')\
-                                    """)
-                            .params(converted, task.quoteId(), support.tenantId(), task.rawDocId())
-                            .update()
-                    == 0) {
+            if (!tx.execute(status -> saveMarkdown(task, markdown))) {
                 return "SOURCE_CHANGED";
             }
         }
@@ -186,21 +186,40 @@ class QuoteExtractions {
                 new Quotes.ExtractRequest(null, null, task.rawDocId()),
                 task.lineId(),
                 task.taskRunId(),
-                task.traceId());
+                task.traceId(),
+                false);
         return null;
     }
 
-    /** 담당자가 PDF를 다시 고를 수 있게 견적도 추출 실패로 바꾼다. 그사이 PDF를 바꿨으면 건드리지 않는다. */
+    /** 쓰이지 않을 변환본이 남지 않게, 아직 이 시도의 작업이고 PDF도 그대로인지 잠그고 확인한 뒤 저장한다. */
+    private boolean saveMarkdown(Task task, String markdown) {
+        boolean current =
+                jdbc.sql(
+                                        "SELECT 1 FROM venfit.task_run WHERE task_run_id = ? AND status = 'RUNNING' AND attempt_count = ? FOR UPDATE")
+                                .params(task.taskRunId(), task.attemptCount())
+                                .query(Integer.class)
+                                .optional()
+                                .isPresent()
+                        && jdbc.sql(
+                                        """
+                                        SELECT 1 FROM venfit.quote WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id = ?
+                                            AND status IN ('REVIEWING', 'EXTRACT_FAILED') FOR UPDATE\
+                                        """)
+                                .params(task.quoteId(), support.tenantId(), task.rawDocId())
+                                .query(Integer.class)
+                                .optional()
+                                .isPresent();
+        if (current) {
+            jdbc.sql(
+                            "UPDATE venfit.quote SET md_raw_doc_id = ?, convert_status = 'CONVERTED', updated_at = clock_timestamp() WHERE quote_id = ?")
+                    .params(documents.addMarkdown(task.rawDocId(), markdown), task.quoteId())
+                    .update();
+        }
+        return current;
+    }
+
     private void fail(Task task, String reason) {
-        jdbc.sql(
-                        """
-                        UPDATE venfit.quote SET status = 'EXTRACT_FAILED', convert_status = CASE WHEN md_raw_doc_id IS NULL THEN 'FAILED' ELSE convert_status END,
-                            updated_at = clock_timestamp()
-                        WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED')\
-                        """)
-                .params(task.quoteId(), support.tenantId(), task.rawDocId())
-                .update();
-        end(task, "FAILED", reason);
+        endUnread(task, "FAILED", reason);
         log.warn(
                 "견적 추출 작업 실패로 종료 task_run_id={} attempt={} reason={}",
                 task.taskRunId(),
@@ -208,18 +227,40 @@ class QuoteExtractions {
                 reason);
     }
 
-    private void end(Task task, String status, String reason) {
-        jdbc.sql(
-                        """
-                        UPDATE venfit.task_run SET status = :status, updated_at = now(),
-                            ended_at = CASE WHEN :status <> 'PENDING' THEN now() END,
-                            result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END
-                        WHERE task_run_id = :id AND status = 'RUNNING' AND attempt_count = :attempt\
-                        """)
-                .param("status", status)
-                .param("reason", reason)
-                .param("id", task.taskRunId())
-                .param("attempt", task.attemptCount())
-                .update();
+    /**
+     * 담당자가 PDF를 다시 고를 수 있게 견적도 추출 실패로 바꾼다. 다른 파드가 작업을 다시 가져갔거나 그사이 PDF를 바꿨으면 건드리지 않는다. 변환만 못 했고 다시
+     * 시도할 견적은 그대로 둔다.
+     */
+    private void endUnread(Task task, String status, String reason) {
+        tx.executeWithoutResult(ignored -> {
+            if (end(task, status, reason)) {
+                jdbc.sql(
+                                """
+                                UPDATE venfit.quote SET status = 'EXTRACT_FAILED', convert_status = CASE WHEN md_raw_doc_id IS NULL THEN 'FAILED' ELSE convert_status END,
+                                    updated_at = clock_timestamp()
+                                WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED')
+                                  AND (md_raw_doc_id IS NOT NULL OR ? = 'FAILED')\
+                                """)
+                        .params(task.quoteId(), support.tenantId(), task.rawDocId(), status)
+                        .update();
+            }
+        });
+    }
+
+    /** 다른 파드가 다시 가져간 작업이면 바꾸지 않고 false. */
+    private boolean end(Task task, String status, String reason) {
+        return jdbc.sql(
+                                """
+                                UPDATE venfit.task_run SET status = :status, updated_at = now(),
+                                    ended_at = CASE WHEN :status <> 'PENDING' THEN now() END,
+                                    result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END
+                                WHERE task_run_id = :id AND status = 'RUNNING' AND attempt_count = :attempt\
+                                """)
+                        .param("status", status)
+                        .param("reason", reason)
+                        .param("id", task.taskRunId())
+                        .param("attempt", task.attemptCount())
+                        .update()
+                == 1;
     }
 }

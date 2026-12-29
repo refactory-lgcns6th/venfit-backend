@@ -2053,7 +2053,8 @@ class TransferReconcileTests {
                 .isEqualTo("TRANSFER_IN_PROGRESS");
         jdbc.sql("UPDATE venfit.handoff_receipt SET status = 'RECEIVED', matched = false" + receipt)
                 .update();
-        assertThat(postHandoff()).allMatch(q -> !"KEEP".equals(q.path("rehandoffDecision").asString()));
+        assertThat(postHandoff())
+                .allMatch(q -> !"KEEP".equals(q.path("rehandoffDecision").asString()));
 
         submissionOverrides.clear();
         assertThat(exclude(draftId)).hasSize(1);

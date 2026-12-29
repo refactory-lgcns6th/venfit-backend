@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -69,7 +70,12 @@ class AgentTasks {
 
     @Scheduled(fixedDelay = 1000)
     void startNext() {
-        tx.execute(status -> next()).ifPresent(this::start);
+        tx.execute(status -> next())
+                .ifPresent(start -> {
+                    try (var ignored = MDC.putCloseable("trace_id", start.traceId())) {
+                        start(start);
+                    }
+                });
     }
 
     private Optional<Start> next() {

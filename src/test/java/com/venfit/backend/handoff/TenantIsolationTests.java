@@ -161,14 +161,16 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         "quoteComparisonId", s.comparisonId().toString(),
                         "finalReviewId", s.finalReviewId().toString()));
         ids.putAll(Map.of("vendorId", "1014", "businessRegNo", "0000001014", "index", "0"));
-        String mail = draft("RFQ_MAIL", "rfq_vendor_id", "rfqVendorId");
+        String mail = waitingDraft("RFQ_MAIL", "rfq_vendor_id", "rfqVendorId");
         ids.put("mailDraftId", mail);
-        ids.put("waitingDraftId", draft("NOTICE_MAIL", "rfq_vendor_id", "rfqVendorId"));
+        ids.put("waitingDraftId", waitingDraft("NOTICE_MAIL", "rfq_vendor_id", "rfqVendorId"));
         ids.put("draftVersionId", versionOf(mail));
-        ids.put("targetVersionId", versionOf(draft("NEGO_TARGET", "rfq_vendor_id", "rfqVendorId")));
+        ids.put(
+                "targetVersionId",
+                versionOf(waitingDraft("NEGO_TARGET", "rfq_vendor_id", "rfqVendorId")));
         ids.put(
                 "transferId",
-                draft("ERP_TRANSFER", "purchase_request_line_id", "purchaseRequestLineId"));
+                waitingDraft("ERP_TRANSFER", "purchase_request_line_id", "purchaseRequestLineId"));
         approve(versionOf(ids.get("transferId")));
         ids.put("approvalId", approve(ids.get("draftVersionId")));
         ids.put(
@@ -244,7 +246,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         "'USER_ACTION', 'e', 'RFQ_DRAFT', 'RUNNING', '{purchaseRequestLineId}', 'P20101'"));
     }
 
-    private String draft(String kind, String column, String id) {
+    private String waitingDraft(String kind, String column, String id) {
         String draft =
                 insert(
                         "draft (tenant_id, kind, " + column + ", status, current_version_no)",

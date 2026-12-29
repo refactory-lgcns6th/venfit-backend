@@ -1,6 +1,7 @@
 package com.venfit.backend.notification;
 
 import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.notification.Notifications.Notification;
 import jakarta.servlet.AsyncContext;
@@ -19,6 +20,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -56,6 +58,9 @@ class NotificationStream {
     @GetMapping("/api/v1/notifications/stream")
     void open(HttpServletRequest request, HttpServletResponse response) throws IOException {
         String buyer = Notifications.buyer(access.currentUser());
+        if (HttpMethod.HEAD.matches(request.getMethod())) {
+            return; // 본문을 쓰지 않는 연결은 화면이 끊어도 알 수 없다
+        }
         Supplier<CurrentUser> live = access.liveUser();
         // 응답을 열기 전에 읽어 두어, 이 뒤에 생긴 알림은 모두 이 연결로 보낸다
         Set<UUID> seen = ids(buyer);
@@ -75,13 +80,23 @@ class NotificationStream {
                         log.debug("화면이 알림 연결을 끊음");
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
-                    } catch (RuntimeException e) {
+                    } catch (ApiException e) {
                         // 로그인이 끝났거나 확인하지 못했다. 화면이 다시 연결하면서 이유를 알게 된다
-                        log.info("알림 연결을 끝냄 원인={}", e.getClass().getSimpleName());
+                        log.info("알림 연결을 끝냄 원인={}", e.code());
+                    } catch (RuntimeException e) {
+                        log.warn("알림 연결이 오류로 끝남 원인={}", e.getClass().getSimpleName());
                     } finally {
-                        connection.complete();
+                        complete(connection);
                     }
                 });
+    }
+
+    private static void complete(AsyncContext connection) {
+        try {
+            connection.complete();
+        } catch (IllegalStateException e) {
+            log.debug("화면이 끊겨 서버가 연결을 먼저 정리함");
+        }
     }
 
     /** 서버를 끌 때 열린 연결을 기다리느라 종료가 늦어지지 않게 한다. */

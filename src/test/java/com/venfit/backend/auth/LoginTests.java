@@ -2,9 +2,11 @@ package com.venfit.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.venfit.backend.common.ApiException;
@@ -238,6 +240,10 @@ class LoginTests {
             String next = notify("P20101", "다음 알림");
             assertThat(event(stream).getFirst()).isEqualTo("id: " + next);
         }
+        // HEAD는 화면이 끊어도 알 수 없어 연결을 열지 않는다
+        mvc.perform(head("/api/v1/notifications/stream").cookie(session))
+                .andExpect(status().isOk())
+                .andExpect(request().asyncNotStarted());
         IDP.roles = List.of("ADMIN");
         assertThat(open(login()).statusCode()).isEqualTo(403);
     }

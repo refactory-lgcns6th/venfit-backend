@@ -18,6 +18,9 @@ class RoleAccessTests extends TenantIsolationTests {
     /** U-002의 오류는 404뿐이다. 역할이 대화의 채널과 맞지 않으면 대화가 없는 것으로 답한다. */
     private static final String CHAT = "POST /api/v1/chat/sessions/{conversationId}/messages";
 
+    /** T-23. 도구의 역할 확인은 ToolAccessTests가 보고, 여기서는 에이전트마다 자기 채널의 대화만 찾는지 본다. */
+    private static final String SEARCH = "GET /tools/v1/sessions";
+
     /** U-116은 모든 역할이 본인 작업을 본다. 역할이 없어도 막지 않고, 남의 작업은 404다. */
     private static final String OPERATION = "GET /api/v1/operations/{operationId}";
 
@@ -26,6 +29,11 @@ class RoleAccessTests extends TenantIsolationTests {
             Map.ofEntries(
                     entry("POST /api/v1/chat/sessions", Set.of(Role.REQUESTER, Role.BUYER)),
                     entry(CHAT, Set.of(Role.REQUESTER, Role.BUYER)),
+                    entry("GET /api/v1/chat/sessions", Set.of(Role.REQUESTER, Role.BUYER)),
+                    entry(
+                            "GET /api/v1/chat/sessions/{conversationId}",
+                            Set.of(Role.REQUESTER, Role.BUYER)),
+                    entry(SEARCH, Set.of(Role.REQUESTER, Role.BUYER)),
                     entry("GET /api/v1/purchase-requests", Set.of(Role.REQUESTER, Role.BUYER)),
                     entry(
                             "GET /api/v1/purchase-requests/{purchaseRequestId}",
@@ -73,8 +81,9 @@ class RoleAccessTests extends TenantIsolationTests {
     }
 
     @Override
-    void loginFor(boolean requester) {
+    String loginFor(boolean requester) {
         login(empNo, roles.toArray(Role[]::new));
+        return requester && roles.contains(Role.REQUESTER) ? "requester" : "buyer";
     }
 
     @Test
@@ -101,6 +110,12 @@ class RoleAccessTests extends TenantIsolationTests {
                             .doesNotContain(
                                     ids.values().stream().filter(id -> id.length() == 36).toList());
                 });
+        // 위의 T-23은 요청자 에이전트가 부른다. 구매 담당자 에이전트도 남의 대화를 찾지 못한다
+        jdbc.sql("UPDATE venfit.conversation SET channel = 'BUYER'").update();
+        roles = Set.of(Role.BUYER);
+        var search = callApi(HttpMethod.GET, "/tools/v1/sessions");
+        assertThat(search.status()).isEqualTo(200);
+        assertThat(search.body().toString()).doesNotContain(ids.get("conversationId"));
     }
 
     /** 담당자나 요청자 본인이어도 역할이 하나도 없거나 맞지 않으면 거절한다. */
@@ -135,14 +150,20 @@ class RoleAccessTests extends TenantIsolationTests {
     @Test
     void eachAllowedRoleFindsOwnRows() {
         var replies = new TreeMap<String, Reply>();
-        screenApis()
-                .forEach((api, method) -> {
-                    for (Role role : rolesOf(api)) {
-                        reset();
-                        roles = Set.of(role);
-                        replies.put(api + " " + role, callAsOwner(api, method));
-                    }
-                });
+        var apis = screenApis();
+        apis.put(SEARCH, HttpMethod.GET);
+        apis.forEach((api, method) -> {
+            for (Role role : rolesOf(api)) {
+                reset();
+                roles = Set.of(role);
+                var reply = callAsOwner(api, method);
+                replies.put(api + " " + role, reply);
+                // 목록은 비어도 200이라 본인 자료가 있는지도 본다
+                assertThat(reply.body().toString())
+                        .as(api + " " + role)
+                        .contains(listed().getOrDefault(api, ""));
+            }
+        });
         assertThat(replies)
                 .allSatisfy((api, reply) -> assertThat(reply.status()).isNotIn(403, 404, 500));
     }
@@ -172,7 +193,7 @@ class RoleAccessTests extends TenantIsolationTests {
                         || rolesOf(api).equals(Set.of(Role.REQUESTER));
         empNo = requester ? "M20101" : "P20101";
         ids.put("channel", requester ? "REQUESTER" : "BUYER");
-        if (api.equals(CHAT)) {
+        if (api.contains("/sessions")) {
             ownConversation(empNo, ids.get("channel"));
         }
         return callApi(method, api.substring(api.indexOf(' ') + 1));

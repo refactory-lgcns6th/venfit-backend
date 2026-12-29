@@ -170,4 +170,31 @@ class AuditTrailTests extends RfqApiTest {
                 .params(lineId, kind, detail)
                 .update();
     }
+
+    /** T-26. 단계와 보류를 함께 주고, 기록은 U-023과 같은 것을 같은 순서로 준다. */
+    @Test
+    void agentReadsTheLineWithItsStageAndHold() {
+        String path = "/tools/v1/purchase-request-lines/" + LINE + "/work-records";
+        jdbc.sql("DELETE FROM venfit.work_record").update();
+        assertThat(read(path).data().path("stage").isNull()).isTrue();
+        assertThat(approve(draft(), key()).status()).isEqualTo(202);
+        assertThat(read(path).data().path("onHold").asBoolean(true)).isFalse();
+        record(null, "HOLD", "{\"reason\": \"전체\", \"unit_price\": 196000}");
+        var data = read(path).data();
+        assertThat(data.path("stage").asString()).isEqualTo("RFQ");
+        assertThat(data.path("onHold").asBoolean()).isTrue();
+        assertThat(kinds(data.path("records"))).isEqualTo(kinds(trail("").data()));
+        assertThat(data.path("records").get(0).path("detail").toString())
+                .isEqualTo("{\"reason\":\"전체\"}");
+        assertThat(data.toString()).doesNotContain("request_key", "request_hash", "비밀본문");
+
+        var first = read(path + "?limit=1");
+        String cursor = first.body().path("meta").path("nextCursor").asString();
+        assertThat(read(path + "?limit=1&cursor=" + cursor).data().path("records").get(0))
+                .isEqualTo(data.path("records").get(1));
+        assertThat(read(path + "?kind=HOLD").data().path("records")).hasSize(1);
+        assertThat(read(path + "?kind=X").code()).isEqualTo("INVALID_QUERY");
+        toolLine = OTHER_LINE;
+        assertThat(read(path).status()).isEqualTo(404);
+    }
 }

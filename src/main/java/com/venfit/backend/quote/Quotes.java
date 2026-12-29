@@ -513,6 +513,33 @@ public class Quotes {
                         .toList());
     }
 
+    /**
+     * 견적요청의 업체별 최신 견적판. 비교와 같이 기한 뒤 견적은 반영하기로 했을 때만 앞 견적을 대신하고, 순서는 회신을 받은 시각으로 본다. 다른 견적이 없으면 결정
+     * 대기나 거절한 견적도 보인다. PDF를 바꿔 대체한 판은 뺀다.
+     */
+    public List<QuoteDetail> latestByVendor(UUID rfqId) {
+        return jdbc
+                .sql(
+                        """
+                        SELECT (SELECT q.quote_id FROM venfit.quote q JOIN venfit.mail_message m ON m.mail_message_id = q.mail_message_id
+                                WHERE q.rfq_vendor_id = v.rfq_vendor_id AND NOT\
+                        """
+                                + QuoteComparisons.replaced("q")
+                                + """
+                                        ORDER BY (q.late_decision IS NULL OR q.late_decision = 'ACCEPTED') DESC, q.status <> 'SUPERSEDED' DESC,
+                                                 m.received_at DESC NULLS LAST, q.version_no DESC LIMIT 1) AS quote_id
+                                FROM venfit.rfq_vendor v
+                                WHERE v.rfq_id = ? AND v.tenant_id = ? AND EXISTS (SELECT 1 FROM venfit.quote q WHERE q.rfq_vendor_id = v.rfq_vendor_id)
+                                ORDER BY v.selected_at, v.vendor_id\
+                                """)
+                .params(rfqId, support.tenantId())
+                .query(UUID.class)
+                .list()
+                .stream()
+                .map(this::detail)
+                .toList();
+    }
+
     /** U-128: 순서가 불분명한 업체의 최신 견적을 담당자가 확정한다. */
     @Transactional
     public ConfirmLatestQuoteResponse confirmLatestQuote(
@@ -2598,7 +2625,9 @@ public class Quotes {
             boolean same =
                     ignoreCase
                             ? unit(mVal).equals(unit(pVal))
-                            : normalizeWs(mVal).equals(normalizeWs(pVal));
+                            : "priceTerms".equals(name)
+                                    ? priceTerms(mVal).equals(priceTerms(pVal))
+                                    : normalizeWs(mVal).equals(normalizeWs(pVal));
             if (!same) {
                 recordMismatch(
                         name, mVal, loc(mailField), pVal, loc(pdfField), fieldStatus, mismatches);
@@ -3043,6 +3072,14 @@ public class Quotes {
 
     private static String loc(Field f) {
         return f == null ? null : f.location();
+    }
+
+    /** "부가세 별도"와 "VAT별도"는 같은 조건이다. 무엇의 별도인지 없는 말과 소수점일 수 있는 숫자 사이 쉼표는 다르면 불일치로 남긴다. */
+    private static String priceTerms(String s) {
+        return s.toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s()\\[\\]:]", "")
+                .replaceAll("(?<!\\d),|,(?!\\d)", "")
+                .replaceAll("(부가가치세|부가세|vat)+", "vat");
     }
 
     private static String normalizeWs(String s) {

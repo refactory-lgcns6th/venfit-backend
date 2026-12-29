@@ -81,7 +81,7 @@ class PurchaseRequestsController {
     @GetMapping("/approvals")
     Page<Approvals.Approval> approvals(
             @RequestParam(required = false) Approvals.Type type,
-            @RequestParam(required = false) UUID cursor,
+            @RequestParam(required = false) String cursor,
             @RequestParam(required = false) Integer limit) {
         return approvals.list(type, cursor, limit);
     }
@@ -92,5 +92,11 @@ class PurchaseRequestsController {
             @PathVariable UUID purchaseRequestLineId,
             @RequestParam(required = false) UUID evalRunId) {
         return new Data<>(recommendations.read(purchaseRequestLineId, evalRunId));
+    }
+
+    /** U-141 */
+    @PostMapping("/eval-runs/{evalRunId}/fallback-review/acknowledge")
+    Data<Recommendations.FallbackAcked> acknowledgeFallback(@PathVariable UUID evalRunId) {
+        return new Data<>(recommendations.acknowledgeFallback(evalRunId));
     }
 }

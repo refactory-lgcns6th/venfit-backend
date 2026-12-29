@@ -168,6 +168,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 insert(
                         "execution (tenant_id, action, target_type, target_id, request_key, payload_hash, approval_id, status, started_at, actor)",
                         "'MAIL_SEND', 'DRAFT_VERSION', '{draftVersionId}', 'k', 'h', '{approvalId}', 'UNKNOWN', now(), 'P20101'"));
+        ids.put("operationId", ids.get("executionId"));
         ids.put(
                 "handoffReceiptId",
                 insert(
@@ -381,6 +382,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 "GET /api/v1/approvals", ids.get("waitingDraftId"),
                 "GET /api/v1/erp-code-mappings", ids.get("tenantCodeMapId"),
                 "GET /api/v1/executions", ids.get("executionId"),
+                "GET /api/v1/ops/runs", ids.get("taskRunId"),
                 "GET /api/v1/purchase-requests", ids.get("purchaseRequestId"),
                 "GET /api/v1/received-messages", ids.get("mailMessageId"));
     }
@@ -396,6 +398,14 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     .allSatisfy((api, reply) -> assertThat(reply.status()).isEqualTo(404));
             assertThat(rows()).isEqualTo(before);
             assertThat(ADAPTER.calls).isEmpty();
+        }
+
+        /** U-116은 외부 실행과 AI 작업의 ID를 모두 받는다. */
+        @Test
+        void operationHidesBothKindsOfOtherTenant() {
+            assertThat(read("/api/v1/operations/" + ids.get("executionId")).status())
+                    .isEqualTo(404);
+            assertThat(read("/api/v1/operations/" + ids.get("taskRunId")).status()).isEqualTo(404);
         }
 
         /** 업체는 공통 자료지만 거래처 코드는 고객사의 것이다. */
@@ -435,8 +445,16 @@ abstract class TenantIsolationTests extends RfqApiTest {
 
         @Test
         void sameCallsFindOwnRows() {
+            // 503은 시험에 없는 ERP와 에이전트를 부르는 곳까지 갔다는 뜻이라 둔다
             assertThat(callWithIds())
-                    .allSatisfy((api, reply) -> assertThat(reply.status()).isNotEqualTo(404));
+                    .allSatisfy((api, reply) -> assertThat(reply.status()).isNotIn(404, 500));
+        }
+
+        @Test
+        void operationShowsBothKindsOfOwnRows() {
+            assertThat(read("/api/v1/operations/" + ids.get("executionId")).status())
+                    .isEqualTo(200);
+            assertThat(read("/api/v1/operations/" + ids.get("taskRunId")).status()).isEqualTo(200);
         }
 
         @Test

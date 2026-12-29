@@ -64,6 +64,7 @@ class EvaluationTests extends RfqApiTest {
         jdbc.sql(
                         """
                         DELETE FROM common_mirror.metadata_fact WHERE fact_id = 7208;
+                        DELETE FROM common_mirror.certification WHERE certification_id = 7208;
                         DELETE FROM common_mirror.product_spec WHERE product_spec_id = 900000001;
                         DELETE FROM common_mirror.graph_schema_version WHERE graph_schema_version_id = 900000001;
                         DELETE FROM common_mirror.supply_relation WHERE source_id = 900000001;
@@ -486,6 +487,37 @@ class EvaluationTests extends RfqApiTest {
         }
     }
 
+    /** 숫자는 오늘(한국 시간)부터의 날수다. 시작일과 종료일 당일은 유효하다. */
+    @ParameterizedTest
+    @CsvSource(
+            nullValues = "-",
+            value = {"-, -, 200", "0, 0, 200", "1, -, 422", "-, -1, 422"})
+    void certificationAndFactAreEvidenceOnlyWhileValid(Integer from, Integer until, int expected) {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id)
+                            VALUES (7208, 900000001, now(), 'test', 7201)
+                        """)
+                .update();
+        String today = "(now() AT TIME ZONE 'Asia/Seoul')::date";
+        for (String insert :
+                List.of(
+                        "certification (certification_id, vendor_id, certification_type, certification_name, evidence_id, valid_from, valid_until) VALUES (7208, 1014, 'ISO', 'ISO 9001', 7208, ",
+                        "metadata_fact (fact_id, vendor_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id, valid_from, valid_until) VALUES (7208, 1014, 'official_homepage', 1, 'VENDOR', '1', now(), 7208, ")) {
+            jdbc.sql(
+                            "DELETE FROM common_mirror.certification WHERE certification_id = 7208; INSERT INTO common_mirror."
+                                    + insert
+                                    + "%1$s + %2$s::int, %1$s + %3$s::int)"
+                                            .formatted(today, from, until))
+                    .update();
+            var reply = save(1014, with("reasonEvidenceIds", List.of("7208")));
+            assertThat(reply.status()).as(insert).isEqualTo(expected);
+            if (expected == 422) {
+                assertThat(reply.code()).isEqualTo("EVIDENCE_REQUIRED");
+            }
+        }
+    }
+
     @Test
     void showsAtMostFiveVendorsEvenWhenSavedTogether() {
         var statuses =
@@ -499,6 +531,7 @@ class EvaluationTests extends RfqApiTest {
         assertThat(statuses).containsOnly(200, 422);
         assertThat(count("eval_candidate WHERE shown_round = 1")).isEqualTo(5);
         assertThat(count("eval_candidate")).isEqualTo(5);
+        assertThat(save(1014, body(5)).body().toString()).contains("6 이상");
         // 6위부터는 다음에 보여 줄 후보로 남긴다
         assertThat(save(1014, body(6)).status()).isEqualTo(200);
         assertThat(count("eval_candidate WHERE status = 'RECOMMENDABLE' AND shown_round IS NULL"))

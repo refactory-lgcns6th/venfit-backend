@@ -185,7 +185,7 @@ class Evaluations {
         if (recommended
                 && input.rank() <= SHOWN_PER_ROUND
                 && topRanked(evalRunId) > SHOWN_PER_ROUND) {
-            throw invalid("한 번에 최대 5곳까지 추천할 수 있습니다.", "rank");
+            throw invalid("5위 이내 추천은 5곳까지입니다. 여섯 번째 업체부터는 순위를 6 이상으로 저장해 주세요.", "rank");
         }
         showTopRanked(evalRunId);
         jdbc.sql(
@@ -305,10 +305,13 @@ class Evaluations {
                                                 OR EXISTS (SELECT 1 FROM common_mirror.site x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id)
                                                 OR EXISTS (SELECT 1 FROM common_mirror.site_capability x JOIN common_mirror.site s USING (site_id)
                                                            WHERE s.vendor_id = :vendor AND x.evidence_id = e.evidence_id)
-                                                OR EXISTS (SELECT 1 FROM common_mirror.certification x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id)
+                                                OR EXISTS (SELECT 1 FROM common_mirror.certification x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id
+                                                           AND (x.valid_from IS NULL OR x.valid_from <= (now() AT TIME ZONE 'Asia/Seoul')::date)
+                                                           AND (x.valid_until IS NULL OR x.valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date))
                                                 OR EXISTS (SELECT 1 FROM common_mirror.financial_record x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id)
                                                 OR EXISTS (SELECT 1 FROM common_mirror.supply_relation x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id)
                                                 OR EXISTS (SELECT 1 FROM common_mirror.metadata_fact x WHERE x.vendor_id = :vendor AND x.evidence_id = e.evidence_id
+                                                           AND (x.valid_from IS NULL OR x.valid_from <= (now() AT TIME ZONE 'Asia/Seoul')::date)
                                                            AND (x.valid_until IS NULL OR x.valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date)
                                                            AND (x.reuse_until IS NULL OR x.reuse_until > now()))
                                                 -- 같은 게시 품목을 여러 업체가 공급할 수 있어 품목 근거는 규격에 쓰인 것만 함께 쓴다

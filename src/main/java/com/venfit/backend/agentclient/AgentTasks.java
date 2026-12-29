@@ -64,6 +64,7 @@ class AgentTasks {
             UUID purchaseRequestId,
             UUID purchaseRequestLineId,
             String payload,
+            String traceId,
             int attemptCount) {}
 
     @Scheduled(fixedDelay = 1000)
@@ -91,9 +92,10 @@ class AgentTasks {
                                    AND t.updated_at < now() - interval '5 minutes'))
                             ORDER BY t.updated_at, t.task_run_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
                         )
-                        UPDATE venfit.task_run t SET status = 'RUNNING', updated_at = now(), attempt_count = attempt_count + 1
+                        UPDATE venfit.task_run t SET status = 'RUNNING', updated_at = now(), attempt_count = attempt_count + 1,
+                            trace_id = COALESCE(t.trace_id, replace(gen_random_uuid()::text, '-', ''))
                         FROM next WHERE t.task_run_id = next.task_run_id
-                        RETURNING t.task_run_id, t.task, next.purchase_request_id, t.purchase_request_line_id, t.payload::text AS payload, t.attempt_count
+                        RETURNING t.task_run_id, t.task, next.purchase_request_id, t.purchase_request_line_id, t.payload::text AS payload, t.trace_id, t.attempt_count
                         """)
                 .param("tenant", access.tenantId())
                 .param("tasks", List.copyOf(INPUTS.keySet()))
@@ -120,7 +122,8 @@ class AgentTasks {
                     start.task(),
                     start.purchaseRequestId(),
                     start.purchaseRequestLineId(),
-                    input.retain(names));
+                    input.retain(names),
+                    start.traceId());
             // 답이 오기 전에 T-34로 끝났으면 그대로 둔다
             jdbc.sql(
                             """

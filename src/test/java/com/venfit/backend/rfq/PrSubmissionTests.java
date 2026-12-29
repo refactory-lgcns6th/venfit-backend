@@ -410,7 +410,14 @@ class PrSubmissionTests extends RfqApiTest {
     @ParameterizedTest
     @ValueSource(strings = {"REGISTERED", "REJECTED", "FORBIDDEN", "REFUSED_TOKEN", "LOST"})
     void recordsAndLogsHaveNoTokenOrPrice(String outcome, CapturedOutput output) {
-        ADAPTER.errorMessage = ExposureTests.ERP_TEXT;
+        // 거절 사유는 그대로 저장한다. 어댑터가 실제로 주는 고정 문구를 쓴다.
+        ADAPTER.errorMessage =
+                switch (outcome) {
+                    case "REJECTED" -> "요청 값을 확인해 주세요.";
+                    case "FORBIDDEN" -> "ERP 권한이 없습니다.";
+                    case "REFUSED_TOKEN" -> "유효한 ERP 토큰이 필요합니다.";
+                    default -> "ERP 응답을 확인하지 못했습니다.";
+                };
         ADAPTER.rejectPr = outcome.equals("REJECTED");
         ADAPTER.refusePrToken = outcome.equals("REFUSED_TOKEN");
         ADAPTER.losePrResponse = outcome.equals("LOST");

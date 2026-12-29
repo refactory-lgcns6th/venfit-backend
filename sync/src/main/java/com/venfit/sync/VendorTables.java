@@ -20,14 +20,16 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.postgresql.PGConnection;
 
 /**
- * 업체 18표(common_mirror)를 묶음 파일대로 바꾼다. 부른 쪽의 트랜잭션 안에서 돈다.
+ * 업체 18표 또는 19표(common_mirror)를 묶음 파일대로 바꾼다. 부른 쪽의 트랜잭션 안에서 돈다.
  *
  * <p>새 내용을 임시 표에 모두 만들고 지금 표와 견주어 달라진 행만 고친다. FK와 UNIQUE는 행마다 바로 검사돼 두 행이 키를 맞바꾼 묶음은 이렇게 넣지 못한다.
  * 그때만 모두 지우고 다시 넣는다.
  */
 class VendorTables {
 
-    /** 부모가 앞, 자식이 뒤(FK 순서). C-02의 18표. */
+    static final String FACTS = "metadata_fact";
+
+    /** 기존 18표. 신규 전체본은 부모 표 뒤에 추가 정보 표를 붙인다. */
     static final List<String> NAMES =
             List.of(
                     "source",
@@ -59,6 +61,8 @@ class VendorTables {
         }
     }
 
+    private final List<String> names = new ArrayList<>(NAMES);
+
     private final Connection db;
 
     private final Path directory;
@@ -67,10 +71,13 @@ class VendorTables {
 
     private final Map<String, String> keys = new LinkedHashMap<>();
 
-    VendorTables(Connection db, Path directory) throws SQLException {
+    VendorTables(Connection db, Path directory) {
         this.db = db;
         this.directory = directory;
-        for (String table : NAMES) {
+    }
+
+    private void readSchema() throws SQLException {
+        for (String table : names) {
             columns.put(
                     table,
                     strings(
@@ -91,10 +98,20 @@ class VendorTables {
     }
 
     /** files는 버전 순서. 첫 파일이 전체본이면 거기서, 아니면 지금 DB에서 시작한다. */
-    Map<String, Counts> apply(List<Path> files, boolean startsWithFull, int maxDeletePercent)
+    Map<String, Counts> apply(
+            List<Path> files, boolean startsWithFull, int maxDeletePercent, boolean hadFacts)
             throws SQLException, IOException {
+        Set<String> full = startsWithFull ? extractFull(files.getFirst()) : Set.of();
+        boolean withFacts = startsWithFull ? full.contains(FACTS + ".parquet") : hadFacts;
+        if (hadFacts && !withFacts) {
+            throw SyncException.central("19표 적용 후에는 더 높은 판본의 19표 전체본이 필요하다");
+        }
+        if (withFacts) {
+            names.add(FACTS);
+        }
+        readSchema();
         execute("SET LOCAL TIME ZONE 'UTC'");
-        for (String table : NAMES) {
+        for (String table : names) {
             execute(
                     "CREATE TEMP TABLE new_%1$s (LIKE common_mirror.%1$s) ON COMMIT DROP"
                             .formatted(table));
@@ -105,11 +122,13 @@ class VendorTables {
         }
         try (Connection duckdb = duckdb()) {
             for (int i = 0; i < files.size(); i++) {
-                load(duckdb, files.get(i), startsWithFull && i == 0, maxDeletePercent);
+                boolean firstFull = startsWithFull && i == 0;
+                Set<String> found = firstFull ? full : extractDelta(files.get(i));
+                load(duckdb, found, firstFull, maxDeletePercent);
             }
         }
         Map<String, Counts> counts = new LinkedHashMap<>();
-        for (String table : NAMES) {
+        for (String table : names) {
             execute("ANALYZE new_" + table); // 임시 표는 통계가 없어 느린 계획이 나올 수 있다
             counts.put(table, compare(table));
         }
@@ -128,24 +147,56 @@ class VendorTables {
         return counts;
     }
 
-    private void load(Connection duckdb, Path tar, boolean full, int maxDeletePercent)
-            throws SQLException, IOException {
+    private Set<String> extractFull(Path tar) throws IOException {
         Set<String> allowed = new HashSet<>();
         for (String table : NAMES) {
-            allowed.addAll(
-                    full
-                            ? List.of(table + ".parquet")
-                            : List.of(table + ".upsert.parquet", table + ".delete.parquet"));
+            allowed.add(table + ".parquet");
         }
+        allowed.add(FACTS + ".parquet");
         Set<String> found = extract(tar, allowed);
-        if (full && !found.equals(allowed)) {
-            allowed.removeAll(found);
+        allowed.remove(FACTS + ".parquet");
+        allowed.removeAll(found);
+        if (!allowed.isEmpty()) {
             throw SyncException.central("전체본에 빠진 표가 있다: " + String.join(", ", allowed));
         }
-        for (String table : NAMES) {
+        return found;
+    }
+
+    private Set<String> extractDelta(Path tar) throws IOException {
+        Set<String> allowed = new HashSet<>();
+        for (String table : names) {
+            allowed.add(table + ".upsert.parquet");
+            allowed.add(table + ".delete.parquet");
+        }
+        return extract(tar, allowed);
+    }
+
+    /** 기존 파일에서만 빠지는 네 열은 COPY 대상에서 제외하면 NULL로 들어간다. */
+    private List<String> wireColumns(String table) {
+        List<String> all = columns.get(table);
+        if (names.contains(FACTS)) {
+            return all;
+        }
+        return switch (table) {
+            case "listing_item" ->
+                    all.stream()
+                            .filter(c ->
+                                    !c.equals("name_evidence_id") && !c.equals("model_evidence_id"))
+                            .toList();
+            case "certification" ->
+                    all.stream()
+                            .filter(c -> !c.equals("valid_from") && !c.equals("valid_until"))
+                            .toList();
+            default -> all;
+        };
+    }
+
+    private void load(Connection duckdb, Set<String> found, boolean full, int maxDeletePercent)
+            throws SQLException, IOException {
+        for (String table : names) {
             String key = keys.get(table);
             if (full) {
-                copy(duckdb, table + ".parquet", "new_" + table, columns.get(table));
+                copy(duckdb, table + ".parquet", "new_" + table, wireColumns(table));
                 addPrimaryKey("new_" + table, table);
                 checkDeletes(
                         table,
@@ -174,7 +225,7 @@ class VendorTables {
                         "CREATE TEMP TABLE part (LIKE common_mirror.%s) ON COMMIT DROP"
                                 .formatted(table));
                 addPrimaryKey("part", table);
-                copy(duckdb, table + ".upsert.parquet", "part", columns.get(table));
+                copy(duckdb, table + ".upsert.parquet", "part", wireColumns(table));
                 execute(
                         "DELETE FROM new_%1$s n USING part p WHERE n.%2$s = p.%2$s"
                                 .formatted(table, key));
@@ -278,7 +329,7 @@ class VendorTables {
 
     /** 달라진 행만 고친다. 커밋할 때까지 다른 세션은 이전 내용을 그대로 읽는다. */
     private void change(Map<String, Counts> counts) throws SQLException {
-        for (String table : NAMES) {
+        for (String table : names) {
             String key = keys.get(table);
             if (counts.get(table).update() > 0) {
                 List<String> values =
@@ -298,7 +349,7 @@ class VendorTables {
             }
         }
         deleteOldSpecSchemas();
-        for (String table : NAMES.reversed()) {
+        for (String table : names.reversed()) {
             if (counts.get(table).delete() > 0) {
                 execute(
                         "DELETE FROM common_mirror.%1$s o WHERE NOT EXISTS (SELECT FROM new_%1$s n WHERE n.%2$s = o.%2$s)"
@@ -309,7 +360,7 @@ class VendorTables {
 
     // shortcut: FK 열에 색인이 없어 5.8만 행에 20~30초 걸리고 행 수의 제곱에 가깝게 는다. 자주 쓰이거나 행이 몇 배로 늘면 FK 색인을 더한다
     private void replace() throws SQLException {
-        for (String table : NAMES.reversed()) {
+        for (String table : names.reversed()) {
             if (!table.equals("graph_schema_version")) {
                 execute("DELETE FROM common_mirror." + table);
             }
@@ -318,7 +369,7 @@ class VendorTables {
         deleteOldSpecSchemas();
         execute(
                 "DELETE FROM common_mirror.graph_schema_version WHERE graph_schema_version_id NOT IN (SELECT graph_schema_version_id FROM new_graph_schema_version)");
-        for (String table : NAMES) {
+        for (String table : names) {
             execute(
                     "INSERT INTO common_mirror.%1$s SELECT * FROM new_%1$s".formatted(table)
                             + (table.equals("graph_schema_version")

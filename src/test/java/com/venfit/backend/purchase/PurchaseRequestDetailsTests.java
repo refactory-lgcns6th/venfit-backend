@@ -476,7 +476,7 @@ class PurchaseRequestDetailsTests {
         var paged = new ArrayList<UUID>();
         String cursor = null;
         do {
-            var page = approvals.list(null, cursor == null ? null : UUID.fromString(cursor), 1);
+            var page = approvals.list(null, cursor, 1);
             paged.add(page.data().getFirst().draftId());
             cursor = page.meta().nextCursor();
         } while (cursor != null);
@@ -492,6 +492,22 @@ class PurchaseRequestDetailsTests {
         assertThat(approvals.list(Approvals.Type.NOTICE_MAIL, null, null).data())
                 .extracting(Approval::draftId)
                 .containsExactly(notice);
+
+        // 쪽을 넘기는 사이 커서로 쓴 항목의 기한이 늘어나도(U-063) 뒤 항목이 빠지지 않는다.
+        cursor = approvals.list(null, null, 1).meta().nextCursor();
+        jdbc.sql(
+                        "UPDATE venfit.rfq_vendor SET reply_deadline = now() + interval '1 year' WHERE rfq_vendor_id = ?")
+                .param(sooner)
+                .update();
+        assertThat(approvals.list(null, cursor, null).data())
+                .extracting(Approval::draftId)
+                .containsExactly(second, first, reinquiry, notice);
+        for (String wrong : List.of(first.toString(), "a_b_c", "_2026-01-01T00:00:00Z_x")) {
+            assertThatThrownBy(() -> approvals.list(null, wrong, null))
+                    .isInstanceOfSatisfying(
+                            ApiException.class,
+                            e -> assertThat(e.code()).isEqualTo(ErrorCode.INVALID_QUERY));
+        }
 
         login("P99999", Role.BUYER);
         assertThat(waiting()).isEmpty();

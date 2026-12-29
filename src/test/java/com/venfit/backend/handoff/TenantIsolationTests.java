@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import javax.sql.DataSource;
@@ -26,10 +27,19 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /**
- * 다른 고객사의 ID로는 어떤 API도 자료를 보거나 바꾸거나 보내지 못한다. API 목록은 코드에서 읽어 새 API도 검사한다. 새 API에서 실패하면 고객사 조건을
- * 확인하고, 본문이 필요하면 BODIES에, 새 ID가 필요하면 seed에 더한다.
+ * 다른 고객사의 ID로는 어떤 API도 자료를 보거나 바꾸거나 보내지 못한다. API 목록은 코드에서 읽어 새 API도 검사한다.
+ *
+ * <p>새 API에서 실패하면 고객사 조건을 확인하고, 본문이 필요하면 BODIES에, 새 ID는 seed에, 새 목록은 listed에 더한다.
  */
+@TestPropertySource(properties = "AGENT_API_URL=") // .env의 실제 에이전트를 부르지 않는다
 abstract class TenantIsolationTests extends RfqApiTest {
+
+    /** ID를 받지 않는 쓰기. 여기 없는 쓰기는 모두 다른 고객사의 ID로 부른다. */
+    private static final Set<String> NO_ID =
+            Set.of(
+                    "POST /api/v1/chat/sessions",
+                    "POST /api/v1/admin/mirror/syncs",
+                    "POST /api/v1/auth/logout");
 
     /** 본문 검사에서 먼저 끝나지 않게 하는 본문. {이름}은 심은 자료의 ID다. */
     private static final Map<String, String> BODIES = new HashMap<>();
@@ -299,14 +309,14 @@ abstract class TenantIsolationTests extends RfqApiTest {
     }
 
     /**
-     * 주소나 본문으로 ID를 받는 API. 공통 업체 자료(U-047)는 고객사의 것이 아니고, 실행 종료(T-34)는 도구를 열기 전에 막혀 ToolAccessTests가
-     * 본다.
+     * 주소나 본문으로 ID를 받는 API. 업체 상세(U-047)는 공통 업체라 404가 아니어서 따로 본다. 실행 종료(T-34)는 도구를 열기 전에 막혀
+     * ToolAccessTests가 본다.
      */
     Map<String, Reply> callWithIds() {
         var replies = new TreeMap<String, Reply>();
         apis().forEach((api, method) -> {
             String path = api.substring(api.indexOf(' ') + 1);
-            if ((path.contains("{") || path.equals("/tools/v1/mail-drafts"))
+            if ((path.contains("{") || method != HttpMethod.GET && !NO_ID.contains(api))
                     && !path.equals("/api/v1/vendors/{vendorId}")
                     && !path.startsWith("/tools/v1/runs/")) {
                 prepare();
@@ -388,6 +398,14 @@ abstract class TenantIsolationTests extends RfqApiTest {
             assertThat(ADAPTER.calls).isEmpty();
         }
 
+        /** 업체는 공통 자료지만 거래처 코드는 고객사의 것이다. */
+        @Test
+        void vendorHidesOtherTenantsCode() {
+            var vendor = read("/api/v1/vendors/1014");
+            assertThat(vendor.status()).isEqualTo(200);
+            assertThat(vendor.data().has("erpVendorCode")).isFalse();
+        }
+
         @Test
         void listsHideOtherTenantsRows() {
             assertThat(callLists())
@@ -423,7 +441,13 @@ abstract class TenantIsolationTests extends RfqApiTest {
 
         @Test
         void listsShowOwnRows() {
+            assertThat(read("/api/v1/vendors/1014").data().path("erpVendorCode").asString())
+                    .isEqualTo("V14");
             var lists = callLists();
+            // 동기화 상태는 MirrorControllerTests가 본다. 새 목록은 listed에 더해야 한다
+            assertThat(lists.keySet())
+                    .filteredOn(api -> !api.contains("/mirror/"))
+                    .containsExactlyInAnyOrderElementsOf(listed().keySet());
             assertThat(listed())
                     .allSatisfy(
                             (api, id) -> assertThat(lists.get(api).body().toString()).contains(id));

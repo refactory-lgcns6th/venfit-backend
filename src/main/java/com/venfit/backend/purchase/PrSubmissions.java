@@ -240,14 +240,29 @@ class PrSubmissions {
             logFailure("A-02", id, e);
             if (e.code() == ErrorCode.AUTH_REQUIRED) {
                 notRegistered(
-                        id, requester, executionId, ExecutionStatus.NOT_PROCESSED, "RELOGIN", e);
+                        id,
+                        requester,
+                        executionId,
+                        ExecutionStatus.NOT_PROCESSED,
+                        "RELOGIN",
+                        "로그인이 끝났습니다. 다시 로그인해 주세요.");
             } else if (e.details().contains(ErpClient.NOT_PROCESSED)) {
                 notRegistered(
-                        id, requester, executionId, ExecutionStatus.NOT_PROCESSED, "RETRY", e);
+                        id,
+                        requester,
+                        executionId,
+                        ExecutionStatus.NOT_PROCESSED,
+                        "RETRY",
+                        "ERP가 벤핏의 인증을 받아들이지 않았습니다.");
             } else if (e.code() == ErrorCode.VALIDATION_FAILED
                     || e.code() == ErrorCode.ERP_FORBIDDEN) {
                 notRegistered(
-                        id, requester, executionId, ExecutionStatus.REJECTED, "HUMAN_REVIEW", e);
+                        id,
+                        requester,
+                        executionId,
+                        ExecutionStatus.REJECTED,
+                        "HUMAN_REVIEW",
+                        e.code() == ErrorCode.ERP_FORBIDDEN ? "ERP 권한이 없습니다." : "요청 값을 확인해 주세요.");
             } else {
                 resultUnknown(id, requester, executionId);
             }
@@ -576,13 +591,14 @@ class PrSubmissions {
                 null);
     }
 
+    /** ERP가 준 문구에는 토큰이나 금액이 섞일 수 있어 rejectReason에는 정해 둔 문구만 넣는다. */
     private void notRegistered(
             UUID id,
             String requester,
             UUID executionId,
             ExecutionStatus result,
             String waitKind,
-            ApiException e) {
+            String rejectReason) {
         settle(
                 id,
                 requester,
@@ -590,7 +606,7 @@ class PrSubmissions {
                 "CORRECTION_WAIT",
                 waitKind,
                 result,
-                Map.of("rejectReason", e.getMessage()));
+                Map.of("rejectReason", rejectReason));
     }
 
     private void settle(

@@ -170,6 +170,36 @@ class BriefingTests {
         assertThat(arrived()).isEqualTo(1);
     }
 
+    /** 견적 없는 회신으로 비교표에 들어간 업체가 새로 보낸 회신은 아직 비교표에 없다. */
+    @Test
+    void aNewReplyAfterOneWithoutAQuoteIsShown() {
+        UUID rfq = rfq();
+        UUID vendor = vendor(rfq, 1014, "REPLY_WAIT", "3 days");
+        quote(vendor(rfq, 1001, "REPLY_WAIT", "3 days"), "196,000");
+        classified(reply(vendor, null, "확인 중입니다"), "ACK");
+        compare();
+        assertThat(arrived()).isZero();
+        UUID next = reply(vendor, null, "견적 보냅니다");
+        assertThat(arrived()).isEqualTo(1);
+        classified(next, "ACK");
+        assertThat(arrived()).isZero();
+
+        // 기한이 지난 뒤에 왔으면 비교표가 있어도 분류할 때까지 보여 준다.
+        jdbc.sql(
+                        "UPDATE venfit.quote_comparison_row SET inclusion_reason = NULL WHERE rfq_vendor_id = ?")
+                .param(vendor)
+                .update();
+        UUID late = reply(vendor, null, "늦었습니다");
+        assertThat(arrived()).isZero();
+        jdbc.sql(
+                        "UPDATE venfit.rfq_vendor SET reply_deadline = (SELECT received_at - interval '1 millisecond' FROM venfit.mail_message WHERE mail_message_id = ?) WHERE rfq_vendor_id = ?")
+                .params(late, vendor)
+                .update();
+        assertThat(arrived()).isEqualTo(1);
+        classified(late, "ACK");
+        assertThat(arrived()).isZero();
+    }
+
     /** 기한 뒤에 온 견적은 담당자가 반영 여부를 정할 때까지 남고, 견적 아닌 회신은 비교표에 들어가지 않아 나오지 않는다. */
     @Test
     void lateRepliesWaitOnlyForADecision() {

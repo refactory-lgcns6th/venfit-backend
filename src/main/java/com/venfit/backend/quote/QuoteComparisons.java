@@ -27,7 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class QuoteComparisons {
 
-    static final String REPLIED_WITHOUT_QUOTE = "견적 없는 회신";
+    public static final String REPLIED_WITHOUT_QUOTE = "견적 없는 회신";
 
     /** mail_message_link 연결이 있으면 그 연결을, 없으면 mail_message.rfq_vendor_id를 본다. */
     public static String mailLinkedTo(String mailAlias, String vendorExpr) {

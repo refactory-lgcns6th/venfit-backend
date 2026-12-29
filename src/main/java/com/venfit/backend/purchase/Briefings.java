@@ -92,7 +92,7 @@ class Briefings {
                         + VENDOR
                         + """
                         JOIN LATERAL (
-                            SELECT m.received_at, q.quote_id, q.updated_at FROM venfit.mail_message m
+                            SELECT m.received_at, m.reply_type, q.quote_id, q.updated_at FROM venfit.mail_message m
                             LEFT JOIN venfit.quote q ON q.mail_message_id = m.mail_message_id AND q.rfq_vendor_id = v.rfq_vendor_id AND NOT\s\
                         """
                         + QuoteComparisons.replaced("q")
@@ -110,8 +110,11 @@ class Briefings {
                               AND c.quote_comparison_id = (SELECT x.quote_comparison_id FROM venfit.quote_comparison x
                                                            WHERE x.purchase_request_line_id = l.id AND x.kind = 'COMPARISON' ORDER BY x.version_no DESC LIMIT 1)
                               AND CASE WHEN reply.quote_id IS NOT NULL THEN w.quote_id = reply.quote_id AND reply.updated_at < c.created_at
-                                       ELSE w.inclusion <> 'NO_REPLY' AND w.quote_id IS NULL AND reply.received_at <= v.reply_deadline END)\
-                        """),
+                                       ELSE w.inclusion <> 'NO_REPLY' AND w.quote_id IS NULL AND reply.received_at <= v.reply_deadline
+                                            AND (reply.reply_type IS NOT NULL OR w.inclusion_reason IS DISTINCT FROM '\
+                        """
+                        + QuoteComparisons.REPLIED_WITHOUT_QUOTE
+                        + "') END)"),
         VENDOR_QUESTION(
                 item("v.vendor_id", "v.reply_deadline", "NULL")
                         + VENDOR

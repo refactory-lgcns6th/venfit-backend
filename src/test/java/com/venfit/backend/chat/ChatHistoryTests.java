@@ -118,6 +118,8 @@ class ChatHistoryTests {
         for (String wrong :
                 List.of(
                         "from=어제",
+                        "itemName=%00",
+                        "prNo=PR%00",
                         "to=%2B10000-01-01",
                         "from=%2B999999999-12-31",
                         "cursor=x",
@@ -157,10 +159,16 @@ class ChatHistoryTests {
         UUID request = request(others, "REGISTERED", "PR-78");
         UUID line = line(request, 1, "MAT-1", "볼트", "REGISTERED");
         UUID buyers = lineConversation("P77", line);
+        UUID otherTenant = conversation("M77", 1);
+        jdbc.sql(
+                        "UPDATE venfit.conversation SET tenant_id = gen_random_uuid() WHERE conversation_id = ?")
+                .param(otherTenant)
+                .update();
 
         assertThat(ids(get(""))).containsExactly(mine);
         assertHidden(others);
         assertHidden(buyers);
+        assertHidden(otherTenant);
         assertHidden(UUID.randomUUID());
 
         // 역할이 바뀌면 전에 쓰던 대화도 보이지 않는다.
@@ -235,6 +243,24 @@ class ChatHistoryTests {
         assertThat(detail.path("readOnlyReason").asString()).isNotBlank();
         assertThat(detail.path("messages").size()).isEqualTo(2);
         assertThat(get("").data().path(0).path("hasActiveWork").asBoolean()).isFalse();
+    }
+
+    @Test
+    void cancelledRequestLeavesAReadOnlyConversation() {
+        UUID conversation = conversation("M77", 1);
+        UUID request = request(conversation, "DRAFTING", null);
+        // 아직 품목행이 없는 초안도 진행 중인 업무다.
+        assertThat(get("").data().path(0).path("hasActiveWork").asBoolean()).isTrue();
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET status = 'CANCELLED' WHERE purchase_request_id = ?")
+                .param(request)
+                .update();
+        var row = get("").data().path(0);
+        assertThat(row.path("hasActiveWork").asBoolean()).isFalse();
+        assertThat(row.path("isReadOnly").asBoolean()).isTrue();
+        // 같은 대화에서 새로 시작한 업무가 있으면 이어 쓸 수 있다.
+        request(conversation, "DRAFTING", null);
+        assertThat(get("").data().path(0).path("isReadOnly").asBoolean()).isFalse();
     }
 
     @Test

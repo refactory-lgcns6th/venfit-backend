@@ -48,14 +48,14 @@ class ChatHistory {
                            AND d.kind = 'ERP_TRANSFER' AND d.status = 'DONE')
                      AND NOT EXISTS (SELECT 1 FROM venfit.draft d WHERE d.purchase_request_line_id = l.purchase_request_line_id
                            AND d.kind = 'ERP_TRANSFER' AND d.status NOT IN ('DONE', 'CLOSED')) AS transferred
-            FROM venfit.purchase_request p LEFT JOIN venfit.purchase_request_line l ON l.purchase_request_id = p.purchase_request_id
-            WHERE p.tenant_id = c.tenant_id
-              AND p.purchase_request_id IN (
-                  SELECT r.purchase_request_id FROM venfit.purchase_request r
+            FROM (SELECT r.purchase_request_id, NULL::uuid AS line_id FROM venfit.purchase_request r
                   WHERE c.purchase_request_line_id IS NULL AND r.conversation_id = c.conversation_id AND r.requester_emp_no = c.emp_no
                   UNION ALL
-                  SELECT o.purchase_request_id FROM venfit.purchase_request_line o WHERE o.purchase_request_line_id = c.purchase_request_line_id)
-              AND (c.purchase_request_line_id IS NULL OR l.purchase_request_line_id = c.purchase_request_line_id)
+                  SELECT o.purchase_request_id, o.purchase_request_line_id FROM venfit.purchase_request_line o
+                  WHERE o.purchase_request_line_id = c.purchase_request_line_id) k
+            JOIN venfit.purchase_request p ON p.purchase_request_id = k.purchase_request_id AND p.tenant_id = c.tenant_id
+            LEFT JOIN venfit.purchase_request_line l ON l.purchase_request_id = p.purchase_request_id
+              AND (k.line_id IS NULL OR l.purchase_request_line_id = k.line_id)
             """;
 
     private static final String SUMMARY =
@@ -156,9 +156,9 @@ class ChatHistory {
     Page<Summary> list(Filter filter, String cursor, Integer limit) {
         int size = Page.limit(limit);
         Cursor after = StringUtils.hasText(cursor) ? Cursor.parse(cursor) : null;
-        String itemCode = text(filter.itemCode());
-        String itemName = text(filter.itemName());
-        String prNo = text(filter.prNo());
+        String itemCode = text("itemCode", filter.itemCode());
+        String itemName = text("itemName", filter.itemName());
+        String prNo = text("prNo", filter.prNo());
         var rows =
                 find("""
                 WHERE (:from::timestamptz IS NULL OR c.active_at >= :from::timestamptz)
@@ -277,7 +277,10 @@ class ChatHistory {
                 expired);
     }
 
-    private static String text(String value) {
+    private static String text(String field, String value) {
+        if (value != null && value.indexOf('\0') >= 0) {
+            throw invalid(field); // PostgreSQL이 받지 못하는 글자다
+        }
         return StringUtils.hasText(value) ? value.strip() : null;
     }
 

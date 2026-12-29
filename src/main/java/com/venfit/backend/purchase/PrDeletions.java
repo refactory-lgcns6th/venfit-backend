@@ -111,6 +111,13 @@ public class PrDeletions {
         if (deleted.containsValue(true)) {
             tx.executeWithoutResult(s -> close(request.purchaseRequestId(), deleted));
         }
+        // 삭제를 먼저 확정하고, 남은 품목행이 있을 때만 비어 있는 담당 구매자를 채운다.
+        String buyer = PrSubmissions.buyer(pr, request.erpPrNo());
+        if (buyer != null && deleted.containsValue(false)) {
+            tx.executeWithoutResult(s ->
+                    PrSubmissions.fillBuyer(
+                            jdbc, access.tenantId(), request.purchaseRequestId(), buyer));
+        }
     }
 
     private void close(UUID requestId, Map<String, Boolean> deleted) {

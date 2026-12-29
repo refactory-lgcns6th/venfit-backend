@@ -139,6 +139,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 "/tools/v1/mail-drafts",
                 "{'kind':'RFQ_MAIL','rfqVendorId':'{rfqVendorId}','subject':'제목','body':'본문'}");
+        BODIES.put(
+                "/tools/v1/purchase-requests/{purchaseRequestId}/draft",
+                "{'versionNo':1,'lines':[{'lineNo':1,'rawText':'시험','missingFields':[]}]}");
     }
 
     @Autowired
@@ -244,8 +247,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
         ids.put(
                 "taskRunId",
                 insert(
-                        "task_run (tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor)",
-                        "'USER_ACTION', 'e', 'RFQ_DRAFT', 'RUNNING', '{purchaseRequestLineId}', 'P20101'"));
+                        "task_run (tenant_id, start_kind, event_id, task, status, purchase_request_id, purchase_request_line_id, actor)",
+                        "'USER_ACTION', 'e', 'RFQ_DRAFT', 'RUNNING', '{purchaseRequestId}', '{purchaseRequestLineId}', 'P20101'"));
     }
 
     private String waitingDraft(String kind, String column, String id) {
@@ -318,6 +321,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
         boolean requester =
                 api.contains("/chat/")
                         || api.equals("/tools/v1/sessions")
+                        || api.endsWith("/draft")
                         || api.endsWith("/submit")
                         || api.endsWith("/submission");
         String actor = requester ? "M20101" : "P20101";
@@ -327,6 +331,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 MockMvcRequestBuilders.request(method, path(api))
                         .header("Idempotency-Key", key)
                         .header("If-Match", "h")
+                        .header("X-Pr-Id", ids.get("purchaseRequestId"))
                         .header("X-Pr-Line-Id", LINE)
                         .header("X-Agent-Id", requester ? "requester" : "buyer")
                         .requestAttr(

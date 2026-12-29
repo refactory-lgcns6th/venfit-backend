@@ -39,6 +39,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
             Set.of(
                     "POST /api/v1/chat/sessions",
                     "POST /api/v1/admin/mirror/syncs",
+                    "POST /api/v1/admin/signal-permission",
                     "POST /api/v1/auth/logout");
 
     /** 시험에 없는 ERP와 에이전트를 부르는 곳까지 가서 503이 나는 API. 다른 API의 503은 실패다. */
@@ -222,6 +223,21 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         "tenant_code_map (tenant_id, map_kind, source_key, source_text, status)",
                         "'ERP_VENDOR_CODE', 'V99', '새 거래처', 'CANDIDATE'"));
         ids.put(
+                "notificationId",
+                insert(
+                        "notification (tenant_id, recipient_emp_no, kind, purchase_request_id, message, status)",
+                        "'P20101', 'REPLY_STATUS', '{purchaseRequestId}', '시험', 'SENT'"));
+        // 설정은 ID가 없어 결정한 사람으로 알아본다
+        ids.put("consentBy", "10000000-0000-4000-8000-0000000000f9");
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.app_config (config_key, tenant_id, value, updated_by)
+                        VALUES ('signal/consent', ?::uuid, jsonb_build_object('status', 'APPROVED', 'decided_by', ?::text, 'decided_at', '2026-12-29T00:00:00Z'), 'A00001')
+                        ON CONFLICT (config_key) DO UPDATE SET tenant_id = excluded.tenant_id, value = excluded.value
+                        """)
+                .params(HandoffFixtures.TENANT, ids.get("consentBy"))
+                .update();
+        ids.put(
                 "taskRunId",
                 insert(
                         "task_run (tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor)",
@@ -386,9 +402,11 @@ abstract class TenantIsolationTests extends RfqApiTest {
     /** 목록에서 자료를 알아보는 값. */
     Map<String, String> listed() {
         return Map.of(
+                "GET /api/v1/admin/signal-permission", ids.get("consentBy"),
                 "GET /api/v1/approvals", ids.get("waitingDraftId"),
                 "GET /api/v1/erp-code-mappings", ids.get("tenantCodeMapId"),
                 "GET /api/v1/executions", ids.get("executionId"),
+                "GET /api/v1/notifications", ids.get("notificationId"),
                 "GET /api/v1/ops/runs", ids.get("taskRunId"),
                 "GET /api/v1/purchase-requests", ids.get("purchaseRequestId"),
                 "GET /api/v1/received-messages", ids.get("mailMessageId"));
@@ -400,7 +418,13 @@ abstract class TenantIsolationTests extends RfqApiTest {
         @Test
         void otherTenantsRowsAreNotFoundChangedOrSent() {
             var before = rows();
-            assertThat(callWithIds())
+            var replies = callWithIds();
+            // T-28은 품목행 확인을 ToolGuard(ToolAccessTests가 봄)에 맡겨, 여기서는 빈 결과가 온다
+            var recommendation =
+                    replies.remove(
+                            "GET /tools/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation");
+            assertThat(recommendation.data().path("runs").isEmpty()).isTrue();
+            assertThat(replies)
                     .hasSizeGreaterThan(60)
                     .allSatisfy((api, reply) -> assertThat(reply.status()).isEqualTo(404));
             assertThat(rows()).isEqualTo(before);

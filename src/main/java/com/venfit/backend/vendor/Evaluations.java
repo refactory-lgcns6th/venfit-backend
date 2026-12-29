@@ -333,7 +333,7 @@ class Evaluations {
         if (!e.reasonEvidenceIds().stream()
                 .allMatch(id ->
                         items.getOrDefault(id, List.of()).stream()
-                                .anyMatch(i -> i.effect() == Effect.VALID))) {
+                                .anyMatch(i -> i.code() != null && i.effect() == Effect.VALID))) {
             throw noEvidence("reasonEvidenceIds");
         }
         if (!e.judgments().stream().allMatch(j -> supported(j, items))) {
@@ -359,7 +359,9 @@ class Evaluations {
             boolean unknown = j.verdict() == Verdict.UNKNOWN;
             Set<Effect> effects = new HashSet<>();
             (unknown && same.isEmpty() || !itemKey ? all : same)
-                    .forEach(i -> effects.add(i.effect()));
+                    .stream()
+                            .filter(i -> unknown || i.code() != null)
+                            .forEach(i -> effects.add(i.effect()));
             boolean ok =
                     unknown
                             ? effects.contains(Effect.VALID) || effects.contains(Effect.UNCONFIRMED)
@@ -437,11 +439,11 @@ class Evaluations {
                                   (SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = :line))
                         ), used AS (
                             SELECT kind, id,
-                                   -- 값이 없는 항목은 코드를 비워 그 항목의 근거로 쓰지 않는다
-                                   jsonb_agg(DISTINCT jsonb_build_object('code', CASE WHEN value IS NOT NULL THEN code END, 'effect', effect)) AS effects,
+                                   -- 값이 없는 항목은 코드를 비워 추천 이유와 충족·미충족의 근거로 쓰지 않는다
+                                   jsonb_agg(DISTINCT jsonb_build_object('code', CASE WHEN jsonb_typeof(value) <> 'null' THEN code END, 'effect', effect)) AS effects,
                                    string_agg(DISTINCT meta_version::text, ',') AS meta_version,
                                    coalesce(jsonb_agg(DISTINCT jsonb_build_object('code', code, 'value', value, 'validFrom', valid_from, 'validUntil', valid_until,
-                                       'metaVersion', meta_version, 'checkedAt', checked_at)) FILTER (WHERE value IS NOT NULL), '[]') AS items
+                                       'metaVersion', meta_version, 'checkedAt', checked_at)) FILTER (WHERE jsonb_typeof(value) <> 'null'), '[]') AS items
                             FROM facts WHERE id IN (:ids) GROUP BY kind, id
                         ), sourced AS (
                             SELECT u.*, a.value ->> 'bundle_version' AS bundle_version, NULL::timestamptz AS checked_at,

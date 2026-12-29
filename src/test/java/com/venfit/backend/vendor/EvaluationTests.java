@@ -81,6 +81,7 @@ class EvaluationTests extends RfqApiTest {
                         """
                         DELETE FROM common_mirror.metadata_fact WHERE fact_id = 7208;
                         DELETE FROM common_mirror.certification WHERE certification_id IN (7208, 7209);
+                        DELETE FROM common_mirror.financial_record WHERE financial_record_id = 7208;
                         DELETE FROM common_mirror.product_spec WHERE product_spec_id = 900000001;
                         DELETE FROM common_mirror.graph_schema_version WHERE graph_schema_version_id = 900000001;
                         DELETE FROM common_mirror.supply_relation WHERE source_id = 900000001;
@@ -666,6 +667,43 @@ class EvaluationTests extends RfqApiTest {
         assertThat(saveJudgment(key, "MET", "7208").status()).isEqualTo(met);
         assertThat(saveJudgment(key, "UNMET", "7208").status()).isEqualTo(unmet);
         assertThat(save(1014, with("reasonEvidenceIds", List.of("7208"))).status()).isEqualTo(200);
+    }
+
+    private void assertOnlyForUnknown(String evidenceId) {
+        for (String key : List.of("cert", "revenue")) {
+            for (String verdict : List.of("MET", "UNMET")) {
+                assertThat(saveJudgment(key, verdict, evidenceId).code())
+                        .as(key + verdict)
+                        .isEqualTo("EVIDENCE_REQUIRED");
+            }
+        }
+        assertThat(save(1014, with("reasonEvidenceIds", List.of(evidenceId))).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+        assertThat(saveJudgment("UNKNOWN", evidenceId).status()).isEqualTo(200);
+    }
+
+    @Test
+    void recordWithoutAnyValueSupportsNeitherReasonNorVerdict() {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', 7201);
+                        INSERT INTO common_mirror.financial_record (financial_record_id, evidence_id, vendor_id, period_start, period_end, amount_unit) VALUES (7208, 7208, 1014, '2025-01-01', '2025-12-31', 'KRW');
+                        """)
+                .update();
+        assertOnlyForUnknown("7208");
+        jdbc.sql(
+                        "UPDATE common_mirror.financial_record SET revenue = 0 WHERE financial_record_id = 7208")
+                .update();
+        assertThat(save(1014, with("reasonEvidenceIds", List.of("7208"))).status()).isEqualTo(200);
+        assertThat(saveJudgment("cert", "MET", "7208").status()).isEqualTo(200);
+        assertThat(saveJudgment("revenue", "UNMET", "7208").status()).isEqualTo(200);
+        assertThat(saveJudgment("total_assets", "MET", "7208").code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+
+        assertThat(local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, null))
+                .isEqualTo(200);
+        jdbc.sql("UPDATE venfit.vendor_meta SET value = 'null'").update();
+        assertOnlyForUnknown(value("SELECT evidence_id FROM venfit.vendor_meta"));
     }
 
     @Test

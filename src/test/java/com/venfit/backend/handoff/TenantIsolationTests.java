@@ -399,6 +399,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
             if (method == HttpMethod.GET
                     && !api.contains("{")
                     && !api.endsWith("/me")
+                    && !api.endsWith("/stream") // 끝나지 않는 응답이라 LoginTests가 본다
                     && !api.contains("/auth/")) {
                 replies.put(api, callApi(method, api.substring(4)));
             }

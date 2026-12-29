@@ -49,6 +49,18 @@ class SessionAccess implements Access {
     }
 
     @Override
+    public Supplier<CurrentUser> liveUser() {
+        String id = login().sessionId();
+        return () -> {
+            var user =
+                    logins.login(id, sessions.find(id).orElseThrow(SessionAccess::required)).user();
+            // 로그인 서버가 답하는 동안 로그아웃했을 수 있다
+            sessions.find(id).orElseThrow(SessionAccess::required);
+            return user;
+        };
+    }
+
+    @Override
     public UUID tenantId() {
         return tenantId;
     }
@@ -145,7 +157,7 @@ class SessionAccess implements Access {
 
     /** 다른 요청이 이미 갱신했으면 그 토큰을 쓴다. */
     private String renewLogin(String sessionId, String old) {
-        Session session = sessions.touch(sessionId).orElseThrow(SessionAccess::required);
+        Session session = sessions.find(sessionId).orElseThrow(SessionAccess::required);
         if (old.equals(session.tokens().access())) {
             session =
                     sessions.renew(sessionId, session, idp::refresh)

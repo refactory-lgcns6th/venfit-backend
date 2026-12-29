@@ -9,6 +9,7 @@ import java.util.Set;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 
 /**
  * 임시: 로그인 없이 로컬에서 띄운다. gradle bootTestRun. TEMP_ROLE 기본값은 BUYER. ERP 토큰은
@@ -35,11 +36,12 @@ class LocalBackend {
     static class Extractor {
 
         @Bean
+        @Primary
         QuoteExtractor quoteExtractor() {
-            return (mail, markdown) ->
+            return (request, traceId) ->
                     new QuoteExtractor.Extracted(
-                            TestQuoteSupport.parse(mail, "mail"),
-                            TestQuoteSupport.parse(markdown, "pdf"));
+                            TestQuoteSupport.parse(request.mailBody(), "mail"),
+                            TestQuoteSupport.parse(request.markdown(), "pdf"));
         }
     }
 }

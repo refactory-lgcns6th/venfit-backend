@@ -134,9 +134,10 @@ class PrDraftsTests {
                 "\"requestedDeliveryDate\":\"2027-03-01\" | READY            | M8-1 | 200.000 | CONFIRM_WAIT",
                 "\"requestedQty\":\"200\"                 | READY            | M8-1 | 200.000 | CONFIRM_WAIT",
                 "\"specs\":{\"specList\":[{\"specName\":\"호칭\",\"value\":8}]} | READY | M8-1 | 200.000 | CONFIRM_WAIT",
+                "\"specs\":{\"specList\":[{\"specName\":\"호칭\",\"value\":\"8.0\"}]} | READY | M8-1 | 200.000 | CONFIRM_WAIT",
                 "\"specs\":{\"specList\":[{\"specName\":\"재질\",\"categorical\":\"SUS304\"}]} | READY | M8-1 | 200.000 | CONFIRM_WAIT",
-                "\"requestedQty\":\"300\"                 | QTY_HOLD         | M8-1 | -       | ANSWER_WAIT",
-                "\"requestedUom\":\"BOX\"                 | QTY_HOLD         | M8-1 | -       | ANSWER_WAIT",
+                "\"requestedQty\":\"300\"                 | NEEDS_ANSWER     | M8-1 | -       | ANSWER_WAIT",
+                "\"requestedUom\":\"BOX\"                 | NEEDS_ANSWER     | M8-1 | -       | ANSWER_WAIT",
                 "\"itemName\":\"너트\"                    | NEEDS_ANSWER     | -    | -       | ANSWER_WAIT",
                 "\"specs\":{\"specList\":[{\"specName\":\"호칭\",\"value\":10}]} | ITEM_LOOKUP_WAIT | - | - | ANSWER_WAIT"
             })
@@ -149,6 +150,9 @@ class PrDraftsTests {
         assertThat(line(1)).endsWith("|" + state + "|" + code + "|" + qty);
         assertThat(count("conversion_evidence IS NOT NULL")).isEqualTo("-".equals(qty) ? 0 : 1);
         assertThat(count("item_lookup_ref IS NOT NULL")).isEqualTo("-".equals(code) ? 0 : 1);
+        assertThat(reconfirm(1).contains("erpItemCode"))
+                .isEqualTo(!"-".equals(code) && "-".equals(qty));
+        assertThat(count("hold_reason IS NOT NULL")).isZero();
         assertThat(request()).isEqualTo(status + " 3");
     }
 
@@ -268,7 +272,7 @@ class PrDraftsTests {
         confirm();
         // 품목이 그대로면 생기지 않는다
         save(2, change("\"itemName\":\"볼트\",\"requestedQty\":300"));
-        assertThat(reconfirm(1)).isEqualTo("{}");
+        assertThat(reconfirm(1)).isEqualTo("{erpItemCode}");
         save(3, change("\"itemName\":\"너트\""));
         assertThat(reconfirm(1)).isEqualTo("{specs,requestedQty,requestedUom}");
         assertThat(line(1)).contains("|{erpItemCode}|NEEDS_ANSWER|");
@@ -343,10 +347,107 @@ class PrDraftsTests {
                 .param(draft)
                 .update();
         save(2, change("\"requestedDeliveryDate\":\"2027-03-01\""));
+        save(3, change("\"requestedQty\":\"200.0\",\"requestedUom\":\" EA \""));
         assertThat(count("hold_reason = 'INEXACT_CONVERSION'")).isEqualTo(1);
-        save(3, change("\"requestedQty\":300"));
+        assertThat(line(1)).contains("|QTY_HOLD|M8-1|");
+        assertThat(reconfirm(1)).isEqualTo("{}");
+        save(4, change("\"requestedQty\":300"));
         assertThat(count("hold_reason IS NOT NULL")).isZero();
-        assertThat(line(1)).contains("|QTY_HOLD|");
+        // 같은 수량을 다시 보내거나 이전 수량으로 되돌려도 코드 재확정은 남는다
+        for (String qty : List.of("300.0", "200")) {
+            assertThat(line(1)).contains("|{}|NEEDS_ANSWER|M8-1|-");
+            assertThat(reconfirm(1)).isEqualTo("{erpItemCode}");
+            save(qty.equals("200") ? 6 : 5, change("\"requestedQty\":" + qty));
+        }
+        assertThat(line(1)).contains("|{}|NEEDS_ANSWER|M8-1|-");
+        assertThat(request()).isEqualTo("ANSWER_WAIT 7");
+    }
+
+    /** 품목을 바꾼 뒤 규격을 나눠 답하면, 새 값을 받은 규격만 미확인 기록에서 빠진다. */
+    @Test
+    void specsAnsweredOverSeveralSavesAreAllConfirmed() {
+        resumePoint("{\"lineNo\":1,\"field\":\"specs\"}");
+        String kept = "{\"field\": \"specs\", \"lineNo\": 1%s}";
+        save(1, BOLT);
+        assertThat(resumePoint()).isEqualTo(kept.formatted(""));
+        save(2, change("\"itemName\":\"너트\",\"requestedQty\":7,\"requestedUom\":\"BOX\""));
+        assertThat(unconfirmed(1))
+                .isEqualTo("{\"재질\": [\"categorical\"], \"호칭\": [\"unit\", \"value\"]}");
+        String size = specList("{\"specName\":\"호칭\",\"unit\":\"mm\",\"value\":10}");
+        save(3, size);
+        String before = all();
+        assertThat(save(4, specList("{\"specName\":\"재질\",\"value\":[1]}")))
+                .isEqualTo("422 VALIDATION_FAILED");
+        assertThat(all()).isEqualTo(before);
+        // 같은 값이 다시 오거나 다른 항목만 저장하면 남는다
+        save(4, size);
+        save(5, specList("{\"specName\":\"재질\",\"categorical\":\" SUS304\"}"));
+        save(6, change("\"requestedDeliveryDate\":\"2027-03-01\""));
+        assertThat(unconfirmed(1)).isEqualTo("{\"재질\": [\"categorical\"]}");
+        assertThat(reconfirm(1)).isEqualTo("{specs}");
+        save(7, specList("{\"specName\":\"재질\",\"categorical\":\"황동\"}"));
+        assertThat(reconfirm(1)).isEqualTo("{}");
+        assertThat(line(1)).contains("|{erpItemCode}|ITEM_LOOKUP_WAIT|");
+        assertThat(resumePoint()).isEqualTo(kept.formatted(""));
+
+        // 품목을 다시 바꾸면 확인했던 규격도 새로 확인한다
+        save(8, change("\"itemName\":\"와셔\""));
+        save(9, size.replace("10", "12"));
+        save(10, change("\"itemName\":\"밸브\""));
+        assertThat(unconfirmed(1))
+                .isEqualTo("{\"재질\": [\"categorical\"], \"호칭\": [\"unit\", \"value\"]}");
+        assertThat(resumePoint()).startsWith("{\"field\": \"specs\", \"lineNo\": 1, ");
+    }
+
+    @Test
+    void aRangeAnsweredOneSideAtATimeIsConfirmed() {
+        String range = "{\"specName\":\"압력\",%s}";
+        save(1, specList(range.formatted("\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20")));
+        save(2, change("\"itemName\":\"펌프\""));
+        assertThat(reconfirm(1)).isEqualTo("{}");
+        save(3, change("\"itemName\":\"밸브\""));
+        save(4, specList(range.formatted("\"unit\":\"bar\",\"minValue\":5")));
+        assertThat(unconfirmed(1)).isEqualTo("{\"압력\": [\"maxValue\"]}");
+        assertThat(reconfirm(1)).isEqualTo("{specs}");
+        save(5, specList(range.formatted("\"maxValue\":30")));
+        assertThat(reconfirm(1)).isEqualTo("{}");
+        assertThat(resumePoint()).isNull();
+    }
+
+    @Test
+    void aDeletedLineLosesOnlyItsOwnRecord() {
+        save(1, BOLT, BOLT.replace("\"lineNo\":1", "\"lineNo\":2"));
+        String other = change("\"itemName\":\"너트\"").replace("\"lineNo\":1", "\"lineNo\":2");
+        save(2, change("\"itemName\":\"너트\""), other);
+        String record = unconfirmed(1);
+        String deleted = lineId(2);
+        assertThat(resumePoint()).contains(deleted);
+        jdbc.sql(
+                        "DELETE FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid")
+                .param(deleted)
+                .update();
+        save(3, change("\"requestedDeliveryDate\":\"2027-03-01\""));
+        assertThat(resumePoint()).doesNotContain(deleted);
+        assertThat(unconfirmed(1)).isEqualTo(record);
+    }
+
+    /** 미확인 기록이 생기기 전에 저장된 재확인. */
+    @Test
+    void reconfirmationWithoutARecordCoversEverySpec() {
+        save(1, BOLT);
+        save(2, change("\"itemName\":\"너트\",\"requestedQty\":7,\"requestedUom\":\"BOX\""));
+        resumePoint(null);
+        save(3, specList("{\"specName\":\"재질\",\"categorical\":\"황동\"}"));
+        assertThat(unconfirmed(1)).isEqualTo("{\"호칭\": [\"unit\", \"value\"]}");
+        assertThat(reconfirm(1)).isEqualTo("{specs}");
+        // 재확인할 규격 값이 없으면 확인된 것이 아니라 누락이다
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET specs = NULL WHERE purchase_request_id = ?")
+                .param(draft)
+                .update();
+        save(4, change("\"requestedDeliveryDate\":\"2027-03-01\""));
+        assertThat(reconfirm(1)).isEqualTo("{}");
+        assertThat(line(1)).contains("|{specs,erpItemCode}|NEEDS_ANSWER|");
     }
 
     @Test
@@ -666,6 +767,33 @@ class PrDraftsTests {
 
     private static String change(String fields) {
         return "{\"lineNo\":1,\"rawText\":\"x\",\"missingFields\":[]," + fields + "}";
+    }
+
+    private static String specList(String spec) {
+        return change("\"specs\":{\"specList\":[" + spec + "]}");
+    }
+
+    private void resumePoint(String value) {
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET resume_point = ?::jsonb WHERE purchase_request_id = ?")
+                .params(value, draft)
+                .update();
+    }
+
+    private String resumePoint() {
+        return jdbc.sql(
+                        "SELECT resume_point::text AS point FROM venfit.purchase_request WHERE purchase_request_id = ?")
+                .param(draft)
+                .query((rs, n) -> new String[] {rs.getString("point")})
+                .single()[0];
+    }
+
+    private String unconfirmed(int number) {
+        return jdbc.sql(
+                        "SELECT (resume_point -> 'unconfirmedSpecs' -> ?)::text FROM venfit.purchase_request WHERE purchase_request_id = ?")
+                .params(lineId(number), draft)
+                .query(String.class)
+                .single();
     }
 
     private String reconfirm(int number) {

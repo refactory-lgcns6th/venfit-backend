@@ -18,13 +18,17 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -165,7 +169,13 @@ public class PrDrafts {
             String lineStatus,
             boolean specsMissing,
             String reconfirmFields,
-            boolean closed) {}
+            String holdReason,
+            boolean closed) {
+
+        boolean reconfirms(String field) {
+            return List.of(reconfirmFields.split(",")).contains(field);
+        }
+    }
 
     /**
      * 요청자 채팅의 실행에 이 대화에서 이어갈 구매요청을 연결한다. 없으면 품목행이 없는 초안을 만든다. 초안 ID를 에이전트에 알릴 길이 R-01뿐이라 턴을 보내기 전에
@@ -221,12 +231,22 @@ public class PrDrafts {
                                 SELECT purchase_request_line_id AS id, line_no, raw_text, item_name, specs::text, erp_item_code, requested_qty, requested_uom, erp_qty,
                                        requested_delivery_date, term_id, line_status,
                                        COALESCE('specs' = ANY (missing_fields), false) AS specs_missing,
-                                       COALESCE(array_to_string(reconfirm_fields, ','), '') AS reconfirm_fields, closed_at IS NOT NULL AS closed
+                                       COALESCE(array_to_string(reconfirm_fields, ','), '') AS reconfirm_fields, hold_reason, closed_at IS NOT NULL AS closed
                                 FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ?\
                                 """)
                         .params(access.tenantId(), id)
                         .query(Line.class)
                         .list();
+        Map<UUID, Map<String, Set<String>>> unconfirmed =
+                jdbc.sql(
+                                "SELECT COALESCE(resume_point -> 'unconfirmedSpecs', '{}')::text FROM venfit.purchase_request WHERE tenant_id = ? AND purchase_request_id = ?")
+                        .params(access.tenantId(), id)
+                        .query((rs, n) ->
+                                json.readValue(
+                                        rs.getString(1),
+                                        new TypeReference<
+                                                Map<UUID, Map<String, Set<String>>>>() {}))
+                        .single();
         var numbers = new HashSet<Integer>();
         var targets = new HashSet<UUID>();
         for (SaveLine line : request.lines()) {
@@ -237,7 +257,7 @@ public class PrDrafts {
             if (old != null) {
                 targets.add(old.id());
             }
-            write(id, old, line);
+            write(id, old, line, unconfirmed);
         }
         // 헤더는 하나뿐이라 여러 행을 함께 고칠 때는 그중 하나면 된다
         if (headerLineId == null && !targets.isEmpty()) {
@@ -246,6 +266,11 @@ public class PrDrafts {
         if (headerLineId != null && !targets.contains(headerLineId)) {
             throw RfqLines.notFound();
         }
+        // 이 칸의 다른 키는 U-005의 이어쓰기 정보다
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET resume_point = COALESCE(resume_point, '{}') || jsonb_build_object('unconfirmedSpecs', ?::jsonb) WHERE tenant_id = ? AND purchase_request_id = ?")
+                .params(json.writeValueAsString(unconfirmed), access.tenantId(), id)
+                .update();
         return saved(id);
     }
 
@@ -278,7 +303,7 @@ public class PrDrafts {
         return current.version();
     }
 
-    /** 고친 초안의 버전을 올리고, 남은 품목행 전체로 상태를 다시 정한다. */
+    /** 고친 초안의 버전을 올리고, 남은 품목행 전체로 상태를 다시 정한다. 지웠거나 규격 재확인이 끝난 행의 미확인 규격 기록은 버린다. */
     Draft saved(UUID id) {
         return jdbc.sql(
                         """
@@ -286,7 +311,13 @@ public class PrDrafts {
                             status = CASE WHEN EXISTS (
                                 SELECT 1 FROM venfit.purchase_request_line l
                                 WHERE l.purchase_request_id = p.purchase_request_id AND l.closed_at IS NULL
-                                  AND (l.line_status <> 'READY' OR cardinality(l.missing_fields) > 0 OR cardinality(l.reconfirm_fields) > 0)) THEN 'ANSWER_WAIT' ELSE 'CONFIRM_WAIT' END
+                                  AND (l.line_status <> 'READY' OR cardinality(l.missing_fields) > 0 OR cardinality(l.reconfirm_fields) > 0)) THEN 'ANSWER_WAIT' ELSE 'CONFIRM_WAIT' END,
+                            resume_point = NULLIF(p.resume_point - 'unconfirmedSpecs' || COALESCE((
+                                SELECT jsonb_build_object('unconfirmedSpecs', jsonb_object_agg(u.key, u.value))
+                                FROM jsonb_each(p.resume_point -> 'unconfirmedSpecs') u
+                                JOIN venfit.purchase_request_line l ON l.purchase_request_line_id::text = u.key
+                                WHERE l.purchase_request_id = p.purchase_request_id AND l.closed_at IS NULL AND 'specs' = ANY (l.reconfirm_fields)
+                                HAVING count(*) > 0), '{}'), '{}')
                         WHERE p.tenant_id = ? AND p.purchase_request_id = ?
                         RETURNING p.purchase_request_id, p.version AS version_no\
                         """)
@@ -310,7 +341,8 @@ public class PrDrafts {
         return line;
     }
 
-    private void write(UUID id, Line old, SaveLine sent) {
+    private void write(
+            UUID id, Line old, SaveLine sent, Map<UUID, Map<String, Set<String>>> unconfirmed) {
         String itemName = kept(text(sent.itemName()), old == null ? null : old.itemName());
         BigDecimal qty = kept(sent.requestedQty(), old == null ? null : old.requestedQty());
         String uom = kept(text(sent.requestedUom()), old == null ? null : old.requestedUom());
@@ -327,19 +359,31 @@ public class PrDrafts {
         boolean sameItem =
                 old != null
                         && Objects.equals(itemName, old.itemName())
-                        && Objects.equals(specs, oldSpecs);
+                        && sameSpecs(specs, oldSpecs);
         String code = sameItem ? old.erpItemCode() : null;
         boolean sameQty =
                 sameItem
                         && same(qty, old.requestedQty())
                         && Objects.equals(uom, old.requestedUom());
+        // 환산값도 보류 사유도 없으면 유지한 코드로 U-014에서 다시 환산해야 한다
+        boolean reselect =
+                code != null && (!sameQty || old.erpQty() == null && old.holdReason() == null);
         UUID termId = kept(sent.termId(), renamed || old == null ? null : old.termId());
         boolean sameTerm = old != null && Objects.equals(termId, old.termId());
         if (termId != null && !sameTerm) {
             requireTerm(termId);
         }
 
-        JsonNode given = specs(sent.specs(), null, true);
+        Map<String, Set<String>> specsLeft = Map.of();
+        if (old != null && (renamed || old.reconfirms("specs"))) {
+            specsLeft =
+                    unconfirmed(
+                            renamed ? null : unconfirmed.get(old.id()),
+                            oldSpecs,
+                            specs,
+                            specs(sent.specs(), null, true));
+            unconfirmed.put(old.id(), specsLeft);
+        }
         List<String> reconfirm =
                 old == null
                         ? List.of()
@@ -347,14 +391,16 @@ public class PrDrafts {
                                 old,
                                 renamed,
                                 itemName,
-                                keepsOld(specs, oldSpecs, given),
+                                specsLeft.isEmpty(),
                                 qty,
                                 uom,
                                 date,
-                                code);
+                                code,
+                                reselect);
         // 이미 있던 규격의 값이나 분류만 바뀌면 빠진 규격은 여전히 누락이다. 품목이 바뀌면 남은 규격은 재확인하고 누락은 에이전트가 다시 판단한다
         boolean specsMissing =
                 sent.missingFields().contains("specs")
+                        || old != null && old.reconfirms("specs") && entries(specs).isEmpty()
                         || old != null
                                 && old.specsMissing()
                                 && (!renamed || entries(specs).isEmpty())
@@ -370,7 +416,7 @@ public class PrDrafts {
         } else if (code == null) {
             status = "ITEM_LOOKUP_WAIT";
         } else {
-            status = sameQty && old.erpQty() != null ? "READY" : "QTY_HOLD";
+            status = old.erpQty() != null ? "READY" : "QTY_HOLD";
         }
         jdbc.sql(
                         """
@@ -466,25 +512,29 @@ public class PrDrafts {
 
     /**
      * 요청자가 다시 확인할 항목. 품목이 바뀌면 이전 품목의 규격·수량·단위가 들어가고, 저장된 값과 다른 값을 받은 항목만 빠진다. 같은 값은 에이전트가 되보낸 것과
-     * 요청자의 확인을 구분할 수 없어 남긴다. 지워진 값은 재확인이 아니라 누락이다.
+     * 요청자의 확인을 구분할 수 없어 남긴다. 품목코드는 U-014만 뺀다. 지워진 값은 재확인이 아니라 누락이다.
      */
     private static List<String> reconfirm(
             Line old,
             boolean renamed,
             String itemName,
-            boolean oldSpecsKept,
+            boolean specsConfirmed,
             BigDecimal qty,
             String uom,
             LocalDate date,
-            String code) {
+            String code,
+            boolean reselect) {
         var fields = new LinkedHashSet<String>(List.of(old.reconfirmFields().split(",")));
         if (renamed) {
             fields.addAll(List.of("specs", "requestedQty", "requestedUom"));
         }
+        if (reselect) {
+            fields.add("erpItemCode");
+        }
         fields.removeIf(field ->
                 switch (field) {
                     case "itemName" -> itemName == null || !itemName.equals(old.itemName());
-                    case "specs" -> !oldSpecsKept;
+                    case "specs" -> specsConfirmed;
                     case "requestedQty" -> qty == null || !same(qty, old.requestedQty());
                     case "requestedUom" -> uom == null || !uom.equals(old.requestedUom());
                     case "requestedDeliveryDate" ->
@@ -495,16 +545,53 @@ public class PrDrafts {
         return List.copyOf(fields);
     }
 
-    /** 저장할 규격에 이전 값이 하나라도 남는지. 보낸 규격만으로 만든 값(sent)과 다르면 이전 단위나 경계를 이어받은 것이다. */
-    private static boolean keepsOld(JsonNode specs, JsonNode old, JsonNode sent) {
-        List<JsonNode> before = entries(old);
-        List<JsonNode> given = entries(sent);
-        return !before.isEmpty()
-                && entries(specs).stream().anyMatch(s -> has(before, s) || !has(given, s));
+    /**
+     * 이전 품목에서 물려받아 아직 확인하지 않은 규격. 규격 이름마다 남은 부분(value, unit 등)을 적는다. 저장된 것과 다른 값을 받은 규격에서 이번에 보낸
+     * 부분만 빠진다. 맞는 기록이 없으면 저장된 규격 전부를 확인 전으로 본다.
+     */
+    private static Map<String, Set<String>> unconfirmed(
+            Map<String, Set<String>> recorded, JsonNode old, JsonNode specs, JsonNode sent) {
+        Map<String, Set<String>> all = parts(old);
+        Map<String, Set<String>> left = recorded == null ? all : common(all, recorded);
+        left = common(left.isEmpty() ? all : left, parts(specs));
+        left.forEach((name, parts) -> {
+            if (named(specs, name).noneMatch(s -> has(entries(old), s))) {
+                parts.removeIf(part -> named(sent, name).allMatch(s -> s.has(part)));
+            }
+        });
+        left.values().removeIf(Set::isEmpty);
+        return left;
+    }
+
+    private static Map<String, Set<String>> parts(JsonNode specs) {
+        var parts = new TreeMap<String, Set<String>>();
+        for (JsonNode spec : entries(specs)) {
+            var filled = new TreeSet<>(spec.propertyNames());
+            filled.removeIf(part -> "specName".equals(part) || !Spec.filled(spec.get(part)));
+            parts.computeIfAbsent(name(spec), n -> new TreeSet<>()).addAll(filled);
+        }
+        return parts;
+    }
+
+    private static Map<String, Set<String>> common(
+            Map<String, Set<String>> a, Map<String, Set<String>> b) {
+        var common = new TreeMap<String, Set<String>>();
+        a.forEach((name, parts) -> {
+            var both = new TreeSet<>(parts);
+            both.retainAll(b.getOrDefault(name, Set.of()));
+            if (!both.isEmpty()) {
+                common.put(name, both);
+            }
+        });
+        return common;
     }
 
     private static boolean has(List<JsonNode> entries, JsonNode entry) {
-        return entries.stream().anyMatch(e -> e.equals((a, b) -> sameValue(a, b) ? 0 : 1, entry));
+        return entries.stream().anyMatch(e -> sameSpecs(e, entry));
+    }
+
+    private static boolean sameSpecs(JsonNode a, JsonNode b) {
+        return a == null || b == null ? a == b : a.equals((x, y) -> sameValue(x, y) ? 0 : 1, b);
     }
 
     /** 8과 "8.0"처럼 표기만 다른 숫자와 앞뒤 공백만 다른 글자는 같은 값이다. */
@@ -525,7 +612,15 @@ public class PrDrafts {
     }
 
     private static List<String> names(JsonNode specs) {
-        return entries(specs).stream().map(s -> s.path("specName").asString()).toList();
+        return entries(specs).stream().map(PrDrafts::name).toList();
+    }
+
+    private static String name(JsonNode spec) {
+        return spec.path("specName").asString().strip();
+    }
+
+    private static Stream<JsonNode> named(JsonNode specs, String name) {
+        return entries(specs).stream().filter(s -> name(s).equals(name));
     }
 
     private static List<Spec> named(List<Spec> specs, String name) {

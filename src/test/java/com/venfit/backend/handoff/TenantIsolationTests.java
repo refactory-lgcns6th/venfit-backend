@@ -10,7 +10,6 @@ import java.io.UncheckedIOException;
 import java.lang.annotation.Annotation;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.sql.Connection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +18,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -313,7 +313,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         + "_id");
     }
 
-    private String fill(String text) {
+    String fill(String text) {
         for (var id : ids.entrySet()) {
             text = text.replace("{" + id.getKey() + "}", id.getValue());
         }
@@ -550,6 +550,47 @@ abstract class TenantIsolationTests extends RfqApiTest {
     /** 주소는 내 품목행으로 두고 본문이나 쿼리의 ID만 다른 고객사의 것으로 바꾼다. 주소에서 먼저 막히지 않아 그 ID를 직접 확인하는지 볼 수 있다. */
     static class ForeignInputTests extends TenantIsolationTests {
 
+        /** 고객사 구분 없이 함께 쓰는 자료(품목 표현, 법령 조문)의 ID. */
+        private static final Set<String> SHARED = Set.of("termId", "legalChunkId");
+
+        /** BODIES에 없거나 다른 종류의 메일이라 따로 적는 본문. "주소 이름"으로 찾는다. */
+        private static final Map<String, String> INPUT_BODIES =
+                Map.of(
+                        "/api/v1/erp-transfers/{draftId} rfqVendorId",
+                        "{'excluded':[{'rfqVendorId':'{rfqVendorId}','reason':'시험'}]}",
+                        "/tools/v1/mail-drafts basisDraftVersionId",
+                        "{'kind':'NEGOTIATION_MAIL','rfqVendorId':'{rfqVendorId}','basisDraftVersionId':'{targetVersionId}','subject':'제목','body':'본문'}",
+                        "/tools/v1/purchase-request-lines/{purchaseRequestLineId}/final-reviews rfqVendorId",
+                        "{'basisQuoteComparisonId':'{quoteComparisonId}','explanations':[{'rfqVendorId':'{rfqVendorId}','text':'시험','evidenceIds':[]}]}",
+                        "/tools/v1/quotes/{quoteId}/extract mailMessageId",
+                        "{'mailMessageId':'{linkedMailId}'}",
+                        "/tools/v1/quotes/{quoteId}/extract rawDocId",
+                        "{'rawDocId':'{rawDocId}'}");
+
+        /** ID를 확인하는 곳까지 가도록 자료의 상태를 맞추는 SQL. */
+        private static final Map<String, List<String>> STATES =
+                Map.of(
+                        "/api/v1/erp-transfers/{draftId} rfqVendorId",
+                        List.of("UPDATE venfit.handoff_receipt SET status = 'FAILED'"),
+                        "/tools/v1/rfq-vendors/{rfqVendorId}/negotiation-targets quoteComparisonId",
+                        List.of(
+                                "UPDATE venfit.rfq_vendor SET status = 'NEGOTIATING' WHERE rfq_vendor_id = '{rfqVendorId}'"),
+                        "/api/v1/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-drafts rfqVendorIds",
+                        List.of(
+                                "UPDATE venfit.quote_comparison SET status = 'CONFIRMED', selected_rfq_vendor_id = '{rfqVendorId}', selected_quote_id = '{quoteId}', selection_reason = '시험', selected_by = 'P20101', selected_at = now() WHERE quote_comparison_id = '{finalReviewId}'",
+                                "UPDATE venfit.draft SET status = 'DONE' WHERE draft_id = '{transferId}'"),
+                        "/api/v1/rfqs/{rfqId}/notice-drafts rfqVendorIds",
+                        List.of(
+                                "UPDATE venfit.purchase_request SET deleted_at = now()",
+                                "UPDATE venfit.rfq_vendor SET sent_at = now()"),
+                        "/tools/v1/mail-drafts basisDraftVersionId",
+                        List.of(
+                                "INSERT INTO venfit.draft (tenant_id, kind, rfq_vendor_id, status, current_version_no, basis_draft_version_id) SELECT tenant_id, 'NEGOTIATION_MAIL', rfq_vendor_id, 'WRITING', 0, '{targetVersionId}' FROM venfit.rfq_vendor WHERE rfq_vendor_id = '{rfqVendorId}'"),
+                        "/tools/v1/rfqs/{rfqId}/replies rfqVendorId",
+                        List.of(
+                                "UPDATE venfit.mail_message SET raw_doc_id = '{rawDocId}' WHERE mail_message_id = '{linkedMailId}'",
+                                "INSERT INTO venfit.mail_message_link (tenant_id, mail_message_id, rfq_vendor_id, linked_by) SELECT tenant_id, '{linkedMailId}', rfq_vendor_id, 'SYSTEM' FROM venfit.rfq_vendor WHERE rfq_vendor_id = '{rfqVendorId}'"));
+
         @Autowired DataSource db;
 
         @Test
@@ -564,7 +605,12 @@ abstract class TenantIsolationTests extends RfqApiTest {
                                         "(\""
                                                 + input.substring(api.length() + 1)
                                                 + "\":\\[?\")([0-9a-f-]{36})\"");
-                        prepare();
+                        UnaryOperator<String> mine =
+                                body ->
+                                        INPUT_BODIES.containsKey(input)
+                                                ? fill(INPUT_BODIES.get(input).replace('\'', '"'))
+                                                : body;
+                        prepare(input);
                         var before = rows();
                         var foreign =
                                 callApi(
@@ -572,16 +618,17 @@ abstract class TenantIsolationTests extends RfqApiTest {
                                         api,
                                         "",
                                         body -> {
-                                            var found = id.matcher(body);
+                                            var found = id.matcher(mine.apply(body));
                                             assertThat(found.find()).as("BODIES에 없는 ID").isTrue();
                                             return found.replaceFirst(
                                                     m -> m.group(1) + foreign(m.group(2)) + "\"");
                                         });
                         assertThat(foreign.status()).isIn(403, 404, 409, 422);
                         assertThat(rows()).isEqualTo(before);
-                        assertThat(ADAPTER.calls).isEmpty();
-                        prepare();
-                        var own = callApi(method, api);
+                        // 내 품목행의 자료를 ERP에서 먼저 읽는 API가 있다
+                        assertThat(ADAPTER.calls).allMatch(c -> "GET".equals(c.method()));
+                        prepare(input);
+                        var own = callApi(method, api, "", mine);
                         assertThat(own.status() + own.code())
                                 .as("내 ID를 넣어도 같은 결과")
                                 .isNotEqualTo(foreign.status() + foreign.code());
@@ -592,7 +639,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
         void otherTenantsIdInTheQueryFindsNothing() {
             var inputs = inputs(RequestParam.class);
             assertThat(inputs).hasSizeGreaterThan(8);
-            prepare();
+            prepare("/tools/v1/rfqs/{rfqId}/replies rfqVendorId");
             assertThat(inputs)
                     .allSatisfy((input, method) -> {
                         String api = input.substring(0, input.indexOf(' '));
@@ -624,38 +671,29 @@ abstract class TenantIsolationTests extends RfqApiTest {
         }
 
         /** 내 자료를 심고, 그 전체를 ID만 바꿔 다른 고객사의 자료로 복제한다. */
-        @Override
-        void prepare() {
+        private void prepare(String input) {
             new ResourceDatabasePopulator(new ClassPathResource("seed/common-test.sql"))
                     .execute(db);
             seed();
+            STATES.getOrDefault(input, List.of()).forEach(sql -> jdbc.sql(fill(sql)).update());
             resetAdapter();
-            var tables =
-                    jdbc.sql(
-                                    "SELECT table_name FROM information_schema.columns WHERE table_schema = 'venfit' AND column_name = 'tenant_id' ORDER BY 1")
+            String copy =
+                    jdbc
+                            .sql(
+                                    "SELECT table_name FROM information_schema.columns WHERE table_schema = 'venfit' AND column_name = 'tenant_id'")
                             .query(String.class)
-                            .list();
-            new JdbcTemplate(db)
-                    .execute((Connection connection) -> {
-                        try (var copy = connection.createStatement()) {
-                            // 표의 순서와 관계없이 넣으려고 참조 확인을 잠시 끈다
-                            copy.execute("SET session_replication_role = replica");
-                            try {
-                                for (String table : tables) {
-                                    copy.execute(
-                                            """
-                                            INSERT INTO venfit.%1$s OVERRIDING SYSTEM VALUE
-                                            SELECT (jsonb_populate_record(NULL::venfit.%1$s, regexp_replace(to_jsonb(t)::text, '(-[0-9a-f]{4}-)4([0-9a-f]{3}-[89ab])', '\\15\\2', 'g')::jsonb)).*
-                                            FROM venfit.%1$s t ON CONFLICT DO NOTHING
-                                            """
-                                                    .formatted(table));
-                                }
-                            } finally {
-                                copy.execute("SET session_replication_role = DEFAULT");
-                            }
-                        }
-                        return null;
-                    });
+                            .list()
+                            .stream()
+                            .map(
+                                    """
+                                    INSERT INTO venfit.%1$s OVERRIDING SYSTEM VALUE
+                                    SELECT (jsonb_populate_record(NULL::venfit.%1$s, regexp_replace(to_jsonb(t)::text, '(-[0-9a-f]{4}-)4([0-9a-f]{3}-[89ab])', '\\15\\2', 'g')::jsonb)).*
+                                    FROM venfit.%1$s t ON CONFLICT DO NOTHING;
+                                    """
+                                            ::formatted)
+                            .collect(Collectors.joining());
+            // 표의 순서와 관계없이 넣으려고 참조 확인을 잠시 끈다. 한 번에 보낸 SQL은 한 트랜잭션이라 끝나면 되돌아간다
+            new JdbcTemplate(db).execute("SET LOCAL session_replication_role = replica;" + copy);
             assertThat(
                             jdbc.sql(
                                             "SELECT count(*) FROM venfit.rfq_vendor WHERE rfq_vendor_id = ?::uuid")
@@ -698,7 +736,11 @@ abstract class TenantIsolationTests extends RfqApiTest {
                             }
                         }
                     });
-            inputs.keySet().removeIf(i -> i.endsWith(" cursor"));
+            inputs.keySet()
+                    .removeIf(i -> {
+                        String name = i.substring(i.indexOf(' ') + 1);
+                        return "cursor".equals(name) || SHARED.contains(name);
+                    });
             return inputs;
         }
 

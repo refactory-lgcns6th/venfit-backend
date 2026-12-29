@@ -56,7 +56,7 @@ class HandoffTests {
     static final String KEY_2 = "00000000000000000000000000000002";
     static final String KEY_3 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-    private static final String HOLD_LINE =
+    static final String HOLD_LINE =
             """
             INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind)
             SELECT tenant_id, purchase_request_id, purchase_request_line_id, 'HOLD', 'USER' FROM venfit.purchase_request_line LIMIT 1\

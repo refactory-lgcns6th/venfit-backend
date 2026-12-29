@@ -60,6 +60,9 @@ class FakeIdp {
     /** 참이면 갱신은 되지만 로그인 확인에는 끝났다고 답한다. */
     volatile boolean revoked;
 
+    /** 로그인 확인에 답하기 직전에 할 일. */
+    volatile Runnable beforeAnswer = () -> {};
+
     /** 만료됐거나 로그인이 끝나 교환을 거절할 로그인 토큰. */
     volatile String refusedLogin;
 
@@ -161,6 +164,7 @@ class FakeIdp {
                         return;
                     }
                     boolean refresh = form(x).getOrDefault("token", "").startsWith("refresh");
+                    beforeAnswer.run();
                     boolean answers = failure == 0 || failureCode.equals("invalid_grant");
                     reply(
                             x,
@@ -195,6 +199,7 @@ class FakeIdp {
         failure = 0;
         failureCode = "invalid_grant";
         failureText = "";
+        beforeAnswer = () -> {};
         refusedLogin = null;
         rawBody = null;
         slow = null;

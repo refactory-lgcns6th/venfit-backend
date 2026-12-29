@@ -230,6 +230,7 @@ class LoginTests {
         notify("P20101", "연결하기 전");
         try (var stream = stream(session)) {
             notify("P30101", "남의 알림");
+            notify("00000000-0000-4000-8000-0000000000c2", "P20101", "다른 고객사의 알림");
             String id = notify("P20101", "새 알림");
             var event = event(stream);
             assertThat(event.getFirst()).isEqualTo("id: " + id);
@@ -251,7 +252,7 @@ class LoginTests {
 
     /** 연결 중에 로그아웃했거나 로그인 서버에서 철회됐거나 확인하지 못하면, 새 알림을 보내지 않고 끊는다. */
     @ParameterizedTest
-    @ValueSource(strings = {"LOGOUT", "REVOKED", "ROLE", "IDP_DOWN"})
+    @ValueSource(strings = {"LOGOUT", "LOGOUT_WHILE_CHECKING", "REVOKED", "ROLE", "IDP_DOWN"})
     void streamEndsWithTheLogin(String why) throws Exception {
         IDP.life = why.equals("ROLE") ? 3 : 300;
         Cookie session = login();
@@ -259,6 +260,9 @@ class LoginTests {
         try (var stream = stream(session)) {
             switch (why) {
                 case "LOGOUT" -> mvc.perform(logout(session));
+                // 회사 로그인은 두고 세션만 지우는 고객사에서는 로그인 서버가 계속 살아 있다고 답한다
+                case "LOGOUT_WHILE_CHECKING" ->
+                        IDP.beforeAnswer = () -> sessions.delete(session.getValue());
                 case "REVOKED" -> IDP.failure = 400;
                 case "ROLE" -> {
                     IDP.roles = List.of("ADMIN"); // 갱신한 토큰에서 드러난다
@@ -571,6 +575,10 @@ class LoginTests {
     }
 
     private String notify(String empNo, String message) {
+        return notify(tenant, empNo, message);
+    }
+
+    private String notify(String tenant, String empNo, String message) {
         return jdbc.sql(
                         """
                         INSERT INTO venfit.notification (tenant_id, recipient_emp_no, kind, target_ref, message, status)

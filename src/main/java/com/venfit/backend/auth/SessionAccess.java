@@ -51,8 +51,13 @@ class SessionAccess implements Access {
     @Override
     public Supplier<CurrentUser> liveUser() {
         String id = login().sessionId();
-        return () ->
-                logins.login(id, sessions.find(id).orElseThrow(SessionAccess::required)).user();
+        return () -> {
+            var user =
+                    logins.login(id, sessions.find(id).orElseThrow(SessionAccess::required)).user();
+            // 로그인 서버가 답하는 동안 로그아웃했을 수 있다
+            sessions.find(id).orElseThrow(SessionAccess::required);
+            return user;
+        };
     }
 
     @Override

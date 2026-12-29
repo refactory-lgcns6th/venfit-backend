@@ -9,9 +9,11 @@ import com.venfit.backend.quote.QuoteExtractor.Field;
 import com.venfit.backend.quote.QuoteExtractor.Fields;
 import com.venfit.backend.quote.QuoteSupport.LineInfo;
 import com.venfit.backend.quote.QuoteSupport.Mismatch;
+import com.venfit.backend.rfq.Documents;
 import com.venfit.backend.rfq.RfqLines;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
@@ -95,6 +97,7 @@ public class Quotes {
     private final Tasks tasks;
     private final ObjectProvider<MailTexts> mailTextsProvider;
     private final ObjectProvider<QuoteExtractor> extractorProvider;
+    private final Documents documents;
     private final TransactionTemplate tx;
 
     Quotes(
@@ -103,12 +106,14 @@ public class Quotes {
             Tasks tasks,
             ObjectProvider<MailTexts> mailTextsProvider,
             ObjectProvider<QuoteExtractor> extractorProvider,
+            Documents documents,
             PlatformTransactionManager txManager) {
         this.jdbc = jdbc;
         this.support = support;
         this.tasks = tasks;
         this.mailTextsProvider = mailTextsProvider;
         this.extractorProvider = extractorProvider;
+        this.documents = documents;
         this.tx = new TransactionTemplate(txManager);
     }
 
@@ -390,11 +395,16 @@ public class Quotes {
         MailTexts mailTexts = mailTextsProvider.getIfAvailable();
         // 메일 원문은 CRLF, 추출기가 준 조각은 LF일 수 있어 줄바꿈을 맞춘다.
         String mailBody = lf(mailTexts == null ? null : mailTexts.body(ctx.mailMessageId()));
-        // shortcut: S3 문서 저장소 조회 이음매가 없어 mdStorageRef를 마크다운 원문으로 전달한다, 문서 저장소 연동 시 S3 조회로 교체
+        // 저장해 둔 변환본을 읽는다. mdStorageRef로 원문을 받으면 그것을 쓴다.
         String markdown =
-                (req == null || req.mdStorageRef() == null || req.mdStorageRef().isBlank())
-                        ? null
-                        : lf(req.mdStorageRef());
+                req != null && req.mdStorageRef() != null && !req.mdStorageRef().isBlank()
+                        ? lf(req.mdStorageRef())
+                        : source.mdRawDocId() == null
+                                ? null
+                                : lf(
+                                        new String(
+                                                documents.content(source.mdRawDocId()),
+                                                StandardCharsets.UTF_8));
 
         if (!"CONVERTED".equals(ctx.convertStatus())
                 && (markdown == null || !markdown.contains("\n"))) {
@@ -3096,7 +3106,7 @@ public class Quotes {
     private Source loadSource(UUID quoteId, UUID tenantId) {
         return jdbc.sql(
                         """
-                        SELECT q.raw_doc_id, q.mail_message_id, m.attachments::text AS attachments
+                        SELECT q.raw_doc_id, q.md_raw_doc_id, q.mail_message_id, m.attachments::text AS attachments
                         FROM venfit.quote q JOIN venfit.mail_message m ON m.mail_message_id = q.mail_message_id
                         WHERE q.quote_id = ? AND q.tenant_id = ?\
                         """)
@@ -3105,6 +3115,7 @@ public class Quotes {
                         new Source(
                                 rs.getObject("mail_message_id", UUID.class),
                                 rs.getObject("raw_doc_id", UUID.class),
+                                rs.getObject("md_raw_doc_id", UUID.class),
                                 attachments(rs.getString("attachments")).toList(),
                                 allowedPdfs(rs.getString("attachments")),
                                 blockedDocuments(rs.getString("attachments"))))
@@ -3384,6 +3395,7 @@ public class Quotes {
     private record Source(
             UUID mailMessageId,
             UUID rawDocId,
+            UUID mdRawDocId,
             List<Map<?, ?>> attachments,
             List<Map<?, ?>> pdfs,
             List<Map<?, ?>> blocked) {

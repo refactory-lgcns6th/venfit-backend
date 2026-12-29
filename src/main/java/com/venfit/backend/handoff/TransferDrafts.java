@@ -4,6 +4,7 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.handoff.HandoffSupport.LineInfo;
 import com.venfit.backend.quote.QuoteComparisons;
@@ -53,7 +54,7 @@ public class TransferDrafts {
     }
 
     /** T-22: 업체별 최신 유효 견적 1건씩으로 ERP 전송 묶음 초안을 준비한다. */
-    public TransferDraftResponse prepareForTool(UUID lineId, UUID headerLineId) {
+    public TransferDraftResponse prepareForTool(ToolRun run, UUID lineId, UUID headerLineId) {
         RfqLines.requireSameLine(headerLineId, lineId);
         UUID tenantId = support.tenantId();
 
@@ -61,7 +62,7 @@ public class TransferDrafts {
         PreparedInput input = tx.execute(s -> loadInput(lineId, tenantId));
 
         // 2단계: A-05 거래처 등록 상태 확인(트랜잭션 밖) 및 페이로드 생성(U-129와 공통).
-        String readToken = access.erpReadToken();
+        String readToken = access.erpToken(run);
         BuiltPayload built =
                 buildPayload(
                         input.line(),

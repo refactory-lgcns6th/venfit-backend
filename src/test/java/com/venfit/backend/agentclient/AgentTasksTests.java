@@ -1,6 +1,7 @@
 package com.venfit.backend.agentclient;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -411,6 +412,14 @@ class AgentTasksTests extends RfqApiTest {
                             .isInstanceOf(IllegalArgumentException.class)
                             .hasMessageContaining("UNKNOWN_TASK");
                 });
+    }
+
+    /** 빈 이름은 오타로 본다. 모두 허용하면 빼려던 작업까지 넘어간다. */
+    @ParameterizedTest
+    @ValueSource(strings = {",", " , , ", "QUOTE_COMPARE,"})
+    void refusesAnEmptyTaskName(String configured) {
+        assertThatThrownBy(() -> tasksFor(agent, configured))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private AgentTasks tasksFor(AgentRuns runs) {

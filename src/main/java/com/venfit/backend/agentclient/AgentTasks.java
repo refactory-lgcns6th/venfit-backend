@@ -53,15 +53,6 @@ class AgentTasks {
             JdbcClient jdbc,
             PlatformTransactionManager transactions,
             JsonMapper json,
-            AgentRuns agent) {
-        this(access, jdbc, transactions, json, agent, "");
-    }
-
-    AgentTasks(
-            Access access,
-            JdbcClient jdbc,
-            PlatformTransactionManager transactions,
-            JsonMapper json,
             AgentRuns agent,
             String runTasks) {
         this.access = access;
@@ -76,19 +67,13 @@ class AgentTasks {
         if (configured == null || configured.isBlank()) {
             return List.copyOf(INPUTS.keySet());
         }
+        // 쉼표만 있는 설정이 "모든 작업"이 되지 않게 빈 이름도 모르는 이름으로 본다
         List<String> selected =
-                Arrays.stream(configured.split(","))
-                        .map(String::trim)
-                        .filter(task -> !task.isEmpty())
-                        .distinct()
-                        .toList();
-        if (selected.isEmpty()) {
-            return List.copyOf(INPUTS.keySet());
-        }
+                Arrays.stream(configured.split(",", -1)).map(String::trim).distinct().toList();
         List<String> unknown = selected.stream().filter(task -> !INPUTS.containsKey(task)).toList();
         if (!unknown.isEmpty()) {
             throw new IllegalArgumentException(
-                    "AGENT_RUN_TASKS에 알 수 없는 작업이 있습니다: " + String.join(", ", unknown));
+                    "AGENT_RUN_TASKS에 알 수 없거나 빈 작업이 있습니다: " + unknown);
         }
         return selected;
     }

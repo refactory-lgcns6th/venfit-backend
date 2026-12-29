@@ -1,6 +1,7 @@
 package com.venfit.backend.agentclient;
 
 import com.venfit.backend.common.Access;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -45,6 +46,7 @@ class AgentTasks {
     private final TransactionTemplate tx;
     private final JsonMapper json;
     private final AgentRuns agent;
+    private final List<String> tasks;
 
     AgentTasks(
             Access access,
@@ -52,11 +54,43 @@ class AgentTasks {
             PlatformTransactionManager transactions,
             JsonMapper json,
             AgentRuns agent) {
+        this(access, jdbc, transactions, json, agent, "");
+    }
+
+    AgentTasks(
+            Access access,
+            JdbcClient jdbc,
+            PlatformTransactionManager transactions,
+            JsonMapper json,
+            AgentRuns agent,
+            String runTasks) {
         this.access = access;
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(transactions);
         this.json = json;
         this.agent = agent;
+        this.tasks = allowedTasks(runTasks);
+    }
+
+    private static List<String> allowedTasks(String configured) {
+        if (configured == null || configured.isBlank()) {
+            return List.copyOf(INPUTS.keySet());
+        }
+        List<String> selected =
+                Arrays.stream(configured.split(","))
+                        .map(String::trim)
+                        .filter(task -> !task.isEmpty())
+                        .distinct()
+                        .toList();
+        if (selected.isEmpty()) {
+            return List.copyOf(INPUTS.keySet());
+        }
+        List<String> unknown = selected.stream().filter(task -> !INPUTS.containsKey(task)).toList();
+        if (!unknown.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "AGENT_RUN_TASKS에 알 수 없는 작업이 있습니다: " + String.join(", ", unknown));
+        }
+        return selected;
     }
 
     private record Start(
@@ -104,7 +138,7 @@ class AgentTasks {
                         RETURNING t.task_run_id, t.task, next.purchase_request_id, t.purchase_request_line_id, t.payload::text AS payload, t.trace_id, t.attempt_count
                         """)
                 .param("tenant", access.tenantId())
-                .param("tasks", List.copyOf(INPUTS.keySet()))
+                .param("tasks", tasks)
                 .query(Start.class)
                 .optional();
     }

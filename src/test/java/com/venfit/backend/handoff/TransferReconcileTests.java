@@ -42,6 +42,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -2265,6 +2266,30 @@ class TransferReconcileTests {
         assertThat(rehandoff(second, "c4".repeat(16), "KEEP", "차이가 작음").status()).isEqualTo(200);
         assertThat(bundleStatus(extra)).isEqualTo("DONE");
         assertThat(sendCalls.get()).isEqualTo(sends);
+    }
+
+    /** 값을 확정하지 못한 새 견적도 유지하기로 정하면 더 볼 것이 없어 묶음이 끝난다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"REVIEWING", "INCOMPLETE", "EXTRACT_FAILED", "VERSION_CONFIRM_WAIT"})
+    void keepingAnUnconfirmedQuoteFinishesTheWaitingBundle(String quoteStatus) throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        for (String supplier : List.of("V01", "V16")) {
+            submissionOverrides.put(
+                    supplier, Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_UNAVAILABLE"));
+        }
+        exclude(send(setup, "CORRECTION_WAIT"), setup.rv01(), setup.rv16());
+        submissionOverrides.remove("V01");
+        UUID extra = additional("d1".repeat(16), setup.rv01(), setup.rv16());
+        assertThat(approve(extra, "d2".repeat(16))).isEqualTo("CORRECTION_WAIT");
+        UUID quote = reply(setup.rv01(), 0);
+        jdbc.sql("UPDATE venfit.quote SET status = ? WHERE quote_id = ?")
+                .params(quoteStatus, quote)
+                .update();
+        exclude(extra, setup.rv16());
+        assertThat(bundleStatus(extra)).isEqualTo("REPLY_REVIEW_WAIT");
+
+        assertThat(rehandoff(quote, "d3".repeat(16), "KEEP", "차이가 작음").status()).isEqualTo(200);
+        assertThat(bundleStatus(extra)).isEqualTo("DONE");
     }
 
     /** 메일 한 통을 두 품목행에 연결하면 전송이 끝난 품목행의 견적만 전송 뒤의 견적이다. */

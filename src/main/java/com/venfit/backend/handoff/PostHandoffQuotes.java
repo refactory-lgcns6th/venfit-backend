@@ -63,10 +63,10 @@ class PostHandoffQuotes {
                 + " ORDER BY CAST(e ->> 'decidedAt' AS timestamptz) DESC LIMIT 1";
     }
 
-    /** 품목행 lineId의 견적 q를 담당자가 유지하기로 했는지. */
-    static String kept(String lineId) {
+    /** 품목행 lineId의 견적(별칭 quote)을 담당자가 유지하기로 했는지. */
+    static String kept(String quote, String lineId) {
         return " COALESCE((SELECT k.decision = 'KEEP' FROM ("
-                + currentDecision("q.tenant_id", lineId, "q.quote_id::text")
+                + currentDecision(quote + ".tenant_id", lineId, quote + ".quote_id::text")
                 + ") k), false) ";
     }
 

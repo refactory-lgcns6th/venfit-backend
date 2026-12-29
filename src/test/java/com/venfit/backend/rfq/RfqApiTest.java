@@ -141,6 +141,10 @@ public abstract class RfqApiTest {
 
     /** T-14 */
     protected Draft draft(String rfqVendorId, String subject) {
+        return draft(rfqVendorId, subject, BODY);
+    }
+
+    protected Draft draft(String rfqVendorId, String subject, String body) {
         var data =
                 write(
                                 "/tools/v1/mail-drafts",
@@ -153,7 +157,7 @@ public abstract class RfqApiTest {
                                         "subject",
                                         subject,
                                         "body",
-                                        BODY,
+                                        body,
                                         "attachments",
                                         List.of()))
                         .data();

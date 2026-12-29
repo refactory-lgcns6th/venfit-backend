@@ -9,6 +9,7 @@ import com.venfit.backend.quote.QuoteExtractor.Field;
 import com.venfit.backend.quote.QuoteExtractor.Fields;
 import com.venfit.backend.quote.QuoteSupport.LineInfo;
 import com.venfit.backend.quote.QuoteSupport.Mismatch;
+import com.venfit.backend.rfq.ReplyCollector;
 import com.venfit.backend.rfq.RfqLines;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -747,7 +748,25 @@ public class Quotes {
         if (before.isPresent()) {
             return before.get();
         }
-        LineInfo line = support.lockLineForQuoteChange(ref.lineId(), buyer.empNo());
+        // ERP 전송이 끝난 뒤 온 견적은 선정한 뒤에도 반영을 정해야 재반영(U-066)할 수 있다. ERP로 보낸 뒤에는 바꾸지 않는다.
+        boolean afterHandoff =
+                jdbc.sql(
+                                """
+                                SELECT NOT EXISTS (SELECT 1 FROM venfit.handoff_receipt r WHERE r.quote_id = q.quote_id AND r.status NOT IN ('REJECTED', 'FAILED')) AND\
+                                """
+                                        + ReplyCollector.afterHandoff(
+                                                "q.mail_message_id", "q.rfq_vendor_id")
+                                        + "FROM venfit.quote q WHERE q.quote_id = ?")
+                        .param(quoteId)
+                        .query(Boolean.class)
+                        .single();
+        LineInfo line;
+        if (afterHandoff) {
+            line = support.lockLine(ref.lineId(), buyer.empNo());
+            support.requireNotClosed(ref.lineId());
+        } else {
+            line = support.lockLineForQuoteChange(ref.lineId(), buyer.empNo());
+        }
         String vendorStatus =
                 jdbc.sql(
                                 "SELECT status FROM venfit.rfq_vendor WHERE rfq_vendor_id = ? AND tenant_id = ? FOR UPDATE")
@@ -816,7 +835,7 @@ public class Quotes {
                         key,
                         "reason",
                         req.reason()));
-        if (affectsVendor) {
+        if (affectsVendor && !afterHandoff) {
             tasks.enqueue(
                     new Tasks.TaskCommand(
                             "USER_ACTION",

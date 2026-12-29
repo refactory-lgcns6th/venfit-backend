@@ -77,7 +77,8 @@ tasks.withType(JavaForkOptions).configureEach {
 tasks.named('test') {
 	dependsOn 'ciDatabase'
 	useJUnitPlatform()
-	jvmArgs '-XX:TieredStopAtLevel=1', '-XX:+UseSerialGC' // 시험 JVM을 빨리 띄운다
+	// 시험 JVM을 빨리 띄운다. 이 단계에서는 코드 캐시 한도가 48MB로 줄어 시험이 많으면 가득 찬다
+	jvmArgs '-XX:TieredStopAtLevel=1', '-XX:+UseSerialGC', '-XX:ReservedCodeCacheSize=240m'
 }
 
 tasks.named('bootRun') {

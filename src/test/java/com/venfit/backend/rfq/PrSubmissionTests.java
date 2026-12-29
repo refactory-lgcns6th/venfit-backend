@@ -2,14 +2,20 @@ package com.venfit.backend.rfq;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.venfit.backend.ExposureTests;
 import com.venfit.backend.common.CurrentUser.Role;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
+@ExtendWith(OutputCaptureExtension.class)
 class PrSubmissionTests extends RfqApiTest {
 
     private static final String PR =
@@ -399,6 +405,49 @@ class PrSubmissionTests extends RfqApiTest {
         assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
         assertThat(rejected.data().path("lines").size()).isZero();
         assertThat(ADAPTER.count("GET", "/erp/v1/purchase-requests")).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"REGISTERED", "REJECTED", "FORBIDDEN", "REFUSED_TOKEN", "LOST"})
+    void recordsAndLogsHaveNoTokenOrPrice(String outcome, CapturedOutput output) {
+        // 거절 사유는 그대로 저장한다. 어댑터가 실제로 주는 고정 문구를 쓴다.
+        ADAPTER.errorMessage =
+                switch (outcome) {
+                    case "REJECTED" -> "요청 값을 확인해 주세요.";
+                    case "FORBIDDEN" -> "ERP 권한이 없습니다.";
+                    case "REFUSED_TOKEN" -> "유효한 ERP 토큰이 필요합니다.";
+                    default -> "ERP 응답을 확인하지 못했습니다.";
+                };
+        ADAPTER.rejectPr = outcome.equals("REJECTED");
+        ADAPTER.refusePrToken = outcome.equals("REFUSED_TOKEN");
+        ADAPTER.losePrResponse = outcome.equals("LOST");
+        ADAPTER.prLookupDown = outcome.equals("LOST");
+        if (outcome.equals("FORBIDDEN")) {
+            ADAPTER.forbidden.add("M20101-write");
+        }
+        String key = key();
+        submit(key, 1);
+        String status =
+                switch (outcome) {
+                    case "REGISTERED" -> "SUCCEEDED";
+                    case "REFUSED_TOKEN" -> "NOT_PROCESSED";
+                    case "LOST" -> "UNKNOWN";
+                    default -> "REJECTED";
+                };
+        assertThat(value("SELECT status FROM venfit.execution")).isEqualTo(status);
+        // 업무 기록과 작업 실행 기록은 등록이 끝나야 생긴다.
+        String[] all = {"work_record", "execution", "task_run"};
+        ExposureTests.assertNotRecorded(
+                jdbc, output, outcome.equals("REGISTERED") ? all : new String[] {"execution"});
+
+        // 응답을 잃은 등록은 조회가 실패할 때와 찾았을 때도 기록과 로그를 남긴다.
+        if (outcome.equals("LOST")) {
+            submit(key, 1);
+            ADAPTER.prLookupDown = false;
+            read(PR + "/submission");
+            assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isEqualTo(1);
+            ExposureTests.assertNotRecorded(jdbc, output, all);
+        }
     }
 
     private Reply submit(String key, int version) {

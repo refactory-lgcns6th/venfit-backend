@@ -31,7 +31,14 @@ class AgentRuns {
         this.tokenFile = tokenFile;
     }
 
-    void start(UUID taskRunId, String task, UUID requestId, UUID lineId, JsonNode input) {
+    /** traceId는 32자리 16진수다. 같은 실행을 다시 보낼 때도 같은 값을 쓴다. */
+    void start(
+            UUID taskRunId,
+            String task,
+            UUID requestId,
+            UUID lineId,
+            JsonNode input,
+            String traceId) {
         String token;
         try {
             token = Files.readString(tokenFile).strip();
@@ -45,6 +52,7 @@ class AgentRuns {
                 client.post()
                         .uri("/agent/v1/runs")
                         .headers(headers -> headers.setBearerAuth(token))
+                        .header("X-Trace-Id", traceId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .body(new Start(taskRunId, task, requestId, lineId, input, false))
                         .retrieve()

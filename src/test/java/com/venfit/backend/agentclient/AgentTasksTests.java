@@ -53,7 +53,7 @@ class AgentTasksTests extends RfqApiTest {
 
     private AgentTasks agentTasks;
 
-    record Call(String bearer, JsonNode body) {}
+    record Call(String bearer, String trace, JsonNode body) {}
 
     @BeforeEach
     void tasks() {
@@ -80,7 +80,14 @@ class AgentTasksTests extends RfqApiTest {
     void sendsTheInputOfTheSpecification(String task, String input) {
         UUID run = enqueue(task, input.replaceFirst("\\{", "{\"extra\":\"x\","));
         agentTasks.startNext();
-        verify(agent).start(run, task, requestId(), UUID.fromString(LINE), json.readTree(input));
+        verify(agent)
+                .start(
+                        run,
+                        task,
+                        requestId(),
+                        UUID.fromString(LINE),
+                        json.readTree(input),
+                        value("SELECT trace_id FROM venfit.task_run"));
         assertThat(count("task_run WHERE status = 'RUNNING' AND started_at IS NOT NULL"))
                 .isEqualTo(1);
         agentTasks.startNext();
@@ -93,7 +100,7 @@ class AgentTasksTests extends RfqApiTest {
         select(1001);
         request(1001L);
         agentTasks.startNext();
-        verify(agent).start(any(), eq("RFQ_DRAFT"), eq(requestId()), any(), any());
+        verify(agent).start(any(), eq("RFQ_DRAFT"), eq(requestId()), any(), any(), any());
         assertThat(count("task_run WHERE status = 'FAILED'")).isZero();
     }
 
@@ -133,7 +140,11 @@ class AgentTasksTests extends RfqApiTest {
                 ex -> {
                     try (ex) {
                         var body = json.readTree(ex.getRequestBody());
-                        calls.add(new Call(ex.getRequestHeaders().getFirst("Authorization"), body));
+                        calls.add(
+                                new Call(
+                                        ex.getRequestHeaders().getFirst("Authorization"),
+                                        ex.getRequestHeaders().getFirst("X-Trace-Id"),
+                                        body));
                         if (calls.size() == 1) {
                             ex.sendResponseHeaders(503, -1);
                             return;
@@ -165,6 +176,10 @@ class AgentTasksTests extends RfqApiTest {
         assertThat(calls)
                 .extracting(Call::bearer)
                 .containsExactly("Bearer service-first", "Bearer service-rotated");
+        assertThat(calls)
+                .extracting(Call::trace)
+                .containsOnly(value("SELECT trace_id FROM venfit.task_run"));
+        assertThat(calls.getFirst().trace()).matches("[0-9a-f]{32}");
         assertThat(calls.get(0).body()).isEqualTo(calls.get(1).body());
         assertThat(calls.get(0).body())
                 .isEqualTo(
@@ -199,7 +214,7 @@ class AgentTasksTests extends RfqApiTest {
                             return null;
                         })
                 .when(agent)
-                .start(any(), any(), any(), any(), any());
+                .start(any(), any(), any(), any(), any(), any());
         var first = CompletableFuture.runAsync(agentTasks::startNext);
         assertThat(calling.await(10, TimeUnit.SECONDS)).isTrue();
         var other = mock(AgentRuns.class);
@@ -207,7 +222,7 @@ class AgentTasksTests extends RfqApiTest {
         release.countDown();
         first.get(10, TimeUnit.SECONDS);
         verifyNoMoreInteractions(other);
-        verify(agent, times(1)).start(any(), any(), any(), any(), any());
+        verify(agent, times(1)).start(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -224,7 +239,7 @@ class AgentTasksTests extends RfqApiTest {
 
         record("RESUME", LINE);
         agentTasks.startNext();
-        verify(agent, times(1)).start(any(), any(), any(), any(), any());
+        verify(agent, times(1)).start(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -236,7 +251,7 @@ class AgentTasksTests extends RfqApiTest {
         record("HOLD", LINE);
         agentTasks.startNext();
         agentTasks.startNext();
-        verify(agent, times(1)).start(any(), eq("NOTICE_DRAFT"), any(), any(), any());
+        verify(agent, times(1)).start(any(), eq("NOTICE_DRAFT"), any(), any(), any(), any());
         verifyNoMoreInteractions(agent);
     }
 
@@ -246,12 +261,12 @@ class AgentTasksTests extends RfqApiTest {
         recommendation();
         doThrow(new HttpClientErrorException(HttpStatus.valueOf(status)))
                 .when(agent)
-                .start(any(), any(), any(), any(), any());
+                .start(any(), any(), any(), any(), any(), any());
         agentTasks.startNext();
         assertStartFailed();
         expireStart();
         agentTasks.startNext();
-        verify(agent, times(1)).start(any(), any(), any(), any(), any());
+        verify(agent, times(1)).start(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -264,16 +279,16 @@ class AgentTasksTests extends RfqApiTest {
                         new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE),
                         new ResourceAccessException("시간 초과"))
                 .when(agent)
-                .start(any(), any(), any(), any(), any());
+                .start(any(), any(), any(), any(), any(), any());
         for (int i = 1; i <= 5; i++) {
             assertThat(count("task_run WHERE status = 'FAILED'")).isZero();
             agentTasks.startNext();
-            verify(agent, times(i)).start(any(), any(), any(), any(), any());
+            verify(agent, times(i)).start(any(), any(), any(), any(), any(), any());
             expireStart();
         }
         assertStartFailed();
         agentTasks.startNext();
-        verify(agent, times(5)).start(any(), any(), any(), any(), any());
+        verify(agent, times(5)).start(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -300,7 +315,7 @@ class AgentTasksTests extends RfqApiTest {
         enqueue("REMINDER_DRAFT", "{\"rfqVendorIds\":[\"" + vendor + "\"]}");
         doThrow(new HttpClientErrorException(HttpStatus.UNPROCESSABLE_CONTENT))
                 .when(agent)
-                .start(any(), any(), any(), any(), any());
+                .start(any(), any(), any(), any(), any(), any());
         agentTasks.startNext();
         assertThat(value("SELECT status FROM venfit.draft WHERE kind = 'REMINDER_MAIL'"))
                 .isEqualTo(expected);
@@ -317,7 +332,7 @@ class AgentTasksTests extends RfqApiTest {
                             return null;
                         })
                 .when(agent)
-                .start(any(), any(), any(), any(), any());
+                .start(any(), any(), any(), any(), any(), any());
         agentTasks.startNext();
         assertThat(count("task_run WHERE status = 'DONE' AND ended_at IS NOT NULL")).isEqualTo(1);
     }

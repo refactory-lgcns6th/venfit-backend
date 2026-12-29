@@ -1217,7 +1217,7 @@ public class Handoffs {
         // 전송 대상 견적이 여전히 최신 유효 판인지 확인(T-22 이후 새 견적판 도착 시 409)
         List<Map<String, Object>> targets = parseQuoteMaps(draft.contentJson());
         for (Map<String, Object> q : targets) {
-            if (!isStillLatestValid(q, tenantId)) {
+            if (!isStillLatestValid(q, tenantId, lineId)) {
                 throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "전송 대상 견적이 최신 유효 판이 아닙니다.");
             }
         }
@@ -1259,7 +1259,7 @@ public class Handoffs {
         }
     }
 
-    private static ErrorCode blockedBy(LineInfo line) {
+    static ErrorCode blockedBy(LineInfo line) {
         if (line.lineClosed()
                 || line.prDeleted()
                 || "DELETED".equals(line.prStatus())
@@ -1377,8 +1377,9 @@ public class Handoffs {
         for (Map<String, Object> q : targets) {
             UUID rvId = UUID.fromString(q.get("rfqVendorId").toString());
             UUID qId = UUID.fromString(q.get("quoteId").toString());
-            if (!isStillLatestValid(q, tenantId)) {
-                throw new ApiException(ErrorCode.VERSION_MISMATCH, "전송 대상 견적이 최신 유효 판이 아닙니다.");
+            if (!isStillLatestValid(q, tenantId, lineId)) {
+                throw new ApiException(
+                        ErrorCode.VERSION_MISMATCH, "전송 대상 견적이 최신 유효 판이 아니거나 유지하기로 정한 견적입니다.");
             }
             if (hasUnresolvedReceipt(lineId, tenantId, rvId, null)) {
                 throw new ApiException(ErrorCode.TRANSFER_IN_PROGRESS, "결과를 확인하지 못한 이전 접수가 있습니다.");
@@ -1506,26 +1507,28 @@ public class Handoffs {
                 && Objects.equals(rec.erpRevision(), prev.revision());
     }
 
-    /** 보낼 견적이 아직 최신 유효 견적이고 값도 그대로인지. 선정한 뒤에도 정정할 견적의 값은 바뀔 수 있다. */
-    private boolean isStillLatestValid(Map<String, Object> quote, UUID tenantId) {
-        return jdbc.sql(
-                        """
-                        SELECT q.final_amount, q.unit_price, q.delivery_date, q.lead_time_days, q.vendor_quote_no, q.valid_until
-                        FROM venfit.rfq_vendor rv
-                        JOIN venfit.quote q ON q.quote_id = rv.latest_quote_id
-                        WHERE rv.rfq_vendor_id = ? AND rv.tenant_id = ?
-                          AND rv.latest_quote_id = ?
-                          AND q.status = 'VALID' AND q.is_latest = true AND\s\
-                        """
-                                + QuoteComparisons.LATEST_SETTLED)
-                .params(
-                        UUID.fromString(quote.get("rfqVendorId").toString()),
-                        tenantId,
-                        UUID.fromString(quote.get("quoteId").toString()))
-                .query(TransferDrafts.QuoteValues.class)
-                .optional()
-                .filter(now -> now.sameAs(quote))
-                .isPresent();
+    /** 보낼 견적이 아직 최신 유효 견적이고 값도 그대로이며 유지(U-066)하기로 하지 않았는지. 선정한 뒤에도 정정할 견적의 값은 바뀔 수 있다. */
+    private boolean isStillLatestValid(Map<String, Object> quote, UUID tenantId, UUID lineId) {
+        UUID quoteId = UUID.fromString(quote.get("quoteId").toString());
+        return PostHandoffQuotes.keptReason(jdbc, tenantId, lineId, quoteId) == null
+                && jdbc.sql(
+                                """
+                                SELECT q.final_amount, q.unit_price, q.delivery_date, q.lead_time_days, q.vendor_quote_no, q.valid_until
+                                FROM venfit.rfq_vendor rv
+                                JOIN venfit.quote q ON q.quote_id = rv.latest_quote_id
+                                WHERE rv.rfq_vendor_id = ? AND rv.tenant_id = ?
+                                  AND rv.latest_quote_id = ?
+                                  AND q.status = 'VALID' AND q.is_latest = true AND\s\
+                                """
+                                        + QuoteComparisons.LATEST_SETTLED)
+                        .params(
+                                UUID.fromString(quote.get("rfqVendorId").toString()),
+                                tenantId,
+                                quoteId)
+                        .query(TransferDrafts.QuoteValues.class)
+                        .optional()
+                        .filter(now -> now.sameAs(quote))
+                        .isPresent();
     }
 
     private CommitResult commitSelectionAndApproval(
@@ -1765,7 +1768,7 @@ public class Handoffs {
         List<ErpClient.QuoteLine> quoteLines = new ArrayList<>();
         for (ReceiptSlot slot : committed.slots()) {
             Map<String, Object> q = byVendor.get(slot.rfqVendorId());
-            if (q == null || !isStillLatestValid(q, tenantId)) {
+            if (q == null || !isStillLatestValid(q, tenantId, committed.line().lineId())) {
                 return DispatchCheck.fail("QUOTE_VERSION_CHANGED");
             }
             if (hasUnresolvedReceipt(
@@ -2023,6 +2026,10 @@ public class Handoffs {
             if (allReceivedAndMatched
                     && TransferDrafts.settled(
                             jdbc, evalRows, TransferDrafts.parseBuyerExcluded(context).keySet())
+                    && TransferDrafts.settled(
+                            jdbc,
+                            TransferDrafts.lastReceivedInScope(jdbc, draftId, context),
+                            TransferDrafts.parseBuyerExcluded(context).keySet())
                     && !TransferDrafts.wrongInErp(jdbc, draftId, context)) {
                 newDraftStatus = "DONE";
             }

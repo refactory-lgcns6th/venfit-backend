@@ -30,10 +30,13 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 /** 로그인 토큰을 ERP용으로 바꾸고, ERP가 401을 주면 한 번만 다시 부른다. */
 @SpringBootTest
@@ -89,6 +92,7 @@ class ErpTokenTests {
 
     @BeforeEach
     void login() {
+        RequestContextHolder.resetRequestAttributes(); // 시험 도구가 넣어 둔 요청을 비운다
         IDP.reset();
         CALLS.clear();
         refusals = 0;
@@ -99,6 +103,7 @@ class ErpTokenTests {
     @AfterEach
     void logout() {
         SecurityContextHolder.clearContext();
+        RequestContextHolder.resetRequestAttributes();
         jdbc.sql("DELETE FROM venfit_auth.login_session").update();
     }
 
@@ -328,6 +333,68 @@ class ErpTokenTests {
         refusals = 1;
         assertCode(() -> erp.pr(token, "1"), ErrorCode.AUTH_REQUIRED);
         assertThat(IDP.tokenCalls).noneMatch(c -> c.get("grant_type").equals("client_credentials"));
+    }
+
+    private static void request() {
+        RequestContextHolder.setRequestAttributes(
+                new ServletRequestAttributes(new MockHttpServletRequest()));
+    }
+
+    @Test
+    void sameRequestReusesATokenOnlyForTheSamePersonAndScope() throws Exception {
+        request();
+        String read = access.erpToken(false);
+        String write = access.erpToken(true);
+        String readOnly = access.erpReadToken();
+        assertThat(access.erpToken(false)).isEqualTo(read);
+        assertThat(access.erpToken(true)).isEqualTo(write);
+        assertThat(access.erpReadToken()).isEqualTo(readOnly);
+        assertThat(IDP.tokenCalls).hasSize(3);
+        assertThat(claims(read).getStringClaim("scope")).doesNotContain("erp.write");
+        assertThat(claims(write).getStringClaim("scope")).contains("erp.write");
+        assertThat(claims(readOnly).getStringClaim("empNo")).isEqualTo("VENFIT_COMM");
+
+        request();
+        assertThat(access.erpToken(false)).isNotEqualTo(read);
+        assertThat(IDP.tokenCalls).hasSize(4);
+    }
+
+    @Test
+    void workOutsideARequestNeverReusesAToken() {
+        assertThat(access.erpReadToken()).isNotEqualTo(access.erpReadToken());
+        assertThat(IDP.tokenCalls).hasSize(2);
+    }
+
+    @Test
+    void refusedTokenIsNotReusedInTheSameRequest() {
+        request();
+        String old = access.erpToken(false);
+        refusals = 1;
+        erp.pr(old, "1");
+        String renewed = CALLS.get(1).get(0);
+        assertThat(renewed).isNotEqualTo(old);
+        assertThat(access.erpToken(false)).isEqualTo(renewed);
+
+        refusals = 1;
+        IDP.failure = 500;
+        assertNotProcessed(renewed);
+        IDP.failure = 0;
+        assertThat(access.erpToken(false)).isNotIn(old, renewed);
+    }
+
+    @Test
+    void toolReusesTheTokenOnlyForTheSameEmployee() throws Exception {
+        request();
+        ToolRun run = run("P20101");
+        String token = access.erpToken(run);
+        assertThat(access.erpToken(run)).isEqualTo(token);
+        assertThat(claims(access.erpToken(run("SYSTEM"))).getStringClaim("empNo"))
+                .isEqualTo("VENFIT_COMM");
+        assertCode(() -> access.erpToken(run("P99999")), ErrorCode.AUTH_REQUIRED);
+
+        refusals = 1;
+        erp.pr(token, "1");
+        assertThat(access.erpToken(run)).isEqualTo(CALLS.get(1).get(0)).isNotEqualTo(token);
     }
 
     private static AuthProperties properties(String erp, Map<String, String> secrets) {

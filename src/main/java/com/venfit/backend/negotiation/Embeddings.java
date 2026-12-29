@@ -1,0 +1,56 @@
+package com.venfit.backend.negotiation;
+
+import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.core.exception.SdkException;
+import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/** 검색 문장을 Bedrock Titan으로 임베딩한다. 저장된 벡터와 모델·차원이 같아야 한다. */
+class Embeddings {
+
+    private final BedrockRuntimeClient bedrock;
+    private final String modelId;
+    private final int dimension;
+    private final JsonMapper json;
+
+    /** bedrock이 null이면 모델을 정하지 않은 설치본이다. */
+    Embeddings(BedrockRuntimeClient bedrock, String modelId, int dimension, JsonMapper json) {
+        this.bedrock = bedrock;
+        this.modelId = modelId;
+        this.dimension = dimension;
+        this.json = json;
+    }
+
+    /** pgvector가 읽는 [0.1,0.2] 모양의 글자. */
+    String embed(String text) {
+        if (bedrock == null) {
+            throw unavailable(null);
+        }
+        byte[] body = json.writeValueAsBytes(Map.of("inputText", text, "dimensions", dimension));
+        JsonNode vector;
+        try {
+            var answer =
+                    bedrock.invokeModel(r ->
+                            r.modelId(modelId)
+                                    .contentType("application/json")
+                                    .accept("application/json")
+                                    .body(SdkBytes.fromByteArray(body)));
+            vector = json.readTree(answer.body().asByteArray()).path("embedding");
+        } catch (SdkException e) {
+            throw unavailable(e);
+        }
+        if (vector.size() != dimension) {
+            throw unavailable(null);
+        }
+        return vector.toString();
+    }
+
+    private static ResponseStatusException unavailable(Exception cause) {
+        return new ResponseStatusException(
+                HttpStatus.SERVICE_UNAVAILABLE, "검색용 임베딩 모델을 사용할 수 없습니다.", cause);
+    }
+}

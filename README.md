@@ -78,6 +78,11 @@
 - `DOCUMENTS_BUCKET`에 버킷 이름을 설정하면 S3에 저장하고, 첨부는 5분짜리 서명 URL로 302 응답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
 - 비워 두면 폴더(`venfit.files.dir`, 기본 `/tmp/venfit`)에 저장하고 백엔드가 직접 내려준다. 노트북에서만 쓴다.
 
+## 법령 검색
+
+- `TERM_EMBEDDING_MODEL_ID`에 Bedrock 임베딩 모델을 설정하면 T-19가 `legal_chunk`를 검색한다. 비워 두면 T-19만 503으로 답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
+- `TERM_EMBEDDING_DIMENSION`(기본 1024)은 저장된 벡터와 같아야 한다. 두 값은 `graph-sync`와 같게 둔다.
+
 ## 로그인
 
 회사 로그인 서버(시연: Keycloak, `sso` 레포)로 로그인한다. 브라우저에는 세션 쿠키만 주고, 로그인 토큰은 암호화해 `venfit_auth.login_session`에 둔다.

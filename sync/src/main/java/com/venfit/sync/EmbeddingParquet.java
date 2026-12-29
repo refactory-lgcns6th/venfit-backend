@@ -13,9 +13,15 @@ final class EmbeddingParquet {
     static void check(Path file, Set<UUID> terms, int dimension) {
         var checks = new RecommendationChecks.Vectors(terms, dimension);
         try (var db = VendorTables.duckdb(file.toAbsolutePath().getParent());
+                var settings = db.createStatement();
                 var query =
                         db.prepareStatement(
                                 "SELECT * FROM read_parquet(?, hive_partitioning=false)")) {
+            // 큰 행 그룹의 선읽기와 JDBC 결과 전체 적재를 각각 막는다.
+            settings.execute("SET disable_parquet_prefetching = true");
+            settings.execute("SET jdbc_stream_results = true");
+            // 1024차원 벡터를 풀 때 읽기 버퍼와 변환 버퍼가 함께 필요하다.
+            settings.execute("SET memory_limit = '160MB'");
             query.setString(1, file.toAbsolutePath().toString());
             try (ResultSet rows = query.executeQuery()) {
                 var meta = rows.getMetaData();

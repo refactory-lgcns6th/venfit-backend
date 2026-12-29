@@ -1,11 +1,18 @@
 package com.venfit.backend.common;
 
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /** 로그인한 직원, 고객사, ERP용 토큰. */
 public interface Access {
 
     CurrentUser currentUser();
+
+    /**
+     * 연결을 오래 열어 두는 요청이 다른 스레드에서 부른다. 부를 때마다 이 로그인의 지금 권한을 새로 확인하며, 끝났으면 AUTH_REQUIRED. 사용자의 활동으로 세지
+     * 않는다.
+     */
+    Supplier<CurrentUser> liveUser();
 
     UUID tenantId();
 

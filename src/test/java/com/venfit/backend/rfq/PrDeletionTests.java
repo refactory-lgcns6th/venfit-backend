@@ -115,11 +115,13 @@ class PrDeletionTests extends RfqApiTest {
         assertThat(ADAPTER.sends()).isEmpty();
     }
 
-    @Test
-    void lastDeletedLineEndsTheWholeRequest() {
+    /** 먼저 닫힌 품목행은 ERP 응답에 남아 있을 수도, 빠질 수도 있다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"ALL_DELETED", "ONLY_SECOND_DELETED"})
+    void lastDeletedLineEndsTheWholeRequest(String answer) {
         ADAPTER.pr = "DELETED";
         deletions.run();
-        ADAPTER.pr = "ALL_DELETED";
+        ADAPTER.pr = answer;
         deletions.run();
         deletions.run();
         assertThat(line(LINE)).isEqualTo("LINE_DELETED");
@@ -142,7 +144,16 @@ class PrDeletionTests extends RfqApiTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"DOWN", "FORBIDDEN", "NO_LINE", "CLOSED", "NO_CONDITION", "APPROVED"})
+    @ValueSource(
+            strings = {
+                "DOWN",
+                "FORBIDDEN",
+                "NOT_FOUND",
+                "NO_LINE",
+                "CLOSED",
+                "NO_CONDITION",
+                "APPROVED"
+            })
     void anythingButAnExplicitDeletionClosesNothing(String answer) {
         ADAPTER.pr = answer;
         deletions.run();
@@ -165,6 +176,18 @@ class PrDeletionTests extends RfqApiTest {
         assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
         assertThat(vendor(vendors.get(1))).isEqualTo("ENDED");
         assertThat(draftStatus(unsent)).isEqualTo("DONE");
+    }
+
+    /** 승인한 뒤 아직 나가지 않은 메일은 그사이 ERP에서 삭제되면 보내지 않는다. */
+    @Test
+    void queuedSendIsNotResumedAfterTheErpDeletion() {
+        ADAPTER.send = "QUEUED";
+        ADAPTER.result = "QUEUED";
+        String execution = approve(unsent, key()).data().path("executionId").asString();
+        ADAPTER.pr = "DELETED";
+        ADAPTER.send = "SENT";
+        assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("UNKNOWN");
+        assertThat(ADAPTER.sends()).hasSize(1);
     }
 
     /** 삭제된 뒤 발송 실패로 정해진 초안은 다시 승인을 기다리지 않는다. */

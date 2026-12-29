@@ -765,6 +765,66 @@ class EvaluationTests extends RfqApiTest {
     }
 
     @Test
+    void changedContentOfTheSameVersionIsSavedSeparately() {
+        insertCertificate("2999-01-01");
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.metadata_fact (fact_id, vendor_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id)
+                            VALUES (7208, 1014, 'official_homepage', 1, 'VENDOR', '1', now(), 7208)
+                        """)
+                .update();
+        String key = "management_certification";
+        assertThat(saveJudgment(key, "UNKNOWN", "7208").status()).isEqualTo(200);
+        assertThat(savedRefs()).endsWith("/BASE:7208@101");
+        String first =
+                "SELECT e::text FROM venfit.eval_evidence e WHERE evidence_ref = 'BASE:7208@101'";
+        String before = value(first);
+
+        // 확인·수집 시각만 바뀌면 같은 내용이다
+        jdbc.sql(
+                        """
+                        UPDATE common_mirror.evidence SET captured_at = captured_at + interval '1 day' WHERE evidence_id = 7208;
+                        UPDATE common_mirror.metadata_fact SET checked_at = checked_at + interval '1 day' WHERE fact_id = 7208;
+                        """)
+                .update();
+        assertThat(saveJudgment(key, "UNKNOWN", "7208").status()).isEqualTo(200);
+        assertThat(savedRefs()).endsWith("/BASE:7208@101");
+
+        String until =
+                "UPDATE common_mirror.certification SET valid_until = ?::date WHERE certification_id = 7208";
+        for (int i = 0; i < 2; i++) {
+            jdbc.sql(until).param("2020-01-01").update();
+            assertThat(saveJudgment(key, "UNMET", "7208").status()).isEqualTo(200);
+            assertThat(savedRefs()).matches(".*/BASE:7208@101#[0-9a-f]{64}");
+            // 처음 내용으로 돌아오면 처음 참조를 다시 쓴다
+            jdbc.sql(until).param("2999-01-01").update();
+            assertThat(saveJudgment(key, "UNKNOWN", "7208").status()).isEqualTo(200);
+            assertThat(savedRefs()).endsWith("/BASE:7208@101");
+        }
+        assertThat(value(first)).isEqualTo(before);
+        assertThat(
+                        value(
+                                "SELECT string_agg(snapshot ->> 'items', '') FROM venfit.eval_evidence WHERE evidence_ref LIKE 'BASE:7208@101#%'"))
+                .containsOnlyOnce("2020-01-01")
+                .doesNotContain("2999-01-01");
+    }
+
+    @Test
+    void changedCustomerObservationIsSavedSeparately() {
+        assertThat(local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, null))
+                .isEqualTo(200);
+        String id = value("SELECT evidence_id FROM venfit.vendor_meta");
+        jdbc.sql("UPDATE venfit.local_evidence SET checked_at = checked_at + interval '1 day'")
+                .update();
+        saved(1014, with("reasonEvidenceIds", List.of(id)));
+        assertThat(savedRefs()).startsWith("CUSTOMER:" + id + "@1/");
+        jdbc.sql("UPDATE venfit.vendor_meta SET value = '\"새 값\"'").update();
+        saved(1014, with("reasonEvidenceIds", List.of(id)));
+        assertThat(savedRefs()).startsWith("CUSTOMER:" + id + "@1#");
+        assertThat(count("eval_evidence WHERE source_kind = 'CUSTOMER'")).isEqualTo(2);
+    }
+
+    @Test
     void anotherCustomersEvidenceIsNeitherUsedNorSaved() {
         assertThat(local(UUID.randomUUID().toString(), 1014, null)).isEqualTo(422);
         String other = value("SELECT evidence_id FROM venfit.vendor_meta");

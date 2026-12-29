@@ -468,13 +468,14 @@ class Evaluations {
                 .list();
     }
 
-    /** 앞선 평가의 근거는 지우거나 고치지 않고, 새 판본의 근거만 더한다. 입력한 근거 ID마다 저장된 참조를 돌려준다. */
+    /** 앞선 평가의 근거는 지우거나 고치지 않고, 판본이나 내용이 다른 근거만 더한다. 입력한 근거 ID마다 저장된 참조를 돌려준다. */
     private Map<String, String> saveEvidence(UUID candidateId, List<Evidence> evidence) {
         var refs = new HashMap<String, String>();
         for (Evidence e : evidence) {
             if (e.evidenceRef() == null) {
                 throw new IllegalStateException("적용한 공통 자료의 배포 판본이 없습니다.");
             }
+            String ref = contentRef(candidateId, e);
             jdbc.sql(
                             """
                             INSERT INTO venfit.eval_evidence (tenant_id, eval_candidate_id, evidence_ref, source_kind, source_versions, snapshot)
@@ -484,14 +485,39 @@ class Evaluations {
                     .params(
                             access.tenantId(),
                             candidateId,
-                            e.evidenceRef(),
+                            ref,
                             e.sourceKind(),
                             e.sourceVersions(),
                             e.snapshot())
                     .update();
-            refs.put(e.id(), e.evidenceRef());
+            refs.put(e.id(), ref);
         }
         return refs;
+    }
+
+    /** 같은 판본으로 먼저 저장한 근거와 내용이 다르면 참조에 내용의 해시를 붙인다. 확인·수집 시각은 내용으로 보지 않는다. */
+    private String contentRef(UUID candidateId, Evidence e) {
+        return jdbc.sql(
+                        """
+                        WITH snapshots (is_new, snapshot) AS (
+                            SELECT true, :snapshot::jsonb
+                            UNION ALL
+                            SELECT false, snapshot FROM venfit.eval_evidence WHERE tenant_id = :tenant AND eval_candidate_id = :candidate AND evidence_ref = :ref
+                        ), contents AS (
+                            SELECT is_new, snapshot - 'checkedAt' - 'capturedAt' || jsonb_build_object('items',
+                                (SELECT jsonb_agg(DISTINCT i - 'checkedAt') FROM jsonb_array_elements(snapshot -> 'items') i)) AS content
+                            FROM snapshots
+                        )
+                        SELECT :ref || CASE WHEN count(DISTINCT content) = 1 THEN ''
+                            ELSE '#' || max(encode(sha256(convert_to(content::text, 'UTF8')), 'hex')) FILTER (WHERE is_new) END
+                        FROM contents
+                        """)
+                .param("snapshot", e.snapshot())
+                .param("tenant", access.tenantId())
+                .param("candidate", candidateId)
+                .param("ref", e.evidenceRef())
+                .query(String.class)
+                .single();
     }
 
     private static String[] refs(List<String> ids, Map<String, String> refs) {

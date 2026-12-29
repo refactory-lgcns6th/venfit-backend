@@ -1731,6 +1731,36 @@ class TransferReconcileTests {
         assertThat(bundleStatus(extra)).isEqualTo("CLOSED");
     }
 
+    /** 추가 묶음의 업체가 앞 묶음에서 늦게 접수됐고 새 회신을 확인하는 중이면, 다른 업체가 모두 접수돼도 끝내지 않는다. */
+    @Test
+    void additionalBundleWaitsForTheReplyOfAVendorReceivedEarlier() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        for (String supplier : List.of("V01", "V16")) {
+            submissionOverrides.put(
+                    supplier, Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_UNAVAILABLE"));
+        }
+        UUID first = send(setup, "CORRECTION_WAIT");
+        exclude(first, setup.rv01(), setup.rv16());
+        submissionOverrides.clear();
+        UUID extra = additional("00000000000000000000000000000201", setup.rv01(), setup.rv16());
+        jdbc.sql(
+                        """
+                        UPDATE venfit.handoff_receipt SET status = 'RECEIVED', reject_reason = NULL, receipt_no = 'LATE-1', erp_revision = 1, matched = true
+                        WHERE rfq_vendor_id = ?\
+                        """)
+                .param(setup.rv01())
+                .update();
+        newerQuote(setup.q01(), "REVIEWING");
+
+        assertThat(exclude(extra)).hasSize(1);
+        assertThat(approve(extra, "55555555555555555555555555555555"))
+                .isEqualTo("REPLY_REVIEW_WAIT");
+        assertThat(exclude(extra)).isEmpty();
+        assertThat(bundleStatus(extra)).isEqualTo("REPLY_REVIEW_WAIT");
+        assertThat(exclude(extra, setup.rv01())).isEmpty();
+        assertThat(bundleStatus(extra)).isEqualTo("DONE");
+    }
+
     /** 접수된 업체가 하나도 없는 묶음은 모두 빼면 CLOSED로 끝나고, 뺀 업체는 추가 묶음으로 다시 보낸다. */
     @Test
     void excludingEveryVendorWithoutAnyReceiptClosesTheBundle() throws Exception {

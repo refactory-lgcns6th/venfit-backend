@@ -2026,6 +2026,10 @@ public class Handoffs {
             if (allReceivedAndMatched
                     && TransferDrafts.settled(
                             jdbc, evalRows, TransferDrafts.parseBuyerExcluded(context).keySet())
+                    && TransferDrafts.settled(
+                            jdbc,
+                            TransferDrafts.lastReceivedInScope(jdbc, draftId, context),
+                            TransferDrafts.parseBuyerExcluded(context).keySet())
                     && !TransferDrafts.wrongInErp(jdbc, draftId, context)) {
                 newDraftStatus = "DONE";
             }

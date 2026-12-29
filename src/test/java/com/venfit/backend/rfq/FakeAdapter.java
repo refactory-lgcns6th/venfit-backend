@@ -85,7 +85,7 @@ public class FakeAdapter {
 
     volatile boolean losePrRequest;
     volatile boolean prLookupDown;
-    volatile boolean losePrResponse;
+    public volatile boolean losePrResponse;
     volatile boolean partialPrLookup;
     volatile boolean rejectPr;
     volatile boolean refusePrToken;

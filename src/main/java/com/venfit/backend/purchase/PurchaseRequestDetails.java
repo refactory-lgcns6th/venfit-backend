@@ -413,7 +413,7 @@ class PurchaseRequestDetails {
     }
 
     /** SQL에 넘길 시각. 1~9999년 밖은 PostgreSQL이 읽지 못한다. */
-    private static String timestamp(String field, Instant at) {
+    static String timestamp(String field, Instant at) {
         if (at.isBefore(Instant.parse("0001-01-01T00:00:00Z"))
                 || !at.isBefore(Instant.parse("+10000-01-01T00:00:00Z"))) {
             throw invalid(field);
@@ -421,7 +421,7 @@ class PurchaseRequestDetails {
         return at.toString();
     }
 
-    private static ApiException invalid(String field) {
+    static ApiException invalid(String field) {
         return new ApiException(ErrorCode.INVALID_QUERY, "검색 조건을 확인해 주세요.", List.of(field));
     }
 

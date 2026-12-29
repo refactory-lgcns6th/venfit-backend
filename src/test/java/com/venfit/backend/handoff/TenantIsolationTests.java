@@ -243,10 +243,11 @@ abstract class TenantIsolationTests extends RfqApiTest {
         jdbc.sql(
                         """
                         INSERT INTO venfit.app_config (config_key, tenant_id, value, updated_by)
-                        VALUES ('signal/consent', ?::uuid, jsonb_build_object('status', 'APPROVED', 'decided_by', ?::text, 'decided_at', '2026-12-29T00:00:00Z'), 'A00001')
+                        VALUES ('signal/consent', ?::uuid, jsonb_build_object('status', 'APPROVED', 'decided_by', ?::text, 'decided_at', '2026-12-29T00:00:00Z'), 'A00001'),
+                               ('mirror/applied/aurora', ?::uuid, '{"bundle_version": 1, "applied_at": "2026-12-29T00:00:00Z"}', 'A00001')
                         ON CONFLICT (config_key) DO UPDATE SET tenant_id = excluded.tenant_id, value = excluded.value
                         """)
-                .params(HandoffFixtures.TENANT, ids.get("consentBy"))
+                .params(HandoffFixtures.TENANT, ids.get("consentBy"), HandoffFixtures.TENANT)
                 .update();
         ids.put(
                 "taskRunId",

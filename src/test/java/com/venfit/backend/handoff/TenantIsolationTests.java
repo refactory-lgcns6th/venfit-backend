@@ -41,6 +41,13 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     "POST /api/v1/admin/mirror/syncs",
                     "POST /api/v1/auth/logout");
 
+    /** 시험에 없는 ERP와 에이전트를 부르는 곳까지 가서 503이 나는 API. 다른 API의 503은 실패다. */
+    private static final Set<String> NEEDS_SERVER =
+            Set.of(
+                    "POST /api/v1/chat/sessions/{conversationId}/messages",
+                    "POST /api/v1/erp-transfers/{draftId}/receipts/{handoffReceiptId}/resolve",
+                    "POST /tools/v1/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-drafts");
+
     /** 본문 검사에서 먼저 끝나지 않게 하는 본문. {이름}은 심은 자료의 ID다. */
     private static final Map<String, String> BODIES = new HashMap<>();
 
@@ -445,9 +452,12 @@ abstract class TenantIsolationTests extends RfqApiTest {
 
         @Test
         void sameCallsFindOwnRows() {
-            // 503은 시험에 없는 ERP와 에이전트를 부르는 곳까지 갔다는 뜻이라 둔다
-            assertThat(callWithIds())
+            var replies = callWithIds();
+            assertThat(replies)
                     .allSatisfy((api, reply) -> assertThat(reply.status()).isNotIn(404, 500));
+            assertThat(replies.keySet())
+                    .filteredOn(api -> replies.get(api).status() == 503)
+                    .containsExactlyInAnyOrderElementsOf(NEEDS_SERVER);
         }
 
         @Test
@@ -462,9 +472,10 @@ abstract class TenantIsolationTests extends RfqApiTest {
             assertThat(read("/api/v1/vendors/1014").data().path("erpVendorCode").asString())
                     .isEqualTo("V14");
             var lists = callLists();
-            // 동기화 상태는 MirrorControllerTests가 본다. 새 목록은 listed에 더해야 한다
+            // 동기화 상태는 MirrorControllerTests가, 고객사 ERP를 읽는 품목 조회(T-02)는 ToolAccessTests가 본다.
+            // 새 목록은 listed에 더해야 한다
             assertThat(lists.keySet())
-                    .filteredOn(api -> !api.contains("/mirror/"))
+                    .filteredOn(api -> !api.contains("/mirror/") && !api.endsWith("/erp/items"))
                     .containsExactlyInAnyOrderElementsOf(listed().keySet());
             assertThat(listed())
                     .allSatisfy(

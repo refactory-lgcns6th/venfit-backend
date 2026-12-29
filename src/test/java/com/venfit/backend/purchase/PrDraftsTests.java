@@ -6,14 +6,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.venfit.backend.IntegrationTest;
 import com.venfit.backend.common.ToolRun;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.json.JsonMapper;
@@ -187,7 +190,10 @@ class PrDraftsTests {
         save(1, line.formatted("\"specs\"", 30));
         save(2, line.formatted("", 30));
         assertThat(line(1)).contains("{itemName,specs,");
+        // 이미 있던 규격의 값만 바꿔도 빠진 규격은 그대로다
         save(3, line.formatted("", 40));
+        assertThat(line(1)).contains("{itemName,specs,");
+        save(4, line.formatted("", 40).replace("구경", "재질"));
         assertThat(line(1)).doesNotContain("specs");
     }
 
@@ -246,6 +252,12 @@ class PrDraftsTests {
     void ifMatchMayBeQuotedOrPadded(String ifMatch) {
         assertThat(save(ifMatch, 2, BOLT)).isEqualTo("409 VERSION_MISMATCH");
         assertThat(save(ifMatch, 1, BOLT)).isEqualTo("200 2");
+        assertThat(save(ifMatch, 1, BOLT)).isEqualTo("409 VERSION_MISMATCH");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"1", "1\"", "\"\"1\"\"", "\"", ""})
+    void ifMatchWithUnpairedQuotesIsRejected(String ifMatch) {
         assertThat(save(ifMatch, 1, BOLT)).isEqualTo("409 VERSION_MISMATCH");
     }
 
@@ -348,9 +360,68 @@ class PrDraftsTests {
         assertThat(line(2)).contains("|{erpItemCode}|ITEM_LOOKUP_WAIT|");
         save(4, VALVE);
         save(5, rest.formatted(",\"itemName\":\"장갑\""));
-        // 품목이 바뀌었으니 남은 규격은 누락이 아니라 재확인 대상이다
-        assertThat(line(2)).contains("|{erpItemCode}|NEEDS_ANSWER|");
+        // 품목이 바뀌면 남은 규격은 재확인 대상이고, 빠진 규격은 여전히 누락이다
+        assertThat(line(2)).contains("|{specs,erpItemCode}|NEEDS_ANSWER|");
         assertThat(reconfirm(2)).isEqualTo("{specs,requestedQty,requestedUom}");
+    }
+
+    @Test
+    void reconfirmingTheKeptSpecDoesNotFillTheMissingOne() {
+        save(
+                1,
+                BOLT.replace("[]}", "[\"specs\"]}")
+                        .replace("{\"specName\":\"호칭\",\"unit\":\"mm\",\"value\":8},", ""));
+        save(2, change("\"itemName\":\"밸브\",\"specs\":{\"category\":[\"배관\"]}"));
+        assertThat(line(1)).contains("|{specs,erpItemCode}|NEEDS_ANSWER|");
+        assertThat(reconfirm(1)).isEqualTo("{specs,requestedQty,requestedUom}");
+        save(
+                3,
+                change(
+                        "\"requestedQty\":3,\"requestedUom\":\"BOX\",\"specs\":{\"specList\":[{\"specName\":\"재질\",\"categorical\":\"황동\"}]}"));
+        assertThat(reconfirm(1)).isEqualTo("{}");
+        assertThat(line(1)).contains("|{specs,erpItemCode}|NEEDS_ANSWER|");
+        save(4, change("\"specs\":{\"specList\":[{\"specName\":\"구경\",\"value\":30}]}"));
+        assertThat(line(1)).contains("|{erpItemCode}|ITEM_LOOKUP_WAIT|");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "\"value\":{\"a\":1}",
+                "\"value\":[10]",
+                "\"minValue\":{\"a\":1}",
+                "\"categorical\":{\"a\":1}",
+                "\"value\":10,\"categorical\":\"M10\"",
+                "\"value\":10,\"maxValue\":12",
+                "\"minValue\":10,\"categorical\":\"M10\""
+            })
+    void malformedSpecValueIsRejectedAndKeepsTheReconfirmation(String value) {
+        save(1, BOLT);
+        save(2, change("\"itemName\":\"너트\""));
+        String before = all();
+        assertThat(
+                        save(
+                                3,
+                                change(
+                                        "\"specs\":{\"specList\":[{\"specName\":\"호칭\","
+                                                + value
+                                                + "}]}")))
+                .isEqualTo("422 VALIDATION_FAILED");
+        assertThat(all()).isEqualTo(before);
+    }
+
+    @Test
+    void savingAnExistingLineNeedsItsIdInTheHeader() {
+        assertThat(send("1", 1, SEED_LINE, BOLT)).isEqualTo("404 NOT_FOUND");
+        assertThat(send("1", 1, null, BOLT, VALVE)).isEqualTo("200 2");
+        String before = all();
+        String fixed = BOLT.replace("200.000", "5");
+        assertThat(send("2", 2, null, fixed)).isEqualTo("422 VALIDATION_FAILED");
+        assertThat(send("2", 2, lineId(2), fixed)).isEqualTo("404 NOT_FOUND");
+        assertThat(all()).isEqualTo(before);
+        assertThat(send("2", 2, lineId(1), fixed)).isEqualTo("200 3");
+        // 여러 행을 함께 고칠 때는 그중 하나를 가리킨다
+        assertThat(send("3", 3, lineId(2), fixed, VALVE)).isEqualTo("200 4");
     }
 
     @Test
@@ -462,15 +533,40 @@ class PrDraftsTests {
         return save(Integer.toString(version), version, lines);
     }
 
-    /** 상태 코드와, 저장했으면 새 버전 아니면 오류 코드. */
+    /** 이미 있는 행을 고치면 그 행의 ID를 헤더에 넣는다. */
     private String save(String ifMatch, int version, String... lines) {
+        String lineId =
+                Stream.of(lines)
+                        .map(line -> lineId(json.readTree(line).path("lineNo").asInt()))
+                        .filter(Objects::nonNull)
+                        .findFirst()
+                        .orElse(null);
+        return send(ifMatch, version, lineId, lines);
+    }
+
+    private String lineId(int number) {
+        return jdbc.sql(
+                        "SELECT purchase_request_line_id::text FROM venfit.purchase_request_line WHERE purchase_request_id = ? AND line_no = ?")
+                .params(draft, number)
+                .query(String.class)
+                .optional()
+                .orElse(null);
+    }
+
+    /** 상태 코드와, 저장했으면 새 버전 아니면 오류 코드. */
+    private String send(String ifMatch, int version, String lineId, String... lines) {
         try {
+            var headers = new HttpHeaders();
+            if (lineId != null) {
+                headers.add("X-Pr-Line-Id", lineId);
+            }
             var response =
                     mvc.perform(
                                     put("/tools/v1/purchase-requests/" + draft + "/draft")
                                             .requestAttr(
                                                     ToolRun.NAME,
                                                     new ToolRun(run, "CHAT", "M20101"))
+                                            .headers(headers)
                                             .header("X-Pr-Id", draft)
                                             .header("If-Match", ifMatch)
                                             .contentType("application/json")

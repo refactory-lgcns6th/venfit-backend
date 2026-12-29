@@ -82,8 +82,25 @@ public class PrDrafts {
             return filled(value) || filled(minValue) || filled(maxValue) || filled(categorical);
         }
 
+        /** 값, 범위, 분류값 중 한 가지만 받고, 각 값은 객체나 배열이 아니어야 한다. */
+        private boolean wellFormed() {
+            long kinds =
+                    Stream.of(
+                                    filled(value),
+                                    filled(minValue) || filled(maxValue),
+                                    filled(categorical))
+                            .filter(sent -> sent)
+                            .count();
+            return kinds == 1
+                    && Stream.of(value, minValue, maxValue, categorical)
+                            .noneMatch(node -> filled(node) && node.isContainer());
+        }
+
         /** 보내지 않은 단위와, 같은 단위의 범위에서 보내지 않은 쪽 경계는 저장된 값을 지킨다. */
         Spec over(Spec old) {
+            if (!wellFormed()) {
+                throw invalid("specs");
+            }
             String newUnit = kept(text(unit), old == null ? null : old.unit());
             boolean sameRange =
                     old != null && range() && old.range() && Objects.equals(newUnit, old.unit());
@@ -177,7 +194,7 @@ public class PrDrafts {
 
     /** T-03. 보낸 품목행만 바꾼다. 응답에 품목행 ID가 없어 에이전트는 lineNo로도 기존 행을 가리킨다. */
     @Transactional
-    Draft save(ToolRun run, UUID id, String ifMatch, Save request) {
+    Draft save(ToolRun run, UUID id, UUID headerLineId, String ifMatch, Save request) {
         boolean linked =
                 jdbc.sql(
                                 "SELECT EXISTS (SELECT 1 FROM venfit.task_run WHERE task_run_id = ? AND tenant_id = ? AND purchase_request_id = ?)")
@@ -203,11 +220,23 @@ public class PrDrafts {
                         .query(Line.class)
                         .list();
         var numbers = new HashSet<Integer>();
+        var targets = new HashSet<UUID>();
         for (SaveLine line : request.lines()) {
             if (!numbers.add(line.lineNo())) {
                 throw invalid("lineNo");
             }
-            write(id, target(lines, line), line);
+            Line old = target(lines, line);
+            if (old != null) {
+                targets.add(old.id());
+            }
+            write(id, old, line);
+        }
+        // 헤더는 하나뿐이라 여러 행을 함께 고칠 때는 그중 하나면 된다
+        if (headerLineId == null && !targets.isEmpty()) {
+            throw invalid("X-Pr-Line-Id");
+        }
+        if (headerLineId != null && !targets.contains(headerLineId)) {
+            throw RfqLines.notFound();
         }
         return saved(id);
     }
@@ -234,7 +263,8 @@ public class PrDrafts {
         if (!current.editable()) {
             throw new ApiException(ErrorCode.DRAFT_NOT_EDITABLE, "지금은 고칠 수 없는 구매요청입니다.");
         }
-        if (!ifMatch.replace("\"", "").strip().equals(Integer.toString(current.version()))) {
+        String version = Integer.toString(current.version());
+        if (!List.of(version, '"' + version + '"').contains(ifMatch.strip())) {
             throw stale();
         }
         return current.version();
@@ -301,6 +331,7 @@ public class PrDrafts {
             requireTerm(termId);
         }
 
+        JsonNode given = specs(sent.specs(), null, true);
         List<String> reconfirm =
                 old == null
                         ? List.of()
@@ -308,20 +339,19 @@ public class PrDrafts {
                                 old,
                                 renamed,
                                 itemName,
-                                keepsOld(specs, oldSpecs, specs(sent.specs(), null, true)),
+                                keepsOld(specs, oldSpecs, given),
                                 qty,
                                 uom,
                                 date,
                                 code);
-        // 규격 값이 달라지지 않았으면 분류나 다른 항목을 보완해도 규격은 여전히 누락이다
+        // 이미 있던 규격의 값이나 분류만 바뀌면 빠진 규격은 여전히 누락이다. 재확인과 따로 남긴다
         boolean specsMissing =
                 sent.missingFields().contains("specs")
                         || old != null
                                 && old.specsMissing()
-                                && !renamed
-                                && Objects.equals(specList(specs), specList(oldSpecs));
+                                && (!renamed || entries(given).isEmpty())
+                                && names(oldSpecs).containsAll(names(specs));
         List<String> missing = missing(sent, itemName, specsMissing, qty, uom, date, code);
-        missing.removeAll(reconfirm);
         String status;
         if (sameItem && "ITEM_UNREGISTERED".equals(old.lineStatus())) {
             status = "ITEM_UNREGISTERED";
@@ -482,6 +512,10 @@ public class PrDrafts {
     private static List<JsonNode> entries(JsonNode specs) {
         JsonNode list = specList(specs);
         return list == null ? List.of() : list.valueStream().toList();
+    }
+
+    private static List<String> names(JsonNode specs) {
+        return entries(specs).stream().map(s -> s.path("specName").asString()).toList();
     }
 
     private static List<Spec> named(List<Spec> specs, String name) {

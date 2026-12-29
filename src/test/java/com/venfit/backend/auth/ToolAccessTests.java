@@ -298,6 +298,18 @@ class ToolAccessTests {
     }
 
     @Test
+    void revokedLoginStopsTheNextToolCall() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE);
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT", "P20101")));
+        IDP.failure = 500;
+        IDP.failureCode = "server_error";
+        refused(call(run), 503, "ERP_UNAVAILABLE");
+        IDP.failure = 400;
+        IDP.failureCode = "invalid_grant";
+        refused(call(run), 401, "AUTH_REQUIRED");
+    }
+
+    @Test
     void employeesRunDoesNotBecomeAutomaticWhenTheLoginEnds() throws Exception {
         jdbc.sql("DELETE FROM venfit_auth.login_session").update();
         refused(

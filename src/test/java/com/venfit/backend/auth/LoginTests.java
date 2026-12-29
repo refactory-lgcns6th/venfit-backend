@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -223,6 +224,28 @@ class LoginTests {
         IDP.failureCode = "invalid_grant";
         mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isUnauthorized());
         assertThat(sessionCount()).isZero();
+    }
+
+    /** 토큰이 살아 있으면 로그인 확인이, 만료됐으면 갱신이 늦는 경우다. */
+    @ParameterizedTest
+    @ValueSource(ints = {300, -1})
+    void sessionStaysWhenTheIdpAnswersTooLate(int life) throws Exception {
+        IDP.life = life;
+        Cookie session = login();
+        var slow = new CountDownLatch(1);
+        IDP.slow = slow;
+        try {
+            mvc.perform(get("/api/v1/me").cookie(session))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
+        } finally {
+            IDP.slow = null;
+            slow.countDown();
+        }
+        assertThat(sessionCount()).isOne();
+
+        IDP.life = 300;
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isOk());
     }
 
     /** 토큰이 만료되기 전이라도 관리자가 세션을 철회하면 다음 요청부터 막는다. */

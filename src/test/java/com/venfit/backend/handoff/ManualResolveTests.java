@@ -308,7 +308,9 @@ class ManualResolveTests {
     /** V14·V01은 RECEIVED(matched=true), V16만 UNKNOWN(PARTIAL) 상태를 만든다. */
     private UnknownSetup setupPartialWithV16Unknown() {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         dropOnSend = true;
         submissionOverrides.put("V16", Map.of("status", "NOT_FOUND"));
         var out =
@@ -335,7 +337,9 @@ class ManualResolveTests {
     /** 3개 업체 모두 UNKNOWN(EXECUTING) 상태를 만든다. */
     private UnknownSetup setupAllThreeUnknown() {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         dropOnSend = true;
         failSubmissions = true;
         var out =

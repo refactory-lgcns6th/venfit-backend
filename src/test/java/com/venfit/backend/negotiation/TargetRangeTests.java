@@ -22,7 +22,7 @@ class TargetRangeTests extends NegotiationApiTest {
         assertThat(basis(data, "PAST_PRICE")).isEqualTo("95000.50");
         assertThat(basis(data, "LEAD_TIME")).isNotNull();
         assertThat(data.toString()).doesNotContain("유니진공", "진공그립텍", "Q-SECRET");
-        assertThat(ADAPTER.calls).allMatch(c -> c.token().equals("token-VENFIT_COMM"));
+        assertThat(ADAPTER.calls).allMatch(c -> c.token().equals("token-P20101"));
         // 평균보다 싼 업체는 지금 금액이 위쪽 끝이다.
         assertThat(amounts(range(vendor, comparison).data())).isEqualTo("190001.00~196000.00");
 

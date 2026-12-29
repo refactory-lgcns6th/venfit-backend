@@ -18,9 +18,16 @@ import tools.jackson.databind.json.JsonMapper;
 record Manifest(
         @JsonProperty("bundle_version") long bundleVersion,
         @JsonProperty("created_at") Instant createdAt,
-        Map<String, Dataset> datasets) {
+        Map<String, Dataset> datasets,
+        List<Schema> schemas) {
 
-    record Dataset(Entry full, List<Entry> deltas) {
+    record Schema(@JsonProperty("spec_type") String specType, String key, String sha256) {}
+
+    record Dataset(
+            Entry full,
+            List<Entry> deltas,
+            @JsonProperty("model_id") String modelId,
+            Integer dimension) {
 
         long latest() {
             return deltas.isEmpty() ? full.version() : deltas.getLast().version();
@@ -37,7 +44,18 @@ record Manifest(
         }
     }
 
-    record Entry(long version, String key, String sha256) {}
+    record Entry(
+            long version,
+            String key,
+            String sha256,
+            List<String> labels,
+            @JsonProperty("relationship_types") List<String> relationshipTypes,
+            @JsonProperty("node_count") Long nodeCount,
+            @JsonProperty("relationship_count") Long relationshipCount) {
+        Entry(long version, String key, String sha256) {
+            this(version, key, sha256, null, null, null, null);
+        }
+    }
 
     private record Envelope(String payload, SignatureValue signature) {}
 

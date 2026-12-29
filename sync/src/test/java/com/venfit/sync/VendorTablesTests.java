@@ -70,6 +70,13 @@ class VendorTablesTests {
                                             : "NOT NULL REFERENCES common_mirror." + parent));
             parent = table;
         }
+        execute(
+                db,
+                """
+                ALTER TABLE common_mirror.listing_item ADD COLUMN name_evidence_id bigint REFERENCES common_mirror.evidence DEFERRABLE INITIALLY DEFERRED, ADD COLUMN model_evidence_id bigint;
+                ALTER TABLE common_mirror.certification ADD COLUMN valid_from date, ADD COLUMN valid_until date;
+                CREATE TABLE common_mirror.metadata_fact (id bigint PRIMARY KEY, code text, parent bigint REFERENCES common_mirror.vendor);
+                """);
     }
 
     @AfterEach
@@ -182,7 +189,7 @@ class VendorTablesTests {
         assertThatThrownBy(() -> apply(List.of(full(directory, half)), true))
                 .hasMessageContaining("expression에서 200행 중 150행");
         db.rollback();
-        new VendorTables(db, directory).apply(List.of(full(directory, half)), true, 100);
+        new VendorTables(db, directory).apply(List.of(full(directory, half)), true, 100, false);
         assertThat(query("SELECT count(*) FROM common_mirror.expression")).isEqualTo("50");
     }
 
@@ -207,7 +214,7 @@ class VendorTablesTests {
     void zeroPercentStillAllowsUpToAHundredRows() throws Exception {
         assertThatThrownBy(() ->
                         new VendorTables(db, directory)
-                                .apply(List.of(delete("expression", 1, 101)), false, 0))
+                                .apply(List.of(delete("expression", 1, 101)), false, 0, false))
                 .hasMessageContaining("expression에서 200행 중 101행");
         db.rollback();
         // expression을 가리키는 supply_summary 행도 함께 지운다
@@ -215,11 +222,12 @@ class VendorTablesTests {
                 .apply(
                         List.of(delete("supply_summary", 1, 200), delete("expression", 1, 100)),
                         false,
-                        0);
+                        0,
+                        false);
         db.commit();
         assertThatThrownBy(() ->
                         new VendorTables(db, directory)
-                                .apply(List.of(delete("expression", 101, 200)), false, 0))
+                                .apply(List.of(delete("expression", 101, 200)), false, 0, false))
                 .hasMessageContaining("expression의 100행을 모두");
     }
 
@@ -282,7 +290,7 @@ class VendorTablesTests {
     }
 
     private Map<String, Counts> apply(List<Path> files, boolean full) throws Exception {
-        return new VendorTables(db, directory).apply(files, full, 30);
+        return new VendorTables(db, directory).apply(files, full, 30, false);
     }
 
     static Path full(Path directory, Map<String, String> changed) {
@@ -294,7 +302,72 @@ class VendorTablesTests {
                             : ROWS;
             files.put(table + ".parquet", changed.getOrDefault(table, rows));
         }
+        if (changed.containsKey(VendorTables.FACTS)) {
+            files.put("metadata_fact.parquet", changed.get(VendorTables.FACTS));
+        }
         return tar(directory, files);
+    }
+
+    static Map<String, String> extended() {
+        var rows = new LinkedHashMap<String, String>();
+        rows.put(
+                "listing_item",
+                "SELECT *, id AS name_evidence_id, NULL::BIGINT AS model_evidence_id FROM ("
+                        + ROWS
+                        + ")");
+        rows.put(
+                "certification",
+                "SELECT *, DATE '2026-01-01' AS valid_from, NULL::DATE AS valid_until FROM ("
+                        + ROWS
+                        + ")");
+        rows.put("metadata_fact", ROWS);
+        return rows;
+    }
+
+    @Test
+    void rejectsMixedFullAndDeltaColumns() throws Exception {
+        var mixed = extended();
+        mixed.remove("metadata_fact");
+        assertThatThrownBy(() -> apply(List.of(full(directory, mixed)), true))
+                .hasMessageContaining("listing_item");
+        db.rollback();
+        mixed.put("metadata_fact", ROWS);
+        mixed.remove("certification");
+        assertThatThrownBy(() -> apply(List.of(full(directory, mixed)), true))
+                .hasMessageContaining("certification");
+        db.rollback();
+        var extra = tar(directory, Map.of("metadata_fact.delete.parquet", "SELECT 1 AS id"));
+        assertThatThrownBy(() -> apply(List.of(extra), false)).hasMessageContaining("모르는 파일");
+        db.rollback();
+        var old = tar(directory, Map.of("listing_item.upsert.parquet", ROWS));
+        assertThatThrownBy(() -> apply(List.of(full(directory, extended()), old), true))
+                .hasMessageContaining("listing_item");
+    }
+
+    @Test
+    void appliesMetadataAfterItsParentsAndProtectsAgainstMassDeletion() throws Exception {
+        var rows = extended();
+        // 기존 키를 맞바꿔 행별 변경이 전체 교체 경로로 넘어가게 한다.
+        rows.put("vendor", "SELECT id, 'k' || (201 - id) AS code, parent FROM (" + ROWS + ")");
+        var counts = apply(List.of(full(directory, rows)), true);
+        db.commit();
+        assertThat(counts.get("metadata_fact")).isEqualTo(new Counts(200, 0, 0));
+        assertThat(query("SELECT name_evidence_id FROM common_mirror.listing_item WHERE id = 1"))
+                .isEqualTo("1");
+        var delta =
+                tar(
+                        directory,
+                        Map.of(
+                                "metadata_fact.upsert.parquet",
+                                "SELECT 1::BIGINT AS id, 'other' AS code, 2::BIGINT AS parent"));
+        new VendorTables(db, directory).apply(List.of(delta), false, 30, true);
+        db.commit();
+        assertThat(query("SELECT code FROM common_mirror.metadata_fact WHERE id = 1"))
+                .isEqualTo("other");
+        assertThatThrownBy(() ->
+                        new VendorTables(db, directory)
+                                .apply(List.of(delete("metadata_fact", 1, 200)), false, 30, true))
+                .hasMessageContaining("metadata_fact의 200행을 모두");
     }
 
     static Path tar(Path directory, Map<String, String> files) {

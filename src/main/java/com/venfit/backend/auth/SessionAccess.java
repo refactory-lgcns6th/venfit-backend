@@ -10,14 +10,19 @@ import com.venfit.backend.common.ToolRun;
 import java.text.ParseException;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
 
-/** ERP용 토큰은 부를 때마다 새로 받고 어디에도 저장하지 않는다. */
+/** ERP용 토큰은 같은 요청 안에서만 다시 쓰고, 다른 요청과 나누거나 저장하지 않는다. */
 @Component
 class SessionAccess implements Access {
+
+    private static final String READ_ONLY = "READ_ONLY";
 
     private final UUID tenantId;
 
@@ -51,6 +56,10 @@ class SessionAccess implements Access {
     @Override
     public String erpToken(boolean write) {
         Login login = login();
+        return once(kind(login, write), () -> exchange(login, write));
+    }
+
+    private String exchange(Login login, boolean write) {
         String token = login.tokens().access();
         // 요청을 처리하는 동안 로그인 토큰(5분)이 만료됐으면 갱신한다
         if (idp.verify(token).isEmpty()) {
@@ -69,12 +78,14 @@ class SessionAccess implements Access {
 
     @Override
     public String erpReadToken() {
-        return idp.erpReadToken();
+        return once(READ_ONLY, idp::erpReadToken);
     }
 
     @Override
     public String erpToken(ToolRun run) {
-        return run.automatic() ? erpReadToken() : logins.erpToken(run.actor());
+        return run.automatic()
+                ? erpReadToken()
+                : once(kind(run.actor()), () -> logins.erpToken(run.actor()));
     }
 
     @Override
@@ -83,15 +94,53 @@ class SessionAccess implements Access {
             // 우리가 방금 받아 쓴 토큰이라 서명은 다시 보지 않고 종류만 읽는다
             var claims = JWTParser.parse(refused).getJWTClaimsSet();
             if (!idp.registration().getClientId().equals(claims.getStringClaim("azp"))) {
-                return erpReadToken();
+                return again(READ_ONLY, idp::erpReadToken);
             }
             // 도구 요청에는 화면 로그인이 없으므로 거절된 토큰의 직원으로 다시 받는다
-            return current().isPresent()
-                    ? erpToken(Idp.canWrite(claims.getStringClaim("scope")))
-                    : logins.erpToken(claims.getStringClaim("empNo"));
+            Optional<Login> login = current();
+            if (login.isPresent()) {
+                boolean write = Idp.canWrite(claims.getStringClaim("scope"));
+                return again(kind(login.get(), write), () -> exchange(login.get(), write));
+            }
+            String empNo = claims.getStringClaim("empNo");
+            return again(kind(empNo), () -> logins.erpToken(empNo));
         } catch (ParseException e) {
             throw new IllegalArgumentException("ERP용 토큰이 아닙니다."); // 토큰이 로그에 남지 않게 원인을 붙이지 않는다
         }
+    }
+
+    private static String kind(Login login, boolean write) {
+        return "LOGIN/" + login.sessionId() + "/" + write;
+    }
+
+    private static String kind(String empNo) {
+        return "RUN/" + empNo;
+    }
+
+    /** 이 요청에서 이미 받은 같은 종류의 토큰이 있으면 그것을 쓴다. 요청 밖(배경 작업)에서는 매번 새로 받는다. */
+    private static String once(String kind, Supplier<String> issue) {
+        RequestAttributes request = RequestContextHolder.getRequestAttributes();
+        return request != null
+                        && request.getAttribute(name(kind), RequestAttributes.SCOPE_REQUEST)
+                                instanceof String token
+                ? token
+                : again(kind, issue);
+    }
+
+    /** 새로 받지 못해도 거절된 토큰을 다시 쓰지 않게 먼저 지운다. */
+    private static String again(String kind, Supplier<String> issue) {
+        RequestAttributes request = RequestContextHolder.getRequestAttributes();
+        if (request == null) {
+            return issue.get();
+        }
+        request.removeAttribute(name(kind), RequestAttributes.SCOPE_REQUEST);
+        String token = issue.get();
+        request.setAttribute(name(kind), token, RequestAttributes.SCOPE_REQUEST);
+        return token;
+    }
+
+    private static String name(String kind) {
+        return SessionAccess.class.getName() + "/" + kind;
     }
 
     /** 다른 요청이 이미 갱신했으면 그 토큰을 쓴다. */

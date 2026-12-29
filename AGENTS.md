@@ -15,10 +15,12 @@
    - 종류: `feat` `fix` `infra` `docs` `test` `refactor` `chore` `style`
 3. 커밋 메시지는 `종류 : 내용`. 콜론 앞뒤를 띄움.
 4. PR은 draft로 만듦. 제목은 이슈 제목과 같게 `종류 : [영역] 내용`. 본문은 org PR 템플릿 항목을 모두 채우고 `Closes #이슈번호`를 적음.
-5. draft 상태에서 CI 검사를 먼저 통과시킴. 통과하면 자기 에이전트로 `venfit-self-review` 스킬을 돌리고 지적을 반영함. 검사나 셀프 리뷰에서 걸리면 개발로 돌아감.
-6. 마지막 커밋까지 검사가 통과하고 셀프 리뷰가 끝나면 Ready for review로 바꾸고 리뷰어를 지정함(`CODEOWNERS`가 있으면 자동 지정).
-7. 리뷰 코멘트마다 작성자가 고쳐서 push하고, 어떻게 해결했는지(고치지 않으면 그 이유) 답글을 단 뒤 Resolve conversation을 누름. 답글 없이 닫지 않음.
-8. 코멘트가 모두 resolve되고 승인 1명을 받으면 작성자가 최신 `main`을 반영하고, 마지막 커밋의 검사 통과를 확인한 뒤 머지함.
+5. 개발 대화를 넘기지 않은 새 세션이나 새 서브에이전트 1개에서 `venfit-self-review` 스킬을 돌림. 결과는 GitHub 리뷰로, 차단·수정은 줄 코멘트로 남김. 리뷰용 에이전트는 판정만 하고 고치지 않음.
+6. 셀프 리뷰가 "리뷰 요청 가능"이고 CI가 통과하면 작성자가 직접 확인한 뒤 Ready for review로 바꾸고, 리뷰어를 지정하고 디스코드에서 태그함(`CODEOWNERS`가 있으면 자동 지정).
+7. 리뷰어는 코드를 보고 직접 Approve나 Request changes를 누름. 필요하면 먼저 자기 에이전트로 `venfit-review-pr` 스킬을 돌림. 끝나면 디스코드에서 작성자를 태그함.
+8. 수정이 필요하면 PR을 draft로 되돌리고, 개발용 에이전트가 고쳐서 push하고 줄 코멘트마다 답글을 닮(고치지 않으면 그 이유). 그다음 5번부터 다시 함. 두 번 고쳐도 지적이 남으면 에이전트는 멈추고 사용자에게 알림.
+   - 리뷰어의 코멘트는 작성자가 답글을 단 뒤 resolve함. 답글 없이 닫지 않음. 셀프 리뷰의 코멘트는 다음 셀프 리뷰가 해결을 확인하고 resolve함.
+   - 모두 resolve되고 승인 1명을 받으면 작성자가 최신 `main`을 반영하고, 마지막 커밋의 검사 통과를 확인한 뒤 머지함.
 9. 커밋·PR·댓글에 `Co-Authored-By`, `Generated with` 같은 자동 서명을 넣지 않음.
 10. 이슈·PR·커밋·댓글의 문장은 명사형(~함, ~음, 명사)으로 끝냄. 결론부터 적고 한 문장에 한 가지만 담음. 코드로 보이는 내용이나 배경을 길게 풀어 쓰지 않음.
 
@@ -27,10 +29,11 @@
 | 때 | 스킬 |
 |---|---|
 | 작업을 시작하거나 커밋·PR을 만들 때(1~4번) | `.agents/skills/venfit-open-pr/SKILL.md` |
-| draft PR의 CI가 통과했을 때, Ready for review로 바꾸기 전(5~6번) | `.agents/skills/venfit-self-review/SKILL.md` |
-| 리뷰 코멘트가 달렸을 때, 머지하기 전(7~8번) | `.agents/skills/venfit-resolve-review/SKILL.md` |
+| 본인 PR을 Ready for review로 바꾸기 전, 고친 뒤(5번). 새 세션이나 새 서브에이전트에서만 | `.agents/skills/venfit-self-review/SKILL.md` |
+| 다른 사람의 PR 검토를 에이전트에 맡길 때(7번, 선택) | `.agents/skills/venfit-review-pr/SKILL.md` |
+| "수정 필요"나 리뷰 코멘트를 받았을 때, 머지하기 전(8번) | `.agents/skills/venfit-resolve-review/SKILL.md` |
 
-PR과 연결된 이슈의 형식은 `pr-rules`, 셀프 리뷰 기록은 `self-review` 검사가 확인하며, 통과하지 않으면 머지되지 않음. 말투와 길이는 `pr-rules`가 경고만 표시함. `self-review`는 Ready for review인 PR만 보고, 기록한 커밋 뒤에 기준 브랜치만 합친 경우는 통과시킴.
+PR과 연결된 이슈의 형식은 `pr-rules`, 셀프 리뷰는 `self-review` 검사가 확인하며, 통과하지 않으면 머지되지 않음. 말투와 길이는 `pr-rules`가 경고만 표시함. `self-review`는 Ready for review인 PR만 보고, 작성자의 마지막 셀프 리뷰가 "리뷰 요청 가능"이어야 통과함. 그 뒤에 기준 브랜치만 합친 경우도 통과시킴. 셀프 리뷰를 올려도 다시 돌지 않으므로 Ready로 바꾸거나 Re-run함.
 
 ## 작업 범위
 

@@ -234,6 +234,12 @@ class ToolAccessTests {
     void unknownRunAndOtherLineAreNotFound() throws Exception {
         refused(call(UUID.randomUUID()), 404, "NOT_FOUND");
         UUID run = run("RUNNING", "P20101", LINE);
+        UUID otherTenant = run("RUNNING", "P20101", null);
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET tenant_id = '00000000-0000-4000-8000-0000000000c2' WHERE task_run_id = ?")
+                .param(otherTenant)
+                .update();
+        refused(call(otherTenant), 404, "NOT_FOUND");
         // 같은 담당자의 다른 품목행
         UUID second = secondLine();
         MockHttpServletRequestBuilder other =

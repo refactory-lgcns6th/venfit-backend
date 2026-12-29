@@ -84,6 +84,8 @@ class SignalPermissionTests extends RfqApiTest {
         login("A00001", Role.ADMIN);
         assertThat(change("NOT_SET").code()).isEqualTo("VALIDATION_FAILED");
         assertThat(write(PATH, null, Map.of()).code()).isEqualTo("VALIDATION_FAILED");
+        // 숫자를 순서로 읽어 동의로 저장하면 안 된다
+        assertThat(write(PATH, null, Map.of("status", 0)).code()).isEqualTo("VALIDATION_FAILED");
         assertThat(count(CHANGES)).isZero();
     }
 

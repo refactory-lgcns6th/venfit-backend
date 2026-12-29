@@ -8,6 +8,7 @@ import com.venfit.backend.common.Data;
 import com.venfit.backend.common.ErrorCode;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -36,12 +37,8 @@ class SignalPermission {
     private static final List<String> FIELDS =
             List.of("businessRegNo", "itemName", "specs", "evidenceKind", "baseMonth");
 
-    enum Decision {
-        APPROVED,
-        WITHDRAWN
-    }
-
-    record Change(@NotNull Decision status) {}
+    /** 열거형으로 받으면 숫자 0이 APPROVED로 읽힌다. */
+    record Change(@NotNull @Pattern(regexp = "APPROVED|WITHDRAWN") String status) {}
 
     record Changed(int version, String status, Instant decidedAt) {}
 
@@ -79,7 +76,7 @@ class SignalPermission {
     @Transactional
     public Data<Changed> change(@Valid @RequestBody Change request) {
         String admin = requireAdmin();
-        String status = request.status().name();
+        String status = request.status();
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         int changed =
                 jdbc.sql(

@@ -4,11 +4,13 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonRawValue;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.Data;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Page;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,6 +32,9 @@ class Notifications {
               AND (n.purchase_request_id IS NULL OR EXISTS (SELECT 1 FROM venfit.purchase_request p
                    WHERE p.purchase_request_id = n.purchase_request_id AND p.tenant_id = n.tenant_id AND p.buyer_emp_no = :buyer))
             """;
+
+    private static final String SELECT =
+            "SELECT n.notification_id, n.kind, n.message, n.target_ref::text AS target_ref, n.purchase_request_id, n.created_at, n.read_at FROM venfit.notification n WHERE ";
 
     private final Access access;
     private final JdbcClient jdbc;
@@ -57,11 +62,11 @@ class Notifications {
             @RequestParam(defaultValue = "false") boolean unreadOnly,
             @RequestParam(required = false) UUID cursor,
             @RequestParam(required = false) Integer limit) {
-        String buyer = buyer();
+        String buyer = buyer(access.currentUser());
         int size = Page.limit(limit);
         var rows =
                 jdbc.sql(
-                                "SELECT n.notification_id, n.kind, n.message, n.target_ref::text AS target_ref, n.purchase_request_id, n.created_at, n.read_at FROM venfit.notification n WHERE "
+                                SELECT
                                         + MINE
                                         + """
                                           AND (NOT :unreadOnly OR n.read_at IS NULL)
@@ -90,15 +95,26 @@ class Notifications {
                                         + " RETURNING n.read_at")
                         .param("id", notificationId)
                         .param("tenant", access.tenantId())
-                        .param("buyer", buyer())
+                        .param("buyer", buyer(access.currentUser()))
                         .query(Read.class)
                         .optional()
                         .orElseThrow(
                                 () -> new ApiException(ErrorCode.NOT_FOUND, "대상을 찾을 수 없습니다.")));
     }
 
-    private String buyer() {
-        var user = access.currentUser();
+    /** U-032가 되풀이해 읽는 최근 알림. 늦게 커밋된 것도 잡히게 조금 지난 것까지 준다. */
+    List<Notification> recent(String buyer) {
+        return jdbc.sql(
+                        SELECT
+                                + MINE
+                                + " AND n.created_at > now() - interval '5 minutes' ORDER BY n.created_at, n.notification_id")
+                .param("tenant", access.tenantId())
+                .param("buyer", buyer)
+                .query(Notification.class)
+                .list();
+    }
+
+    static String buyer(CurrentUser user) {
         if (!user.roles().contains(Role.BUYER)) {
             throw new ApiException(ErrorCode.FORBIDDEN, "구매 담당자만 할 수 있습니다.");
         }

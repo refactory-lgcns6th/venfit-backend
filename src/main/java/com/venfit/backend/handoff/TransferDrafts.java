@@ -742,7 +742,10 @@ public class TransferDrafts {
                 .list();
     }
 
-    /** 담당자가 뺀 업체를 빼고 모두 접수된 견적이 확인이 끝난 최신 유효 견적인지. 새 견적을 유지(U-066)하기로 했으면 그 견적은 상태와 관계없이 확인이 끝난 것으로 본다. */
+    /**
+     * 담당자가 뺀 업체를 빼고 모두 접수된 견적이 확인이 끝난 최신 유효 견적인지. 새 견적을 유지(U-066)하기로 했으면 그 견적은 상태와 관계없이 확인이 끝난 것으로
+     * 본다.
+     */
     static boolean settled(JdbcClient jdbc, List<ReceiptState> receipts, Set<UUID> buyerExcluded) {
         return jdbc.sql(
                         """

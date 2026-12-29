@@ -540,7 +540,9 @@ class TransferDraftTests {
     @Test
     void u129RefusesClosedOrDeletedLineWithoutNewVersionButAllowsHold() {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         var req =
                 new TransferDrafts.PatchDraftRequest(
                         List.of(new TransferDrafts.BuyerExclusion(setup.rv01(), "거래 조건 재검토")));

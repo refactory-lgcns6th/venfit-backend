@@ -30,17 +30,21 @@ public class ExposureTests {
         return String.join("[,. _]?", String.valueOf(value).split(""));
     }
 
-    /** 열을 고르지 않고 행 전체를 본다. 나중에 늘어난 열도 검사된다. */
-    public static void assertNotRecorded(JdbcClient jdbc, CapturedOutput output) {
+    /**
+     * 열을 고르지 않고 행 전체를 본다. 나중에 늘어난 열도 검사된다.
+     *
+     * @param filled 이 업무가 행을 남기는 표. 비어 있으면 검사가 헛돈 것이라 실패한다.
+     */
+    public static void assertNotRecorded(JdbcClient jdbc, CapturedOutput output, String... filled) {
         for (String table : List.of("work_record", "execution", "task_run")) {
-            assertThat(
-                            String.join(
-                                    "\n",
-                                    jdbc.sql("SELECT r::text FROM venfit." + table + " r")
-                                            .query(String.class)
-                                            .list()))
-                    .as(table)
-                    .doesNotContainPattern(SECRET);
+            var rows =
+                    jdbc.sql("SELECT r::text FROM venfit." + table + " r")
+                            .query(String.class)
+                            .list();
+            if (List.of(filled).contains(table)) {
+                assertThat(rows).as(table).isNotEmpty();
+            }
+            assertThat(String.join("\n", rows)).as(table).doesNotContainPattern(SECRET);
         }
         // 로그를 잡지 못한 채 통과하지 않게 한 줄을 찍어 확인한다.
         LoggerFactory.getLogger(ExposureTests.class).info("exposure-check");

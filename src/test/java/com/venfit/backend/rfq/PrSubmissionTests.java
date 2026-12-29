@@ -435,7 +435,10 @@ class PrSubmissionTests extends RfqApiTest {
                     default -> "REJECTED";
                 };
         assertThat(value("SELECT status FROM venfit.execution")).isEqualTo(status);
-        ExposureTests.assertNotRecorded(jdbc, output);
+        // 업무 기록과 작업 실행 기록은 등록이 끝나야 생긴다.
+        String[] all = {"work_record", "execution", "task_run"};
+        ExposureTests.assertNotRecorded(
+                jdbc, output, outcome.equals("REGISTERED") ? all : new String[] {"execution"});
 
         // 응답을 잃은 등록은 조회가 실패할 때와 찾았을 때도 기록과 로그를 남긴다.
         if (outcome.equals("LOST")) {
@@ -443,7 +446,7 @@ class PrSubmissionTests extends RfqApiTest {
             ADAPTER.prLookupDown = false;
             read(PR + "/submission");
             assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isEqualTo(1);
-            ExposureTests.assertNotRecorded(jdbc, output);
+            ExposureTests.assertNotRecorded(jdbc, output, all);
         }
     }
 

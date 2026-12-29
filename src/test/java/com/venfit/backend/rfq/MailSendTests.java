@@ -82,7 +82,7 @@ class MailSendTests extends RfqApiTest {
         // 결과 확인이 실패할 때 남는 내용도 본다.
         ADAPTER.result = "DOWN";
         reconcile(sent.path("executionId").asString());
-        ExposureTests.assertNotRecorded(jdbc, output);
+        ExposureTests.assertNotRecorded(jdbc, output, "work_record", "execution", "task_run");
     }
 
     @Test

@@ -460,7 +460,9 @@ class TransferReconcileTests {
                                                         draft.payloadHash()))))
                 .andExpect(status().isAccepted());
 
-        assertThat(sentQuoteBodies.getFirst()).contains(String.valueOf(ExposureTests.AMOUNT));
+        assertThat(sentQuoteBodies.getFirst())
+                .contains(String.valueOf(ExposureTests.AMOUNT))
+                .contains(String.valueOf(ExposureTests.UNIT_PRICE));
         assertThat(jdbc.sql("SELECT status FROM venfit.execution").query(String.class).single())
                 .isEqualTo(status);
         assertThat(
@@ -469,7 +471,8 @@ class TransferReconcileTests {
                                 .query(Integer.class)
                                 .single())
                 .isEqualTo(transferred);
-        ExposureTests.assertNotRecorded(jdbc, output);
+        // 견적 전송은 작업 실행 기록을 남기지 않는다.
+        ExposureTests.assertNotRecorded(jdbc, output, "work_record", "execution");
     }
 
     @Test

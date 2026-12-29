@@ -2021,6 +2021,46 @@ class TransferReconcileTests {
         assertThat(sentQuoteBodies.getLast()).contains("190000.00");
     }
 
+    /** ERP 접수가 다르거나 아직 모르는 업체의 새 견적은 유지할 수 없고, 열린 묶음에서 그 견적으로 정정해 끝낸다. */
+    @Test
+    void quoteOfAMismatchedVendorCannotBeKept() throws Exception {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        send(setup, "DONE");
+        UUID first = reply(setup.rv01(), 0);
+        confirm(first, setup.rv01(), 199000);
+        UUID draftId = draftOf(rehandoff(first, "d1".repeat(16), "REAPPLY", "사유"));
+        submissionOverrides.put(
+                "V01",
+                Map.of(
+                        "status",
+                        "RECEIVED",
+                        "receiptNo",
+                        "80000001",
+                        "revision",
+                        2,
+                        "content",
+                        Map.of("finalAmount", "1")));
+        assertThat(approve(draftId, "d2".repeat(16))).isEqualTo("CORRECTION_WAIT");
+        UUID second = reply(setup.rv01(), 1);
+        confirm(second, setup.rv01(), 190000);
+
+        assertThat(rehandoff(second, "d3".repeat(16), "KEEP", "사유").code())
+                .isEqualTo("TRANSFER_IN_PROGRESS");
+        String receipt = " WHERE quote_id = '" + first + "'";
+        jdbc.sql("UPDATE venfit.handoff_receipt SET status = 'UNKNOWN', matched = NULL" + receipt)
+                .update();
+        assertThat(rehandoff(second, "d4".repeat(16), "KEEP", "사유").code())
+                .isEqualTo("TRANSFER_IN_PROGRESS");
+        jdbc.sql("UPDATE venfit.handoff_receipt SET status = 'RECEIVED', matched = false" + receipt)
+                .update();
+        assertThat(postHandoff()).allMatch(q -> !"KEEP".equals(q.path("rehandoffDecision").asString()));
+
+        submissionOverrides.clear();
+        assertThat(exclude(draftId)).hasSize(1);
+        assertThat(approve(draftId, "d5".repeat(16))).isEqualTo("DONE");
+        assertThat(sentQuoteBodies.getLast()).contains("190000.00", "previous");
+    }
+
     /** 유지하기로 한 견적은 그 업체만 빠지고 다른 업체는 그대로 나간다. 추가 묶음으로도 보낼 수 없다. */
     @Test
     void keptQuoteOnlyDropsItsOwnVendor() throws Exception {

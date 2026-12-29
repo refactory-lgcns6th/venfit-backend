@@ -228,6 +228,11 @@ class PostHandoffQuotes {
                 if (before != null) {
                     return before;
                 }
+                if (correcting(line.lineId(), target.rfqVendorId())) {
+                    throw new ApiException(
+                            ErrorCode.TRANSFER_IN_PROGRESS,
+                            "ERP 접수를 정정하거나 확인하고 있는 업체입니다. 진행 중인 전송 묶음에서 새 견적으로 보내 주세요.");
+                }
                 keep(line.lineId(), entries(quoteId, key, hash, req, buyer));
                 return new DecisionResponse(quoteId, KEEP, null);
             });
@@ -254,6 +259,27 @@ class PostHandoffQuotes {
                             entries(quoteId, key, hash, req, buyer));
             return new DecisionResponse(quoteId, REAPPLY, draftId);
         });
+    }
+
+    /** 열린 묶음이 이 업체의 접수를 맞춰야 끝나는지. 이때 새 견적을 유지하면 보낼 견적이 없어 묶음을 끝낼 수 없다. */
+    private boolean correcting(UUID lineId, UUID rfqVendorId) {
+        return jdbc.sql(
+                        """
+                        SELECT EXISTS (SELECT 1 FROM venfit.draft o
+                                       WHERE o.purchase_request_line_id = :line AND o.tenant_id = :tenant AND o.kind = 'ERP_TRANSFER' AND o.status NOT IN ('DONE', 'CLOSED')
+                                         AND (o.context -> 'scopeVendorIds' IS NULL OR jsonb_exists(o.context -> 'scopeVendorIds', :vendor::text)))
+                           AND COALESCE((SELECT r.status <> 'RECEIVED' OR r.matched IS NOT TRUE FROM venfit.handoff_receipt r
+                                           JOIN venfit.draft_version dv ON dv.draft_version_id = r.draft_version_id
+                                           JOIN venfit.draft d ON d.draft_id = dv.draft_id
+                                         WHERE d.purchase_request_line_id = :line AND d.tenant_id = :tenant AND d.kind = 'ERP_TRANSFER'
+                                           AND r.rfq_vendor_id = :vendor AND r.status NOT IN ('REJECTED', 'FAILED')
+                                         ORDER BY d.created_at DESC, dv.version_no DESC, r.created_at DESC, r.handoff_receipt_id DESC LIMIT 1), false)\
+                        """)
+                .param("line", lineId)
+                .param("tenant", support.tenantId())
+                .param("vendor", rfqVendorId)
+                .query(Boolean.class)
+                .single();
     }
 
     private LineInfo lock(LineInfo line, String key, String buyer) {

@@ -174,7 +174,10 @@ class BriefingTests {
     @Test
     void lateRepliesWaitOnlyForADecision() {
         UUID vendor = vendor(rfq(), 1014, "NO_REPLY", "-1 hours");
-        classified(reply(vendor, null, "늦어서 죄송합니다"), "ACK");
+        // 분류하기 전에는 견적일 수 있어 보여 준다.
+        UUID unread = reply(vendor, null, "늦어서 죄송합니다");
+        assertThat(arrived()).isEqualTo(1);
+        classified(unread, "ACK");
         assertThat(arrived()).isZero();
         UUID late = quote(vendor, "196,000");
         assertThat(arrived()).isEqualTo(1);

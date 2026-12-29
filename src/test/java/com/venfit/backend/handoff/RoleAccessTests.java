@@ -223,6 +223,22 @@ class RoleAccessTests extends TenantIsolationTests {
         assertThat(ADAPTER.calls).isEmpty();
     }
 
+    @Test
+    void employeeWithoutRolesCanReadOnlyTheirOwnOperation() {
+        roles = Set.of();
+        String path = OPERATION.substring("GET ".length());
+
+        empNo = "P20101";
+        var own = callApi(HttpMethod.GET, path);
+        assertThat(own.status()).isEqualTo(200);
+        assertThat(own.data().path("operationId").asString()).isEqualTo(ids.get("operationId"));
+
+        empNo = "P20102";
+        var other = callApi(HttpMethod.GET, path);
+        assertThat(other.status()).isEqualTo(404);
+        assertThat(other.code()).isEqualTo("NOT_FOUND");
+    }
+
     /** U-001·U-002. 채널에 맞는 역할이 없으면 본인이어도 막는다. 반대 방향은 ChatTests가 본다. */
     @Test
     void roleMustMatchTheChannel() {

@@ -353,7 +353,7 @@ public class PrDrafts {
         // 비어 있던 품목명을 처음 채우는 것은 같은 품목의 보완이다
         boolean renamed = old != null && old.itemName() != null && !old.itemName().equals(itemName);
         JsonNode oldSpecs = old == null || old.specs() == null ? null : json.readTree(old.specs());
-        JsonNode specs = specs(sent.specs(), oldSpecs, renamed);
+        JsonNode specs = specs(sent.specs(), oldSpecs);
 
         // 품목명이나 규격이 바뀌면 이전 품목코드가, 수량이나 단위가 바뀌면 이전 환산값이 맞지 않는다
         boolean sameItem =
@@ -381,7 +381,7 @@ public class PrDrafts {
                             renamed ? null : unconfirmed.get(old.id()),
                             oldSpecs,
                             specs,
-                            specs(sent.specs(), null, true));
+                            specs(sent.specs(), null));
             unconfirmed.put(old.id(), specsLeft);
         }
         List<String> reconfirm =
@@ -457,11 +457,8 @@ public class PrDrafts {
                 .update();
     }
 
-    /**
-     * 답한 규격만 이름별로 더하거나 바꾼다. 빠진 규격과 빈 값은 확인된 값을 지우지 않는다. 품목이 바뀌면서 규격 값이 함께 오면 이름을 보낸 규격만 이어받고 나머지 이전
-     * 규격과 분류는 버린다.
-     */
-    private JsonNode specs(Specs sent, JsonNode old, boolean renamed) {
+    /** 답한 규격만 이름별로 더하거나 바꾼다. 빠진 규격과 빈 값은 품목이 바뀌어도 저장된 값을 지우지 않는다. */
+    private JsonNode specs(Specs sent, JsonNode old) {
         if (sent == null) {
             return old;
         }
@@ -476,19 +473,11 @@ public class PrDrafts {
         if (category.isEmpty() && answered.isEmpty()) {
             return old;
         }
-        Specs stored =
+        Specs base =
                 old == null || !old.isObject()
                         ? new Specs(null, null)
                         : json.treeToValue(old, Specs.class);
-        boolean replaced = renamed && !answered.isEmpty();
-        List<Spec> before =
-                stored.specList() == null
-                        ? List.of()
-                        : stored.specList().stream()
-                                .filter(s ->
-                                        !replaced
-                                                || !named(sent.specList(), s.specName()).isEmpty())
-                                .toList();
+        List<Spec> before = base.specList() == null ? List.of() : base.specList();
         // 같은 값을 다시 보내도 바뀐 것으로 보이지 않게 저장된 순서를 지킨다
         var merged = new ArrayList<Spec>();
         Stream.concat(before.stream(), answered.stream())
@@ -506,9 +495,7 @@ public class PrDrafts {
                 });
         var specs =
                 new Specs(
-                        category.isEmpty() && !replaced && stored.category() != null
-                                ? stored.category()
-                                : category,
+                        category.isEmpty() && base.category() != null ? base.category() : category,
                         merged);
         // 저장된 값과 비교할 수 있게 같은 모양으로 읽는다
         return json.readTree(json.writeValueAsString(specs));

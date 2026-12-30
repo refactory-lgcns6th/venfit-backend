@@ -307,20 +307,25 @@ class PrDraftsTests {
     }
 
     @Test
-    void valuesGivenWithTheNewItemNeedNoReconfirmation() {
+    void onlyValuesGivenWithTheNewItemNeedNoReconfirmation() {
         save(1, BOLT);
         save(
                 2,
                 change(
                         "\"itemName\":\"너트\",\"requestedQty\":7,\"requestedUom\":\"BOX\",\"specs\":{\"specList\":[{\"specName\":\"호칭\",\"unit\":\"mm\",\"value\":10}]}"));
+        // 답하지 않은 재질은 지우지 않고 재확인으로 남긴다
+        assertThat(specs(1)).contains("SUS304", "체결");
+        assertThat(unconfirmed(1)).isEqualTo("{\"재질\": [\"categorical\"]}");
+        assertThat(reconfirm(1)).isEqualTo("{specs}");
+        save(3, specList("{\"specName\":\"재질\",\"categorical\":\"황동\"}"));
         assertThat(reconfirm(1)).isEqualTo("{}");
         // 분류만 함께 오면 이전 규격은 그대로 남아 재확인할 값이다
-        save(3, change("\"itemName\":\"와셔\",\"specs\":{\"category\":[\"체결\"]}"));
+        save(4, change("\"itemName\":\"와셔\",\"specs\":{\"category\":[\"체결\"]}"));
         assertThat(specs(1)).contains("호칭", "10");
         assertThat(reconfirm(1)).isEqualTo("{specs,requestedQty,requestedUom}");
         // 값이 없던 항목은 재확인이 아니라 누락이다
-        save(4, VALVE);
-        save(5, VALVE.replace("밸브\"", "장갑\""));
+        save(5, VALVE);
+        save(6, VALVE.replace("밸브\"", "장갑\""));
         assertThat(reconfirm(2)).isEqualTo("{}");
         assertThat(line(2)).contains("|{specs,requestedQty,");
     }
@@ -465,7 +470,12 @@ class PrDraftsTests {
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20} | -",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"압력\",\"unit\":\"bar\",\"value\":8} | {\"specName\":\"압력\",\"minValue\":5},{\"specName\":\"압력\",\"value\":9} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20},{\"specName\":\"압력\",\"unit\":\"bar\",\"value\":9} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\",\"value\"]}",
-                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"압력\",\"unit\":\"bar\",\"value\":8} | {\"specName\":\"압력\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20} | {\"압력\":[\"maxValue\",\"unit\"]}"
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"압력\",\"unit\":\"bar\",\"value\":8} | {\"specName\":\"압력\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20} | {\"압력\":[\"maxValue\",\"unit\"]}",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"압력\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"압력\":[\"maxValue\",\"unit\"],\"재질\":[\"categorical\"]}",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"]}",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"구경\",\"value\":30} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"},{\"specName\":\"구경\",\"value\":30} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"],\"재질\":[\"categorical\"]}",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"압력\",\"unit\":\"MPa\"},{\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"]}",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"청동\"} | -"
             })
     void specsSentWithTheNewItemEndUpAsIfAnsweredLater(
             String stored, String answer, String merged, String left) {
@@ -473,7 +483,7 @@ class PrDraftsTests {
         String specs = "\"specs\":{\"specList\":[" + answer + "]}";
         String first =
                 change(
-                        "\"itemName\":\"펌프\",\"requestedQty\":3,\"requestedUom\":\"EA\",\"requestedDeliveryDate\":\"2027-01-20\",\"specs\":{\"specList\":["
+                        "\"itemName\":\"펌프\",\"requestedQty\":3,\"requestedUom\":\"EA\",\"requestedDeliveryDate\":\"2027-01-20\",\"specs\":{\"category\":[\"배관\"],\"specList\":["
                                 + stored
                                 + "]}");
         // 1번 행은 두 턴에 나눠, 2번 행은 한 번에 답한다
@@ -481,9 +491,10 @@ class PrDraftsTests {
         save(2, change(other));
         assertThat(save(3, change(specs), second(change(other + "," + specs)))).isEqualTo("200 4");
         for (int number : List.of(1, 2)) {
-            assertThat(json.readTree(specs(number)).path("specList"))
+            assertThat(json.readTree(specs(number)))
                     .as("규격 %d", number)
-                    .isEqualTo(json.readTree("[" + merged + "]"));
+                    .isEqualTo(
+                            json.readTree("{\"category\":[\"배관\"],\"specList\":[" + merged + "]}"));
             String record = unconfirmed(number);
             assertThat(record == null ? "-" : record.replace(" ", ""))
                     .as("미확인 %d", number)
@@ -508,29 +519,38 @@ class PrDraftsTests {
         }
     }
 
-    /** 답하지 않은 규격은 이름만 와도 이전 값이 미확인으로 남고, 이전 경계와 합친 범위가 뒤집히면 거절한다. */
     @Test
-    void specsNamedWithTheNewItemAreNeitherDroppedNorMergedIntoAReversedRange() {
+    void aCategorySentWithTheNewItemEndsUpAsIfSentLater() {
+        String item = "\"itemName\":\"밸브\"";
+        String specs =
+                "\"specs\":{\"category\":[\"배관\"],\"specList\":[{\"specName\":\"호칭\",\"value\":10}]}";
+        save(1, BOLT, second(BOLT));
+        save(2, change(item));
+        save(3, change(specs), second(change(item + "," + specs)));
+        assertThat(specs(1)).contains("배관", "SUS304").doesNotContain("체결").isEqualTo(specs(2));
+        assertThat(unconfirmed(1))
+                .isEqualTo("{\"재질\": [\"categorical\"], \"호칭\": [\"unit\"]}")
+                .isEqualTo(unconfirmed(2));
+        assertThat(line(1)).isEqualTo(line(2));
+        assertThat(reconfirm(1)).isEqualTo(reconfirm(2));
+    }
+
+    @Test
+    void aNewItemWithABoundPastTheOldRangeIsRejected() {
         String range = "{\"specName\":\"압력\",%s}";
-        String both = "\"itemName\":\"밸브\",\"specs\":{\"specList\":[%s]}";
-        save(
-                1,
-                specList(
-                        range.formatted("\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20")
-                                + ",{\"specName\":\"재질\",\"categorical\":\"황동\"}"));
+        save(1, specList(range.formatted("\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20")));
         save(2, change("\"itemName\":\"펌프\""));
         String before = all();
-        assertThat(save(3, change(both.formatted(range.formatted("\"minValue\":30")))))
+        String reversed = range.formatted("\"minValue\":30");
+        assertThat(
+                        save(
+                                3,
+                                change(
+                                        "\"itemName\":\"밸브\",\"specs\":{\"specList\":["
+                                                + reversed
+                                                + "]}")))
                 .isEqualTo("422 VALIDATION_FAILED");
         assertThat(all()).isEqualTo(before);
-        save(
-                3,
-                change(
-                        both.formatted(
-                                range.formatted("\"unit\":\"MPa\"")
-                                        + ",{\"specName\":\"재질\",\"categorical\":\"청동\"}")));
-        assertThat(unconfirmed(1)).isEqualTo("{\"압력\": [\"maxValue\", \"minValue\", \"unit\"]}");
-        assertThat(reconfirm(1)).isEqualTo("{specs}");
     }
 
     @Test

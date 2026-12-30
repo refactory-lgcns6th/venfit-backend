@@ -3,6 +3,7 @@ package com.venfit.crawler;
 import java.net.IDN;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.Arrays;
 import java.util.List;
 import org.apache.hc.client5.http.DnsResolver;
 
@@ -35,6 +36,9 @@ class PublicAddresses implements DnsResolver {
     /** IPv6은 이 대역만 공개 주소다. ::1, fc00::/7, fe80::/10, 64:ff9b::/96(NAT64)은 모두 밖에 있다. */
     private static final Range GLOBAL_IPV6 = new Range("2000::", 3);
 
+    /** 주소마다 연결 제한 시간을 새로 쓰므로 앞의 몇 개만 준다. */
+    static final int MAX_ADDRESSES = 3;
+
     static class Blocked extends UnknownHostException {}
 
     private final DnsResolver names;
@@ -56,7 +60,7 @@ class PublicAddresses implements DnsResolver {
                 throw new Blocked();
             }
         }
-        return addresses;
+        return Arrays.copyOf(addresses, Math.min(addresses.length, MAX_ADDRESSES));
     }
 
     @Override

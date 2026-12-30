@@ -2,25 +2,37 @@ package com.venfit.crawler;
 
 import com.venfit.crawler.ReadFailure.Reason;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.IDN;
+import java.net.Proxy;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.Charset;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.Semaphore;
 import org.apache.hc.client5.http.DnsResolver;
+import org.apache.hc.client5.http.SchemePortResolver;
 import org.apache.hc.client5.http.SystemDefaultDnsResolver;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.DefaultHttpClientConnectionOperator;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.client5.http.io.DetachedSocketFactory;
+import org.apache.hc.client5.http.io.HttpClientConnectionOperator;
+import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
+import org.apache.hc.client5.http.ssl.TlsSocketStrategy;
 import org.apache.hc.core5.concurrent.ComplexCancellable;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.HttpEntity;
+import org.apache.hc.core5.http.config.RegistryBuilder;
 import org.apache.hc.core5.util.Timeout;
 import org.springframework.stereotype.Component;
 
@@ -40,16 +52,39 @@ class PageReader implements AutoCloseable {
 
     private final CloseableHttpClient client;
 
+    /** 5MB 페이지 하나의 문서가 수백 MB를 쓰므로 한 번에 하나만 뽑는다. */
+    final Semaphore extraction = new Semaphore(1, true);
+
     PageReader() {
-        this(SystemDefaultDnsResolver.INSTANCE, PoolingHttpClientConnectionManagerBuilder.create());
+        this(
+                SystemDefaultDnsResolver.INSTANCE,
+                proxy -> new Socket(),
+                DefaultClientTlsStrategy.createDefault());
     }
 
-    PageReader(DnsResolver names, PoolingHttpClientConnectionManagerBuilder connections) {
+    PageReader(DnsResolver names, DetachedSocketFactory sockets, TlsSocketStrategy tls) {
+        var connections =
+                new PoolingHttpClientConnectionManagerBuilder() {
+                    @Override
+                    protected HttpClientConnectionOperator createConnectionOperator(
+                            SchemePortResolver ports,
+                            DnsResolver resolver,
+                            TlsSocketStrategy https) {
+                        return new DefaultHttpClientConnectionOperator(
+                                proxy -> open(sockets, proxy),
+                                ports,
+                                resolver,
+                                RegistryBuilder.<TlsSocketStrategy>create()
+                                        .register("https", https)
+                                        .build());
+                    }
+                };
         client =
                 HttpClients.custom()
                         .setConnectionManager(
                                 connections
                                         .setDnsResolver(new PublicAddresses(names))
+                                        .setTlsSocketStrategy(tls)
                                         .setMaxConnPerRoute(FetchLimit.MAX_ACTIVE)
                                         .setDefaultConnectionConfig(
                                                 ConnectionConfig.custom()
@@ -67,6 +102,14 @@ class PageReader implements AutoCloseable {
                         .disableCookieManagement()
                         .disableAuthCaching()
                         .build();
+    }
+
+    /** 주소마다 불린다. 취소가 소켓을 닫아도 HttpClient는 다음 주소로 넘어가므로 여기서 멈춘다. */
+    private static Socket open(DetachedSocketFactory sockets, Proxy proxy) throws IOException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedIOException();
+        }
+        return sockets.create(proxy);
     }
 
     Page read(URI at, ComplexCancellable connection) {
@@ -147,7 +190,7 @@ class PageReader implements AutoCloseable {
         }
     }
 
-    private static Page page(URI at, HttpEntity body) throws IOException {
+    private Page page(URI at, HttpEntity body) throws IOException {
         ContentType type = body == null ? null : ContentType.parseLenient(body.getContentType());
         String mime = type == null ? "" : type.getMimeType().toLowerCase(Locale.ROOT);
         if (!HTML.contains(mime) && !mime.equals("text/plain")) {
@@ -161,8 +204,21 @@ class PageReader implements AutoCloseable {
         return new Page(
                 at.toString(),
                 content,
-                PageText.of(content, HTML.contains(mime), type.getCharset()),
+                text(content, HTML.contains(mime), type.getCharset()),
                 Instant.now());
+    }
+
+    private String text(byte[] content, boolean html, Charset charset) {
+        try {
+            extraction.acquire(); // 시간이 다 되면 PageReads가 인터럽트한다
+        } catch (InterruptedException e) {
+            throw new ReadFailure(Reason.TIMEOUT);
+        }
+        try {
+            return PageText.of(content, html, charset);
+        } finally {
+            extraction.release();
+        }
     }
 
     @Override

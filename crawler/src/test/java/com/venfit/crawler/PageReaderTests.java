@@ -29,19 +29,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import org.apache.hc.client5.http.DnsResolver;
-import org.apache.hc.client5.http.SchemePortResolver;
-import org.apache.hc.client5.http.impl.io.DefaultHttpClientConnectionOperator;
-import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
-import org.apache.hc.client5.http.io.HttpClientConnectionOperator;
 import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
-import org.apache.hc.client5.http.ssl.TlsSocketStrategy;
 import org.apache.hc.core5.concurrent.ComplexCancellable;
-import org.apache.hc.core5.http.config.RegistryBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -143,6 +139,14 @@ class PageReaderTests {
     void refusesANameWithBothPublicAndInternalAddresses() {
         names("mixed.example", PUBLIC + ",10.0.0.5");
         assertThat(failure("http://mixed.example/")).isEqualTo(Reason.ADDRESS_BLOCKED);
+        assertThat(connected).isEmpty();
+    }
+
+    /** 앞의 몇 개로만 연결하지만 뒤에 있는 내부 주소도 확인한다. */
+    @Test
+    void refusesAnInternalAddressBehindManyPublicOnes() {
+        names("many.example", (PUBLIC + ",").repeat(20) + "10.0.0.5");
+        assertThat(failure("http://many.example/")).isEqualTo(Reason.ADDRESS_BLOCKED);
         assertThat(connected).isEmpty();
     }
 
@@ -257,6 +261,61 @@ class PageReaderTests {
                     }
                 });
         assertThat(failure("http://shop.example/endless")).isEqualTo(Reason.TOO_LARGE);
+    }
+
+    /** 다른 페이지의 본문 추출이 끝나지 않아도 기다리는 요청은 제한 시간에 끝나고 자리를 돌려준다. */
+    @Test
+    void waitingForTextExtractionKeepsTheDeadline() throws Exception {
+        serve("/a", "text/plain", new byte[] {'a'});
+        var slots = new Semaphore(0);
+        var reads = new PageReads(pages);
+        pages.extraction.acquire();
+        try {
+            var slot = new FetchLimit.Slot(slots, System.nanoTime() + 1_000_000_000L);
+            assertThat(
+                            catchThrowableOfType(
+                                            ReadFailure.class,
+                                            () -> reads.read("http://shop.example/a", slot))
+                                    .reason)
+                    .isEqualTo(Reason.TIMEOUT);
+            slot.release();
+            assertThat(slots.tryAcquire(1, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            pages.extraction.release();
+            reads.shutdown();
+        }
+        assertThat(read(pages, "http://shop.example/a").text()).isEqualTo("a");
+    }
+
+    /** 5MB보다 작지만 문서로 만들면 수백 MB에서 수 GB가 되는 페이지. */
+    @ParameterizedTest
+    @CsvSource({
+        "'', <b><p>",
+        "<p><b id=1><b id=2><b id=3><b id=4><b id=5><b id=6>, <p>x",
+        "'', <br a b c d e f g h>"
+    })
+    void refusesAPageWithTooManyElements(String start, String unit) {
+        serve(
+                "/tags",
+                "text/html",
+                (start + unit.repeat(400_000)).getBytes(StandardCharsets.UTF_8));
+        assertThat(failure("http://shop.example/tags")).isEqualTo(Reason.TOO_LARGE);
+    }
+
+    @Test
+    void readsALargeOrdinaryPage() {
+        String row = "<div class='item'><a href='/p/1'>알루미나 핀</a><span>99.5%</span></div>";
+        serve("/list", "text/html", row.repeat(60_000).getBytes(StandardCharsets.UTF_8));
+        assertThat(read(pages, "http://shop.example/list").text())
+                .startsWith("알루미나 핀99.5% 알루미나 핀99.5%")
+                .hasSizeGreaterThan(700_000);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"text/html", "text/html; charset=euc-kr"})
+    void readsAPageWithAByteOrderMark(String type) {
+        serve("/bom", type, "\uFEFF<p>세라믹</p>".getBytes(StandardCharsets.UTF_8));
+        assertThat(read(pages, "http://shop.example/bom").text()).isEqualTo("세라믹");
     }
 
     @Test
@@ -405,24 +464,12 @@ class PageReaderTests {
                         return host;
                     }
                 };
-        var connections =
-                new PoolingHttpClientConnectionManagerBuilder() {
-                    @Override
-                    protected HttpClientConnectionOperator createConnectionOperator(
-                            SchemePortResolver ports, DnsResolver resolver, TlsSocketStrategy tls) {
-                        return new DefaultHttpClientConnectionOperator(
-                                proxy -> new RecordingSocket(server.getAddress()),
-                                ports,
-                                resolver,
-                                RegistryBuilder.<TlsSocketStrategy>create()
-                                        .register("https", tls)
-                                        .build());
-                    }
-                };
-        if (trust != null) {
-            connections.setTlsSocketStrategy(new DefaultClientTlsStrategy(trust));
-        }
-        return new PageReader(names, connections);
+        return new PageReader(
+                names,
+                proxy -> new RecordingSocket(server.getAddress()),
+                trust == null
+                        ? DefaultClientTlsStrategy.createDefault()
+                        : new DefaultClientTlsStrategy(trust));
     }
 
     private class RecordingSocket extends Socket {

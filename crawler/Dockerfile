@@ -10,4 +10,5 @@ WORKDIR /app
 COPY --from=build /src/build/libs/app.jar app.jar
 USER 10001
 EXPOSE 8092
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-Djava.io.tmpdir=/tmp", "-jar", "app.jar"]
+# 512MB에서 동시 8건을 재면 힙 247MB에 전체 최대 424MB를 쓴다. 비율을 올리면 여유가 줄어든다
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=50", "-Djava.io.tmpdir=/tmp", "-jar", "app.jar"]

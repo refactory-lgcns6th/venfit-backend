@@ -11,6 +11,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -72,6 +73,11 @@ public class TempCommon {
                     throw new ApiException(ErrorCode.AUTH_REQUIRED, "로그인이 필요합니다.");
                 }
                 return user;
+            }
+
+            @Override
+            public Supplier<CurrentUser> liveUser() {
+                return this::currentUser;
             }
 
             @Override

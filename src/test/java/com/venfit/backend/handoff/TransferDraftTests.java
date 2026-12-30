@@ -380,7 +380,9 @@ class TransferDraftTests {
     void u129PatchesExclusionsPreservesAcrossT22RestoresOnEmptyChecksErrorsAuthAndConcurrency()
             throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // If-Match 불일치 -> 409 VERSION_MISMATCH
         var excludeV01 =
@@ -462,7 +464,9 @@ class TransferDraftTests {
         assertThat(hashV2).isNotEqualTo(v1.payloadHash());
 
         // T-22를 다시 불러도 담당자가 뺀 V01을 되살리지 않는다.
-        var afterT22 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var afterT22 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         assertThat(afterT22.versionNo()).isEqualTo(2);
         assertThat(afterT22.targets()).hasSize(2);
         assertThat(afterT22.excluded())
@@ -532,6 +536,55 @@ class TransferDraftTests {
                 .andExpect(status().isForbidden());
     }
 
+    /** ERP를 부르는 사이에 닫힌 행도 막는다. 보류는 수정을 허용하고 U-131에서 막는다. */
+    @Test
+    void u129RefusesClosedOrDeletedLineWithoutNewVersionButAllowsHold() {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var req =
+                new TransferDrafts.PatchDraftRequest(
+                        List.of(new TransferDrafts.BuyerExclusion(setup.rv01(), "거래 조건 재검토")));
+        String close = "UPDATE venfit.purchase_request_line SET closed_at = now()";
+
+        for (String[] change :
+                List.of(
+                        new String[] {
+                            close, "UPDATE venfit.purchase_request_line SET closed_at = NULL"
+                        },
+                        new String[] {
+                            "UPDATE venfit.purchase_request SET deleted_at = now()",
+                            "UPDATE venfit.purchase_request SET deleted_at = NULL"
+                        })) {
+            jdbc.sql(change[0]).update();
+            assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("LINE_CLOSED");
+            jdbc.sql(change[1]).update();
+        }
+        // ERP 삭제를 반영할 때처럼 묶음도 함께 닫는다. 읽는 사이에 닫힌 경우와 이미 닫힌 경우 모두 LINE_CLOSED가 먼저다
+        onSupplierLookup =
+                () -> {
+                    jdbc.sql(close).update();
+                    jdbc.sql("UPDATE venfit.draft SET status = 'CLOSED'").update();
+                };
+        assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("LINE_CLOSED");
+        assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("LINE_CLOSED");
+        assertThat(versions(v1.draftId())).isOne();
+
+        jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = NULL").update();
+        jdbc.sql("UPDATE venfit.draft SET status = 'APPROVAL_WAIT'").update();
+        jdbc.sql(HandoffTests.HOLD_LINE).update();
+        assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("OK");
+        assertThat(versions(v1.draftId())).isEqualTo(2);
+    }
+
+    private int versions(UUID draftId) {
+        return jdbc.sql("SELECT count(*) FROM venfit.draft_version WHERE draft_id = ?")
+                .param(draftId)
+                .query(Integer.class)
+                .single();
+    }
+
     private String patchOrCode(UUID draftId, String ifMatch, TransferDrafts.PatchDraftRequest req) {
         try {
             transferDrafts.patchForBuyer(draftId, ifMatch, req);
@@ -548,7 +601,9 @@ class TransferDraftTests {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
         // V01 미등록으로 1차 묶음 생성(V14, V16만 대상)
         REGISTERED.put("V01", false);
-        var firstDraft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var firstDraft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // 선정 전 -> 409 NOT_SELECTED
         var addV01 = new TransferDrafts.CreateAdditionalDraftRequest(List.of(setup.rv01()));
@@ -823,7 +878,8 @@ class TransferDraftTests {
     @Test
     void t22AfterSelectionReturns409AlreadySelectedEvenWhenDraftIsApprovalWait() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        transferDrafts.prepareForTool(
+                HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         jdbc.sql(
                         """
@@ -847,7 +903,9 @@ class TransferDraftTests {
     @Test
     void overlappingT22AndU129FailsWithVersionMismatchAndNeverRevivesBuyerExclusion() {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // 1) T-22가 v1을 읽고 A-05 조회 중일 때 U-129가 V01을 제외해 v2로 올리면 T-22는 409 VERSION_MISMATCH
         onSupplierLookup =
@@ -860,7 +918,10 @@ class TransferDraftTests {
                                                 new TransferDrafts.BuyerExclusion(
                                                         setup.rv01(), "제외"))));
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
-                        transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE))
+                        transferDrafts.prepareForTool(
+                                HandoffFixtures.TOOL_RUN,
+                                HandoffFixtures.LINE,
+                                HandoffFixtures.LINE))
                 .isInstanceOfSatisfying(
                         ApiException.class,
                         e ->
@@ -894,7 +955,11 @@ class TransferDraftTests {
                 .param(setup.rv16())
                 .update();
         onSupplierLookup =
-                () -> transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+                () ->
+                        transferDrafts.prepareForTool(
+                                HandoffFixtures.TOOL_RUN,
+                                HandoffFixtures.LINE,
+                                HandoffFixtures.LINE);
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
                         transferDrafts.patchForBuyer(
                                 v1.draftId(),
@@ -914,7 +979,9 @@ class TransferDraftTests {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
         REGISTERED.put("V01", false);
         REGISTERED.put("V16", false);
-        var firstDraft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var firstDraft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         jdbc.sql(
                         """
@@ -977,7 +1044,10 @@ class TransferDraftTests {
         HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
         omitPreflight = "V16";
         assertThatThrownBy(() ->
-                        transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE))
+                        transferDrafts.prepareForTool(
+                                HandoffFixtures.TOOL_RUN,
+                                HandoffFixtures.LINE,
+                                HandoffFixtures.LINE))
                 .isInstanceOfSatisfying(
                         ApiException.class,
                         e -> assertThat(e.code()).isEqualTo(ErrorCode.ERP_UNAVAILABLE));
@@ -993,7 +1063,9 @@ class TransferDraftTests {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
         // T-22: 후보 3건 모두에 대해 preflight 배치 1회 호출(N+1 없음)
         preflightCalls.set(0);
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         assertThat(v1.targets()).hasSize(3);
         assertThat(preflightCalls.get()).isEqualTo(1);
 

@@ -63,7 +63,7 @@ class HoldTests extends RfqApiTest {
 
     @BeforeEach
     void prepare() {
-        tasks = new AgentTasks(access, jdbc, transactions, json, agent);
+        tasks = new AgentTasks(access, jdbc, transactions, json, agent, "");
         finishes = new RunFinishes(jdbc, access);
     }
 
@@ -72,7 +72,7 @@ class HoldTests extends RfqApiTest {
     void resumesTheSameRunFromWhereItStopped() {
         UUID run = recommendation();
         tasks.startNext();
-        verify(agent).start(any(), any(), any(), any(), any(), eq(false));
+        verify(agent).start(any(), any(), any(), any(), any(), eq(false), any());
 
         var held = write(LINE_PATH + "/hold", key(), Map.of("reason", "규격 확인"));
         assertThat(held.status()).isEqualTo(200);
@@ -95,7 +95,7 @@ class HoldTests extends RfqApiTest {
         doThrow(new ResourceAccessException("시간 초과"))
                 .doNothing()
                 .when(agent)
-                .start(any(), any(), any(), any(), any(), eq(true));
+                .start(any(), any(), any(), any(), any(), eq(true), any());
         tasks.startNext();
         jdbc.sql("UPDATE venfit.task_run SET updated_at = now() - interval '301 seconds'").update();
         tasks.startNext();
@@ -109,7 +109,8 @@ class HoldTests extends RfqApiTest {
                         UUID.fromString(REQUEST),
                         UUID.fromString(LINE),
                         input,
-                        true);
+                        true,
+                        value("SELECT trace_id FROM venfit.task_run"));
 
         // 재개한 뒤에 멈췄다는 알림이 늦게 와도 다시 이어 간다
         for (int i = 0; i < 2; i++) { // 응답을 잃고 다시 알려도 같다
@@ -124,7 +125,8 @@ class HoldTests extends RfqApiTest {
                         UUID.fromString(REQUEST),
                         UUID.fromString(LINE),
                         input,
-                        true);
+                        true,
+                        value("SELECT trace_id FROM venfit.task_run"));
         finishes.finish(run, RunFinishes.Status.DONE, null);
         assertThat(count("eval_run WHERE status = 'DONE'")).isEqualTo(1);
     }
@@ -324,7 +326,7 @@ class HoldTests extends RfqApiTest {
                         })
                 .when(spied)
                 .sql(anyString());
-        new AgentTasks(access, spied, transactions, json, agent).startNext();
+        new AgentTasks(access, spied, transactions, json, agent, "").startNext();
         assertThat(once).isTrue();
         assertThat(state()).isEqualTo("PENDING/null");
         verifyNoInteractions(agent);
@@ -358,7 +360,7 @@ class HoldTests extends RfqApiTest {
         try {
             Path token = Files.writeString(directory.resolve("token"), "service");
             var real = new AgentRuns("http://127.0.0.1:" + server.getAddress().getPort(), token);
-            new AgentTasks(access, jdbc, transactions, json, real).stop(List.of(a, b));
+            new AgentTasks(access, jdbc, transactions, json, real, "").stop(List.of(a, b));
         } finally {
             server.stop(0);
         }

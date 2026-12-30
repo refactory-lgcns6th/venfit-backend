@@ -9,9 +9,12 @@ import com.venfit.backend.quote.QuoteExtractor.Field;
 import com.venfit.backend.quote.QuoteExtractor.Fields;
 import com.venfit.backend.quote.QuoteSupport.LineInfo;
 import com.venfit.backend.quote.QuoteSupport.Mismatch;
+import com.venfit.backend.rfq.Documents;
+import com.venfit.backend.rfq.ReplyCollector;
 import com.venfit.backend.rfq.RfqLines;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
@@ -95,6 +98,7 @@ public class Quotes {
     private final Tasks tasks;
     private final ObjectProvider<MailTexts> mailTextsProvider;
     private final ObjectProvider<QuoteExtractor> extractorProvider;
+    private final Documents documents;
     private final TransactionTemplate tx;
 
     Quotes(
@@ -103,12 +107,14 @@ public class Quotes {
             Tasks tasks,
             ObjectProvider<MailTexts> mailTextsProvider,
             ObjectProvider<QuoteExtractor> extractorProvider,
+            Documents documents,
             PlatformTransactionManager txManager) {
         this.jdbc = jdbc;
         this.support = support;
         this.tasks = tasks;
         this.mailTextsProvider = mailTextsProvider;
         this.extractorProvider = extractorProvider;
+        this.documents = documents;
         this.tx = new TransactionTemplate(txManager);
     }
 
@@ -346,6 +352,17 @@ public class Quotes {
 
     /** T-16: 견적 추출 및 코드 검증. */
     public ExtractResponse extract(UUID quoteId, ExtractRequest req, UUID headerLineId) {
+        return extract(quoteId, req, headerLineId, null, null, true);
+    }
+
+    /** markFailed가 거짓이면 추출하지 못해도 견적 상태를 바꾸지 않는다. 다시 가져간 작업인지는 부르는 쪽만 알 수 있다. */
+    ExtractResponse extract(
+            UUID quoteId,
+            ExtractRequest req,
+            UUID headerLineId,
+            UUID taskRunId,
+            String traceId,
+            boolean markFailed) {
         UUID tenantId = support.tenantId();
         QuoteContext ctx = loadContext(quoteId, tenantId);
         RfqLines.requireSameLine(headerLineId, ctx.lineId());
@@ -386,15 +403,24 @@ public class Quotes {
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE, "견적 추출기를 사용할 수 없습니다.");
         }
+        if (ctx.itemName() == null || ctx.itemName().isBlank()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "품목명이 없어 견적을 추출할 수 없습니다.");
+        }
 
         MailTexts mailTexts = mailTextsProvider.getIfAvailable();
         // 메일 원문은 CRLF, 추출기가 준 조각은 LF일 수 있어 줄바꿈을 맞춘다.
         String mailBody = lf(mailTexts == null ? null : mailTexts.body(ctx.mailMessageId()));
-        // shortcut: S3 문서 저장소 조회 이음매가 없어 mdStorageRef를 마크다운 원문으로 전달한다, 문서 저장소 연동 시 S3 조회로 교체
+        // shortcut: 저장해 둔 변환본이 없으면 mdStorageRef를 저장 위치가 아니라 마크다운 원문으로 본다, 변환을 모두 백엔드가 하게 되면
+        // 뺀다(#224)
         String markdown =
-                (req == null || req.mdStorageRef() == null || req.mdStorageRef().isBlank())
-                        ? null
-                        : lf(req.mdStorageRef());
+                source.mdRawDocId() != null
+                        ? lf(
+                                new String(
+                                        documents.content(source.mdRawDocId()),
+                                        StandardCharsets.UTF_8))
+                        : req == null || req.mdStorageRef() == null || req.mdStorageRef().isBlank()
+                                ? null
+                                : lf(req.mdStorageRef());
 
         if (!"CONVERTED".equals(ctx.convertStatus())
                 && (markdown == null || !markdown.contains("\n"))) {
@@ -404,10 +430,35 @@ public class Quotes {
                     List.of("mdStorageRef"));
         }
 
+        String itemCode =
+                ctx.erpItemCode() == null || ctx.erpItemCode().isBlank()
+                        ? null
+                        : ctx.erpItemCode().trim();
+        Object specs =
+                ctx.specs() == null
+                                || ctx.specs() instanceof Map<?, ?> m && m.isEmpty()
+                                || ctx.specs() instanceof List<?> l && l.isEmpty()
+                                || ctx.specs() instanceof String s && s.isBlank()
+                        ? null
+                        : ctx.specs();
+        var request =
+                new QuoteExtractor.Request(
+                        taskRunId,
+                        ctx.purchaseRequestId(),
+                        ctx.lineId(),
+                        mailBody,
+                        markdown,
+                        ctx.itemName().trim(),
+                        itemCode,
+                        specs);
+
         Extracted extracted;
         try {
-            extracted = extractor.extract(mailBody, markdown);
+            extracted = extractor.extract(request, traceId);
         } catch (RuntimeException e) {
+            if (!markFailed) {
+                throw e;
+            }
             tx.executeWithoutResult(status -> {
                 jdbc.sql(
                                 "SELECT 1 FROM venfit.purchase_request_line WHERE purchase_request_line_id = ? AND tenant_id = ? FOR UPDATE")
@@ -428,13 +479,12 @@ public class Quotes {
                         .update();
             });
             throw new ResponseStatusException(
-                    HttpStatus.SERVICE_UNAVAILABLE, "견적 추출 중 오류가 발생했습니다.");
+                    HttpStatus.SERVICE_UNAVAILABLE, "견적 추출 중 오류가 발생했습니다.", e);
         }
 
         rejectNulInExtracted(extracted);
         return tx.execute(txStatus ->
-                saveVerified(
-                        quoteId, tenantId, ctx, source.rawDocId(), mailBody, markdown, extracted));
+                saveVerified(quoteId, tenantId, ctx, source, mailBody, markdown, extracted));
     }
 
     /** U-070: 견적판 상세 조회. */
@@ -511,6 +561,33 @@ public class Quotes {
                                 new BlockedAttachment(
                                         firstString(a, "name"), firstString(a, "blockedReason")))
                         .toList());
+    }
+
+    /**
+     * 견적요청의 업체별 최신 견적판. 비교와 같이 기한 뒤 견적은 반영하기로 했을 때만 앞 견적을 대신하고, 순서는 회신을 받은 시각으로 본다. 다른 견적이 없으면 결정
+     * 대기나 거절한 견적도 보인다. PDF를 바꿔 대체한 판은 뺀다.
+     */
+    public List<QuoteDetail> latestByVendor(UUID rfqId) {
+        return jdbc
+                .sql(
+                        """
+                        SELECT (SELECT q.quote_id FROM venfit.quote q JOIN venfit.mail_message m ON m.mail_message_id = q.mail_message_id
+                                WHERE q.rfq_vendor_id = v.rfq_vendor_id AND NOT\
+                        """
+                                + QuoteComparisons.replaced("q")
+                                + """
+                                        ORDER BY (q.late_decision IS NULL OR q.late_decision = 'ACCEPTED') DESC, q.status <> 'SUPERSEDED' DESC,
+                                                 m.received_at DESC NULLS LAST, q.version_no DESC LIMIT 1) AS quote_id
+                                FROM venfit.rfq_vendor v
+                                WHERE v.rfq_id = ? AND v.tenant_id = ? AND EXISTS (SELECT 1 FROM venfit.quote q WHERE q.rfq_vendor_id = v.rfq_vendor_id)
+                                ORDER BY v.selected_at, v.vendor_id\
+                                """)
+                .params(rfqId, support.tenantId())
+                .query(UUID.class)
+                .list()
+                .stream()
+                .map(this::detail)
+                .toList();
     }
 
     /** U-128: 순서가 불분명한 업체의 최신 견적을 담당자가 확정한다. */
@@ -720,7 +797,25 @@ public class Quotes {
         if (before.isPresent()) {
             return before.get();
         }
-        LineInfo line = support.lockLineForQuoteChange(ref.lineId(), buyer.empNo());
+        // ERP 전송이 끝난 뒤 온 견적은 선정한 뒤에도 반영을 정해야 재반영(U-066)할 수 있다. ERP로 보낸 뒤에는 바꾸지 않는다.
+        boolean afterHandoff =
+                jdbc.sql(
+                                """
+                                SELECT NOT EXISTS (SELECT 1 FROM venfit.handoff_receipt r WHERE r.quote_id = q.quote_id AND r.status NOT IN ('REJECTED', 'FAILED')) AND\
+                                """
+                                        + ReplyCollector.afterHandoff(
+                                                "q.mail_message_id", "q.rfq_vendor_id")
+                                        + "FROM venfit.quote q WHERE q.quote_id = ?")
+                        .param(quoteId)
+                        .query(Boolean.class)
+                        .single();
+        LineInfo line;
+        if (afterHandoff) {
+            line = support.lockLine(ref.lineId(), buyer.empNo());
+            support.requireNotClosed(ref.lineId());
+        } else {
+            line = support.lockLineForQuoteChange(ref.lineId(), buyer.empNo());
+        }
         String vendorStatus =
                 jdbc.sql(
                                 "SELECT status FROM venfit.rfq_vendor WHERE rfq_vendor_id = ? AND tenant_id = ? FOR UPDATE")
@@ -789,7 +884,7 @@ public class Quotes {
                         key,
                         "reason",
                         req.reason()));
-        if (affectsVendor) {
+        if (affectsVendor && !afterHandoff) {
             tasks.enqueue(
                     new Tasks.TaskCommand(
                             "USER_ACTION",
@@ -1943,16 +2038,17 @@ public class Quotes {
             UUID quoteId,
             UUID tenantId,
             QuoteContext ctx,
-            UUID rawDocId,
+            Source source,
             String mailBody,
             String markdown,
             Extracted extracted) {
         // U-127·U-128·Handoffs와 같은 순서로 품목행을 먼저 잠근 뒤 업체를 잠근다.
-        jdbc.sql(
-                        "SELECT 1 FROM venfit.purchase_request_line WHERE purchase_request_line_id = ? AND tenant_id = ? FOR UPDATE")
-                .params(ctx.lineId(), tenantId)
-                .query(Integer.class)
-                .single();
+        boolean closed =
+                jdbc.sql(
+                                "SELECT closed_at IS NOT NULL FROM venfit.purchase_request_line WHERE purchase_request_line_id = ? AND tenant_id = ? FOR UPDATE")
+                        .params(ctx.lineId(), tenantId)
+                        .query(Boolean.class)
+                        .single();
         jdbc.sql(
                         "SELECT 1 FROM venfit.rfq_vendor WHERE rfq_vendor_id = ? AND tenant_id = ? FOR UPDATE")
                 .params(ctx.rfqVendorId(), tenantId)
@@ -1960,7 +2056,7 @@ public class Quotes {
                 .single();
 
         QuoteRow current = loadQuoteRow(quoteId, tenantId);
-        if (!Objects.equals(rawDocId, loadSource(quoteId, tenantId).rawDocId())) {
+        if (!Objects.equals(source.rawDocId(), loadSource(quoteId, tenantId).rawDocId())) {
             throw new ApiException(
                     ErrorCode.VALIDATION_FAILED,
                     "읽는 동안 담당자가 견적서 PDF를 바꿨습니다. 바뀐 PDF로 다시 추출해 주세요.",
@@ -1969,6 +2065,9 @@ public class Quotes {
         if (isExtracted(current.status())) {
             rejectReplaced(quoteId);
             return toExtractResponse(current);
+        }
+        if (closed) {
+            throw new ApiException(ErrorCode.LINE_CLOSED, "견적을 읽는 동안 종료된 품목행입니다.");
         }
 
         Fields mail = extracted == null ? null : extracted.mail();
@@ -2237,7 +2336,7 @@ public class Quotes {
                             delivery_date = ?, lead_time_days = ?, lead_time_basis = ?, delivery_raw = ?,
                             moq = ?, price_terms = ?, payment_terms = ?, valid_until = ?,
                             source_locations = ?::jsonb, field_status = ?::jsonb, missing_fields = ?, convert_status = 'CONVERTED',
-                            status = ?, is_latest = ?, updated_at = clock_timestamp()
+                            md_raw_doc_id = COALESCE(?::uuid, md_raw_doc_id), status = ?, is_latest = ?, updated_at = clock_timestamp()
                         WHERE quote_id = ? AND tenant_id = ?\
                         """)
                 .params(
@@ -2259,6 +2358,8 @@ public class Quotes {
                         support.toJson(sourceLocations),
                         support.toJson(fieldStatus),
                         missingFields.isEmpty() ? null : missingFields.toArray(String[]::new),
+                        // 읽는 동안 담당자가 같은 PDF를 다시 고르면 변환본 연결이 지워진다
+                        source.mdRawDocId(),
                         newStatus,
                         newIsLatest,
                         quoteId,
@@ -2598,7 +2699,9 @@ public class Quotes {
             boolean same =
                     ignoreCase
                             ? unit(mVal).equals(unit(pVal))
-                            : normalizeWs(mVal).equals(normalizeWs(pVal));
+                            : "priceTerms".equals(name)
+                                    ? priceTerms(mVal).equals(priceTerms(pVal))
+                                    : normalizeWs(mVal).equals(normalizeWs(pVal));
             if (!same) {
                 recordMismatch(
                         name, mVal, loc(mailField), pVal, loc(pdfField), fieldStatus, mismatches);
@@ -3045,6 +3148,14 @@ public class Quotes {
         return f == null ? null : f.location();
     }
 
+    /** "부가세 별도"와 "VAT별도"는 같은 조건이다. 무엇의 별도인지 없는 말과 소수점일 수 있는 숫자 사이 쉼표는 다르면 불일치로 남긴다. */
+    private static String priceTerms(String s) {
+        return s.toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s()\\[\\]:]", "")
+                .replaceAll("(?<!\\d),|,(?!\\d)", "")
+                .replaceAll("(부가가치세|부가세|vat)+", "vat");
+    }
+
     private static String normalizeWs(String s) {
         return s.trim().replaceAll("\\s+", " ");
     }
@@ -3096,7 +3207,7 @@ public class Quotes {
     private Source loadSource(UUID quoteId, UUID tenantId) {
         return jdbc.sql(
                         """
-                        SELECT q.raw_doc_id, q.mail_message_id, m.attachments::text AS attachments
+                        SELECT q.raw_doc_id, q.md_raw_doc_id, q.mail_message_id, m.attachments::text AS attachments
                         FROM venfit.quote q JOIN venfit.mail_message m ON m.mail_message_id = q.mail_message_id
                         WHERE q.quote_id = ? AND q.tenant_id = ?\
                         """)
@@ -3105,6 +3216,7 @@ public class Quotes {
                         new Source(
                                 rs.getObject("mail_message_id", UUID.class),
                                 rs.getObject("raw_doc_id", UUID.class),
+                                rs.getObject("md_raw_doc_id", UUID.class),
                                 attachments(rs.getString("attachments")).toList(),
                                 allowedPdfs(rs.getString("attachments")),
                                 blockedDocuments(rs.getString("attachments"))))
@@ -3384,6 +3496,7 @@ public class Quotes {
     private record Source(
             UUID mailMessageId,
             UUID rawDocId,
+            UUID mdRawDocId,
             List<Map<?, ?>> attachments,
             List<Map<?, ?>> pdfs,
             List<Map<?, ?>> blocked) {

@@ -1,6 +1,7 @@
 package com.venfit.backend.agentclient;
 
 import com.venfit.backend.common.Access;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -8,6 +9,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -62,18 +64,35 @@ class AgentTasks {
     private final TransactionTemplate tx;
     private final JsonMapper json;
     private final AgentRuns agent;
+    private final List<String> tasks;
 
     AgentTasks(
             Access access,
             JdbcClient jdbc,
             PlatformTransactionManager transactions,
             JsonMapper json,
-            AgentRuns agent) {
+            AgentRuns agent,
+            String runTasks) {
         this.access = access;
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(transactions);
         this.json = json;
         this.agent = agent;
+        this.tasks = allowedTasks(runTasks);
+    }
+
+    private static List<String> allowedTasks(String configured) {
+        if (configured == null || configured.isBlank()) {
+            return List.copyOf(INPUTS.keySet());
+        }
+        // 쉼표만 있는 설정이 "모든 작업"이 되지 않게 빈 이름도 모르는 이름으로 본다
+        List<String> selected =
+                Arrays.stream(configured.split(",", -1)).map(String::trim).distinct().toList();
+        List<String> unknown = selected.stream().filter(task -> !INPUTS.containsKey(task)).toList();
+        if (!unknown.isEmpty()) {
+            throw new IllegalArgumentException("AGENT_RUN_TASKS에 알 수 없거나 빈 작업이 있습니다: " + unknown);
+        }
+        return selected;
     }
 
     private record Start(
@@ -82,11 +101,17 @@ class AgentTasks {
             UUID purchaseRequestId,
             UUID purchaseRequestLineId,
             String payload,
+            String traceId,
             int attemptCount) {}
 
     @Scheduled(fixedDelay = 1000)
     void startNext() {
-        tx.execute(status -> next()).ifPresent(this::start);
+        tx.execute(status -> next())
+                .ifPresent(start -> {
+                    try (var ignored = MDC.putCloseable("trace_id", start.traceId())) {
+                        start(start);
+                    }
+                });
     }
 
     private Optional<Start> next() {
@@ -105,7 +130,7 @@ class AgentTasks {
                                 ORDER BY t.updated_at, t.task_run_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
                                 """)
                 .param("tenant", access.tenantId())
-                .param("tasks", List.copyOf(INPUTS.keySet()))
+                .param("tasks", tasks)
                 .query(UUID.class)
                 .optional()
                 .flatMap(this::claim);
@@ -115,12 +140,13 @@ class AgentTasks {
     private Optional<Start> claim(UUID taskRunId) {
         return jdbc.sql(
                         """
-                        UPDATE venfit.task_run t SET status = 'RUNNING', updated_at = now(), attempt_count = attempt_count + 1
-                        FROM venfit.purchase_request_line l JOIN venfit.purchase_request p USING (purchase_request_id)
-                        WHERE t.task_run_id = :run AND l.purchase_request_line_id = t.purchase_request_line_id
+                        UPDATE venfit.task_run t SET status = 'RUNNING', updated_at = now(), attempt_count = attempt_count + 1,
+                            trace_id = COALESCE(t.trace_id, replace(gen_random_uuid()::text, '-', ''))
+                        FROM venfit.purchase_request_line l JOIN venfit.purchase_request p USING (tenant_id, purchase_request_id)
+                        WHERE t.task_run_id = :run AND l.tenant_id = t.tenant_id AND l.purchase_request_line_id = t.purchase_request_line_id
                         """
                                 + NOT_HELD
-                                + "RETURNING t.task_run_id, t.task, p.purchase_request_id, t.purchase_request_line_id, t.payload::text AS payload, t.attempt_count")
+                                + "RETURNING t.task_run_id, t.task, p.purchase_request_id, t.purchase_request_line_id, t.payload::text AS payload, t.trace_id, t.attempt_count")
                 .param("run", taskRunId)
                 .query(Start.class)
                 .optional();
@@ -147,7 +173,9 @@ class AgentTasks {
                     start.purchaseRequestId(),
                     start.purchaseRequestLineId(),
                     input.retain(names),
-                    resume);
+                    resume,
+                    start.traceId());
+            log.info("에이전트 작업 시작 task={} task_run_id={}", start.task(), start.taskRunId());
             // 답이 오기 전에 T-34로 끝났으면 그대로 둔다
             jdbc.sql(
                             """
@@ -179,6 +207,7 @@ class AgentTasks {
         for (UUID taskRunId : taskRunIds) {
             try {
                 agent.stop(taskRunId, "BUYER_HOLD");
+                log.info("에이전트 작업 멈춤 task_run_id={}", taskRunId);
             } catch (RuntimeException e) {
                 log.warn(
                         "에이전트 멈춤 알림 실패 task_run_id={} reason={}",

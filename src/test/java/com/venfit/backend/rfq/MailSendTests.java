@@ -2,16 +2,22 @@ package com.venfit.backend.rfq;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.venfit.backend.ExposureTests;
 import com.venfit.backend.common.CurrentUser.Role;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 /** U-054, U-057, U-058 */
+@ExtendWith(OutputCaptureExtension.class)
 class MailSendTests extends RfqApiTest {
 
     @Test
@@ -54,6 +60,29 @@ class MailSendTests extends RfqApiTest {
         var view = read("/api/v1/mail-sends/" + first.data().path("executionId").asString()).data();
         assertThat(view.path("externalRef").asString()).isEqualTo("1");
         assertThat(view.path("approvalId")).isEqualTo(first.data().path("approvalId"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "SENT,SUCCEEDED",
+        "422 VALIDATION_FAILED,REJECTED",
+        "401 AUTH_REQUIRED,REJECTED",
+        "FAILED,FAILED",
+        "DROP,UNKNOWN",
+        "LOST,UNKNOWN"
+    })
+    void recordsAndLogsHaveNoTokenPriceOrMailBody(
+            String mode, String status, CapturedOutput output) {
+        ADAPTER.errorMessage = ExposureTests.ERP_TEXT;
+        ADAPTER.send = mode;
+        Draft draft = draft(request(1014L).getFirst(), "견적 요청", ExposureTests.MAIL_BODY);
+        var sent = approve(draft, key()).data();
+        assertThat(sent.path("status").asString()).isEqualTo(status);
+        assertThat(ADAPTER.sends().getFirst().body()).contains(ExposureTests.MAIL_BODY);
+        // 결과 확인이 실패할 때 남는 내용도 본다.
+        ADAPTER.result = "DOWN";
+        reconcile(sent.path("executionId").asString());
+        ExposureTests.assertNotRecorded(jdbc, output, "work_record", "execution", "task_run");
     }
 
     @Test

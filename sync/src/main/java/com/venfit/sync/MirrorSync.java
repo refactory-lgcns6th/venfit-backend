@@ -61,7 +61,12 @@ class MirrorSync {
     }
 
     /** 저장소에 마지막으로 반영한 묶음과 데이터셋 버전. */
-    private record Applied(long bundleVersion, long vendorVersion) {}
+    private record Applied(
+            long bundleVersion,
+            long vendorVersion,
+            long fullVersion,
+            String fullHash,
+            boolean withFacts) {}
 
     boolean run() {
         String traceId = UUID.randomUUID().toString().replace("-", "");
@@ -241,7 +246,15 @@ class MirrorSync {
             throw SyncException.central(
                     "이미 적용한 버전보다 옛 묶음이라 거부한다(적용 " + applied.bundleVersion() + ")");
         }
-        List<Manifest.Entry> entries = vendor.after(applied.vendorVersion());
+        // 전환 전의 기록은 기준 전체본이 없으므로 서명된 전체본부터 한 번 다시 확인한다.
+        if (applied.fullVersion() != 0
+                && vendor.full().version() <= applied.vendorVersion()
+                && (vendor.full().version() != applied.fullVersion()
+                        || !applied.fullHash().equals(vendor.full().sha256()))) {
+            throw SyncException.central("변경분의 기준 전체본이 적용 기록과 다르다");
+        }
+        List<Manifest.Entry> entries =
+                vendor.after(applied.fullVersion() == 0 ? 0 : applied.vendorVersion());
         boolean full = !entries.isEmpty() && entries.getFirst().equals(vendor.full());
         if (!entries.isEmpty()) {
             result.put("type", full ? "FULL" : "DELTA");
@@ -271,7 +284,8 @@ class MirrorSync {
                                                             .apply(
                                                                     files,
                                                                     full,
-                                                                    properties.maxDeletePercent());
+                                                                    properties.maxDeletePercent(),
+                                                                    applied.withFacts());
                                                 } catch (IOException e) {
                                                     throw new IllegalStateException(
                                                             "묶음 파일을 읽을 수 없다: "
@@ -279,7 +293,11 @@ class MirrorSync {
                                                 }
                                             });
             if (manifest.bundleVersion() > applied.bundleVersion() || !files.isEmpty()) {
-                saveApplied(tenantId, manifest, vendor.latest());
+                boolean withFacts =
+                        files.isEmpty()
+                                ? applied.withFacts()
+                                : tables.containsKey(VendorTables.FACTS);
+                saveApplied(tenantId, manifest, vendor, withFacts);
             }
             result.put("status", "DONE");
             result.put("stages", List.of(stage("DONE", manifest.bundleVersion(), null)));
@@ -299,15 +317,19 @@ class MirrorSync {
                         rows -> rows.next() ? rows.getString(1) : null,
                         APPLIED_KEY);
         if (value == null) {
-            return new Applied(0, 0);
+            return new Applied(0, 0, 0, "", false);
         }
         JsonNode json = JSON.readTree(value);
         return new Applied(
                 json.path("bundle_version").asLong(0),
-                json.path("datasets").path("vendor").asLong(0));
+                json.path("datasets").path("vendor").asLong(0),
+                json.path("vendor_full_version").asLong(0),
+                json.path("vendor_full_sha256").asString(""),
+                json.path("vendor_has_metadata").asBoolean(false));
     }
 
-    private void saveApplied(UUID tenantId, Manifest manifest, long vendorVersion) {
+    private void saveApplied(
+            UUID tenantId, Manifest manifest, Manifest.Dataset vendor, boolean withFacts) {
         String value =
                 JSON.writeValueAsString(
                         Map.of(
@@ -318,7 +340,13 @@ class MirrorSync {
                                 "applied_at",
                                 Instant.now().toString(),
                                 "datasets",
-                                Map.of("vendor", vendorVersion)));
+                                Map.of("vendor", vendor.latest()),
+                                "vendor_full_version",
+                                vendor.full().version(),
+                                "vendor_full_sha256",
+                                vendor.full().sha256(),
+                                "vendor_has_metadata",
+                                withFacts));
         jdbc.update(
                 """
                 INSERT INTO venfit.app_config (config_key, tenant_id, value, updated_by) VALUES (?, ?, ?::jsonb, 'mirror')

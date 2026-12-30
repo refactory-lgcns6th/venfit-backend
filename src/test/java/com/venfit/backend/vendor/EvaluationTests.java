@@ -355,12 +355,45 @@ class EvaluationTests extends RfqApiTest {
         }
         assertThat(save(1014, with("reasonEvidenceIds", List.of("7206"))).code())
                 .isEqualTo("EVIDENCE_REQUIRED");
-        // 어느 번호의 상태인지 모르므로 미확인 판정에만 쓴다
-        assertThat(saveJudgment("business_status", "UNKNOWN", "7207").status()).isEqualTo(200);
-        for (String verdict : List.of("MET", "UNMET")) {
-            assertThat(saveJudgment("business_status", verdict, "7207").code())
-                    .isEqualTo("EVIDENCE_REQUIRED");
-        }
+    }
+
+    /** 어느 번호의 것인지 모르므로 미확인 판정에만 쓴다. */
+    @ParameterizedTest
+    @CsvSource({
+        "business_no, 7204, MET",
+        "business_no, 7204, UNMET",
+        "business_status, 7207, MET",
+        "business_status, 7207, UNMET"
+    })
+    void undecidedNumberIsEvidenceOnlyForUnknown(String key, String id, String verdict) {
+        addSecondNumber();
+        assertThat(saveJudgment(key, "UNKNOWN", id).status()).isEqualTo(200);
+        assertThat(saveJudgment(key, verdict, id).code()).isEqualTo("EVIDENCE_REQUIRED");
+    }
+
+    @Test
+    void savedStatusAndEvidenceAreFromTheSameMoment() throws Exception {
+        CompletableFuture<Reply> late =
+                tx.execute(status -> {
+                    // 인증은 근거를 읽을 때만 쓰므로, 상태를 따로 먼저 읽으면 갱신 전 값이 남는다
+                    jdbc.sql("LOCK TABLE common_mirror.certification IN ACCESS EXCLUSIVE MODE")
+                            .update();
+                    var saving = saveUntilBlocked(body(1));
+                    jdbc.sql(
+                                    "UPDATE common_mirror.business_status SET status_name = '폐업자', checked_at = now() WHERE registration_no = '0000001014'")
+                            .update();
+                    bundle(102);
+                    return saving;
+                });
+        assertThat(late.get(10, TimeUnit.SECONDS).status()).isEqualTo(200);
+        assertThat(
+                        value(
+                                """
+                                SELECT concat_ws('/', c.biz_status, i ->> 'value', (i ->> 'checkedAt')::timestamptz = c.biz_status_as_of, e.source_versions ->> 'bundleVersion', c.exclusion_reason)
+                                FROM venfit.eval_candidate c JOIN venfit.eval_evidence e USING (eval_candidate_id) CROSS JOIN LATERAL jsonb_array_elements(e.snapshot -> 'items') i
+                                WHERE i ->> 'code' = 'business_status'
+                                """))
+                .isEqualTo("폐업자/폐업자/t/102/CLOSED");
     }
 
     @ParameterizedTest
@@ -1066,20 +1099,25 @@ class EvaluationTests extends RfqApiTest {
         CompletableFuture<Reply> late =
                 tx.execute(status -> {
                     assertThat(finish().status()).isEqualTo(200);
-                    var saving = CompletableFuture.supplyAsync(() -> save(1014, body(1)));
-                    // 이 트랜잭션이 막고 있는 연결은 위의 저장뿐이다
-                    Instant deadline = Instant.now().plusSeconds(10);
-                    while (!jdbc.sql(
-                                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid)))")
-                            .query(Boolean.class)
-                            .single()) {
-                        assertThat(saving).isNotDone();
-                        assertThat(Instant.now()).isBefore(deadline);
-                        Thread.onSpinWait();
-                    }
-                    return saving;
+                    return saveUntilBlocked(body(1));
                 });
         assertThat(late.get(10, TimeUnit.SECONDS).code()).isEqualTo("ACTION_NOT_ALLOWED");
         assertThat(count("eval_candidate")).isZero();
+    }
+
+    /** 지금 트랜잭션이 잡은 잠금을 기다릴 때까지 다른 연결에서 저장한다. */
+    private CompletableFuture<Reply> saveUntilBlocked(Object body) {
+        var saving = CompletableFuture.supplyAsync(() -> save(1014, body));
+        // 이 트랜잭션이 막고 있는 연결은 위의 저장뿐이다
+        Instant deadline = Instant.now().plusSeconds(10);
+        while (!jdbc.sql(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid)))")
+                .query(Boolean.class)
+                .single()) {
+            assertThat(saving).isNotDone();
+            assertThat(Instant.now()).isBefore(deadline);
+            Thread.onSpinWait();
+        }
+        return saving;
     }
 }

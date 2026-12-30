@@ -167,9 +167,9 @@ class PrDraftsTests {
         save(1, line.formatted("\"unit\":\"bar\",\"minValue\":10,\"maxValue\":20"));
         save(2, line.formatted("\"maxValue\":30"));
         assertThat(specs(1)).contains("\"minValue\": 10", "\"maxValue\": 30", "\"unit\": \"bar\"");
-        // 단위가 바뀌면 이전 경계와 섞지 않는다
-        save(3, line.formatted("\"unit\":\"MPa\",\"maxValue\":2"));
-        assertThat(specs(1)).contains("\"maxValue\": 2").doesNotContain("minValue");
+        // 단위가 바뀌면 두 경계를 모두 받는다
+        save(3, line.formatted("\"unit\":\"MPa\",\"minValue\":1,\"maxValue\":2"));
+        assertThat(specs(1)).contains("\"minValue\": 1", "\"maxValue\": 2", "\"unit\": \"MPa\"");
         save(4, line.formatted("\"value\":1"));
         assertThat(specs(1)).contains("\"value\": 1").doesNotContain("maxValue");
     }
@@ -462,11 +462,18 @@ class PrDraftsTests {
             value = {
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20} | {\"압력\":[\"maxValue\",\"unit\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"maxValue\":30} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":30} | {\"압력\":[\"minValue\",\"unit\"]}",
-                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"MPa\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"]}",
+                "{\"specName\":\"압력\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"압력\":[\"maxValue\",\"minValue\"]}",
+                "{\"specName\":\"압력\",\"value\":8} | {\"specName\":\"압력\",\"unit\":\"bar\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"value\":8} | {\"압력\":[\"value\"]}",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\" bar \"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"]}",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\" \",\"value\":\"\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"value\":8} | {\"specName\":\"압력\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5} | {\"압력\":[\"unit\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"value\":8} | {\"specName\":\"압력\",\"unit\":\"bar\",\"value\":8} | {\"압력\":[\"unit\"]}",
                 "{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"specName\":\"재질\",\"categorical\":\"청동\"} | -",
-                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"minValue\":5} | -",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"minValue\":2,\"maxValue\":3} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"minValue\":2,\"maxValue\":3} | -",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"minValue\":5} | -",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"value\":8} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"minValue\":5} | -",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"value\":2} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"value\":2} | -",
+                "{\"specName\":\"압력\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20} | {\"압력\":[\"maxValue\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20} | -",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"압력\",\"unit\":\"bar\",\"value\":8} | {\"specName\":\"압력\",\"minValue\":5},{\"specName\":\"압력\",\"value\":9} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20},{\"specName\":\"압력\",\"unit\":\"bar\",\"value\":9} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\",\"value\"]}",
@@ -474,7 +481,7 @@ class PrDraftsTests {
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"압력\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"압력\":[\"maxValue\",\"unit\"],\"재질\":[\"categorical\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"구경\",\"value\":30} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"},{\"specName\":\"구경\",\"value\":30} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"],\"재질\":[\"categorical\"]}",
-                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"압력\",\"unit\":\"MPa\"},{\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"]}",
+                "{\"specName\":\"압력\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"압력\",\"unit\":\"bar\"},{\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"압력\":[\"maxValue\",\"minValue\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"청동\"} | -"
             })
     void specsSentWithTheNewItemEndUpAsIfAnsweredLater(
@@ -516,6 +523,35 @@ class PrDraftsTests {
         } else {
             assertThat(request()).isEqualTo("ANSWER_WAIT 5");
             assertThat(submit(5)).isEqualTo("422 MISSING_REQUIRED");
+        }
+    }
+
+    /** 저장된 값의 뜻이 바뀌거나 어느 규격의 단위인지 모르는 답은, 품목이 바뀌었든 그대로든 거절하고 아무것도 바꾸지 않는다. */
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            quoteCharacter = '`',
+            value = {
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"minValue\":5}",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"maxValue\":2}",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"MPa\",\"minValue\":1}",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"MPa\"}",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"압력\",\"unit\":\"MPa\"},{\"specName\":\"재질\",\"categorical\":\"청동\"}",
+                "{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"압력\",\"unit\":\"bar\"}",
+                "{\"specName\":\"압력\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"압력\",\"value\":8} | {\"specName\":\"압력\",\"unit\":\"bar\"}",
+                "{\"specName\":\"압력\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"minValue\":5},{\"specName\":\"압력\",\"unit\":\"bar\"}"
+            })
+    void aUnitThatDoesNotFitTheStoredSpecIsRejected(String stored, String answer) {
+        String item = "\"itemName\":\"밸브\"";
+        String specs = "\"specs\":{\"specList\":[" + answer + "]}";
+        String first = change("\"itemName\":\"펌프\",\"specs\":{\"specList\":[" + stored + "]}");
+        save(1, first, second(first));
+        save(2, change(item));
+        String before = all();
+        for (String bad :
+                List.of(change(specs), second(change(specs)), second(change(item + "," + specs)))) {
+            assertThat(save(3, bad)).as(bad).isEqualTo("422 VALIDATION_FAILED");
+            assertThat(all()).isEqualTo(before);
         }
     }
 

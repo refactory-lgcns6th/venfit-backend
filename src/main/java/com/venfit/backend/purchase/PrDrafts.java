@@ -105,16 +105,40 @@ public class PrDrafts {
                             .noneMatch(node -> filled(node) && node.isContainer());
         }
 
-        /** 보내지 않은 단위와, 같은 단위의 범위에서 보내지 않은 쪽 경계는 저장된 값을 지킨다. */
+        /** 값 없이 단위만 보낸 답. */
+        private boolean unitOnly() {
+            return !answered() && text(unit) != null;
+        }
+
+        /** 보내지 않은 단위와 경계는 저장된 값을 지킨다. 남는 값의 단위가 다른 단위로 바뀌면 값의 뜻이 달라져 거절한다. */
         Spec over(Spec old) {
+            String oldUnit = old == null ? null : text(old.unit());
+            String newUnit = kept(text(unit), oldUnit);
+            boolean otherUnit = oldUnit != null && !oldUnit.equals(newUnit);
+            if (unitOnly()) {
+                if (old == null || otherUnit) {
+                    throw invalid("specs");
+                }
+                return new Spec(
+                        specName,
+                        newUnit,
+                        old.value(),
+                        old.minValue(),
+                        old.maxValue(),
+                        old.categorical());
+            }
             if (!wellFormed()) {
                 throw invalid("specs");
             }
-            String newUnit = kept(text(unit), old == null ? null : old.unit());
-            boolean sameRange =
-                    old != null && range() && old.range() && Objects.equals(newUnit, old.unit());
-            JsonNode min = kept(orNull(minValue), sameRange ? old.minValue() : null);
-            JsonNode max = kept(orNull(maxValue), sameRange ? old.maxValue() : null);
+            boolean bothRanges = old != null && range() && old.range();
+            if (bothRanges
+                    && otherUnit
+                    && (filled(old.minValue()) && !filled(minValue)
+                            || filled(old.maxValue()) && !filled(maxValue))) {
+                throw invalid("specs");
+            }
+            JsonNode min = kept(orNull(minValue), bothRanges ? old.minValue() : null);
+            JsonNode max = kept(orNull(maxValue), bothRanges ? old.maxValue() : null);
             BigDecimal low = number(min);
             BigDecimal high = number(max);
             // 물려받은 경계까지 합친 범위가 숫자이고 순서가 맞아야 한다
@@ -381,7 +405,7 @@ public class PrDrafts {
                             renamed ? null : unconfirmed.get(old.id()),
                             oldSpecs,
                             specs,
-                            specs(sent.specs(), null));
+                            json.valueToTree(new Specs(null, answers(sent.specs()))));
             unconfirmed.put(old.id(), specsLeft);
         }
         List<String> reconfirm =
@@ -457,6 +481,13 @@ public class PrDrafts {
                 .update();
     }
 
+    /** 값이나 단위를 보낸 규격. 둘 다 없으면 답하지 않은 것이다. */
+    private static List<Spec> answers(Specs sent) {
+        return sent == null || sent.specList() == null
+                ? List.of()
+                : sent.specList().stream().filter(s -> s.answered() || s.unitOnly()).toList();
+    }
+
     /** 답한 규격만 이름별로 더하거나 바꾼다. 빠진 규격과 빈 값은 품목이 바뀌어도 저장된 값을 지우지 않는다. */
     private JsonNode specs(Specs sent, JsonNode old) {
         if (sent == null) {
@@ -466,10 +497,7 @@ public class PrDrafts {
                 sent.category() == null
                         ? List.of()
                         : sent.category().stream().filter(c -> text(c) != null).toList();
-        List<Spec> answered =
-                sent.specList() == null
-                        ? List.of()
-                        : sent.specList().stream().filter(Spec::answered).toList();
+        List<Spec> answered = answers(sent);
         if (category.isEmpty() && answered.isEmpty()) {
             return old;
         }
@@ -486,6 +514,11 @@ public class PrDrafts {
                 .forEach(name -> {
                     List<Spec> olds = named(before, name);
                     List<Spec> news = named(answered, name);
+                    // 같은 이름이 여럿이면 어느 규격의 단위인지 알 수 없다
+                    if (news.stream().anyMatch(Spec::unitOnly)
+                            && (news.size() > 1 || olds.size() > 1)) {
+                        throw invalid("specs");
+                    }
                     for (int i = 0; i < news.size(); i++) {
                         merged.add(news.get(i).over(i < olds.size() ? olds.get(i) : null));
                     }
@@ -553,7 +586,7 @@ public class PrDrafts {
         left = common(left.isEmpty() ? all : left, parts(specs));
         left.forEach((name, parts) -> {
             if (named(specs, name).noneMatch(s -> has(entries(old), s))) {
-                parts.removeIf(part -> named(sent, name).allMatch(s -> s.has(part)));
+                parts.removeIf(part -> named(sent, name).allMatch(s -> Spec.filled(s.get(part))));
             }
         });
         left.values().removeIf(Set::isEmpty);

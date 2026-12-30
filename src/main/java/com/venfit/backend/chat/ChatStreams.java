@@ -6,6 +6,7 @@ import com.venfit.backend.chat.ChatTurns.Answer;
 import com.venfit.backend.chat.ChatTurns.Turn;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.purchase.PrDrafts.Draft;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -55,10 +56,17 @@ class ChatStreams {
             return;
         }
         var relay = new Relay(conversationId, turn, browser);
+        Draft draft = turn.draft();
         try {
             agent.send(
                     new AgentChat.Turn(
-                            turn.taskRunId(), conversationId, turn.turnId(), turn.channel(), text),
+                            turn.taskRunId(),
+                            conversationId,
+                            turn.turnId(),
+                            turn.channel(),
+                            text,
+                            draft == null ? null : draft.purchaseRequestId(),
+                            draft == null ? null : draft.versionNo()),
                     trace,
                     relay::accept);
             if (relay.completed) {

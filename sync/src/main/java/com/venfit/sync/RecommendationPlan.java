@@ -11,6 +11,7 @@ record RecommendationPlan(Step next, List<Manifest.Entry> datasetFiles) {
         INCOMPLETE,
         WAIT_FOR_AURORA,
         GRAPH_SYNC,
+        WAIT_FOR_GRAPH,
         ES_REINDEX,
         CURRENT
     }

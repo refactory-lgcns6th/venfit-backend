@@ -29,7 +29,9 @@
    bash .github/scripts/db-sql.sh --check
    ```
 
-   02·03·04를 시험용 Flyway 판본 `202612290001`부터 `202612290003`까지 순서대로 만든다. 생성한 SQL은 커밋하지 않는다. CI는 같은 도구의 `--pack`으로 만든 `TEST_DB_SQL`을 사용한다. 판본이 다르면 빌드 전에 중단한다.
+   02·03·04로 기존 판본 `202612290001`부터 `202612290003`까지 만들고 비공개 증분 `202612300001`을 이어서 넣는다. 기존 파일과 내용이 다르면 덮어쓰지 않고 중단한다. 생성한 SQL은 커밋하지 않는다.
+
+   CI는 같은 도구의 `--pack`으로 만든 `TEST_DB_SQL`을 사용한다. 공식 문서 반영 후 시크릿을 새 패키지로 교체한다. `--check`는 전환 중 기존 세 파일도 식별한다. 기존 패키지로 통과한 CI는 증분 적용을 검증하지 않는다.
 
 5. **빌드와 시험**: 시험은 `venfit_test`에 붙으므로 DB가 떠 있어야 한다. `SPRING_DATASOURCE_URL` 환경 변수를 만들어 두었다면 먼저 지운다. 남아 있으면 시험이 그 DB의 데이터를 바꾼다.
 
@@ -74,7 +76,7 @@
 ## 구매요청 등록 이벤트와 추천 시작
 
 - `PR_EVENTS_QUEUE_URL`에 `pr-events` 큐 URL을 설정하면 구매요청 등록 이벤트를 발행하고 받아 추천 작업을 등록한다. SQS는 AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
-- `AGENT_RUNS_ENABLED=true`면 등록된 작업(추천, 메일 초안, 견적 비교, 협상, 법률 검토)을 에이전트(R-02)에 넘긴다. 큐 URL이 없어도 켤 수 있다. 에이전트 주소는 `AGENT_API_URL`(`/agent/v1` 없이 주소만), 마운트된 서비스 계정 토큰 경로는 `AGENT_API_TOKEN_FILE`로 넣는다. 에이전트가 R-02를 받기 전에 켜면 작업이 실패로 끝난다. 끝났다는 알림은 도구 API T-34로 받는다.
+- `AGENT_RUNS_ENABLED=true`면 등록된 작업(추천, 메일 초안, 견적 비교, 협상, 법률 검토)을 에이전트(R-02)에 넘긴다. 큐 URL이 없어도 켤 수 있다. `AGENT_RUN_TASKS`에 작업 이름을 쉼표로 적어 넘길 작업만 고를 수 있고(예: `QUOTE_COMPARE`), 비워 두면 모두 넘긴다. 목록에 없는 작업은 `PENDING`으로 남고, 모르는 이름이 있으면 앱이 뜨지 않는다. 에이전트 주소는 `AGENT_API_URL`(`/agent/v1` 없이 주소만), 마운트된 서비스 계정 토큰 경로는 `AGENT_API_TOKEN_FILE`로 넣는다. 에이전트가 R-02를 받기 전에 켜면 작업이 실패로 끝난다. 끝났다는 알림은 도구 API T-34로 받는다.
 - `PHOENIX_TRACE_URL`은 Phoenix에서 실행 하나를 여는 주소의 앞부분이다. 업무 실행 상세(U-111)가 뒤에 `trace_id`를 붙여 `traceUrl`로 준다. 비우면 `traceUrl`만 빠진다.
 - 품목행별 추천 실행을 DB에 저장한 뒤 큐 메시지를 확인 처리한다. R-02 응답을 잃으면 같은 `taskRunId`로 시작을 다시 요청한다. 400·403·404·409·422는 바로, 그 밖의 실패는 5분 간격으로 5회 시도한 뒤 실행과 추천을 `FAILED`로 끝낸다.
 - 큐의 DLQ, 최대 수신 횟수 5회, DLQ 운영 알림은 인프라에서 설정한다. 이 처리기가 담당하지 않는 이벤트는 큐에 남긴다.
@@ -83,6 +85,11 @@
 
 - `DOCUMENTS_BUCKET`에 버킷 이름을 설정하면 S3에 저장하고, 첨부는 5분짜리 서명 URL로 302 응답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
 - 비워 두면 폴더(`venfit.files.dir`, 기본 `/tmp/venfit`)에 저장하고 백엔드가 직접 내려준다. 노트북에서만 쓴다.
+
+## 법령 검색
+
+- `TERM_EMBEDDING_MODEL_ID`에 Bedrock 임베딩 모델을 설정하면 T-19가 `legal_chunk`를 검색한다. 비워 두면 T-19만 503으로 답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
+- `TERM_EMBEDDING_DIMENSION`(기본 1024)은 저장된 벡터와 같아야 하며, 다르면 T-19만 503으로 답한다. 두 값은 `graph-sync`와 같게 둔다.
 
 ## 로그인
 
@@ -123,11 +130,22 @@
 |---|---|
 | `AGENT_API_URL` | 에이전트 주소(`/agent/v1` 없이). 없으면 앱은 뜨고 채팅만 503이다. `AGENT_RUNS_ENABLED=true`면 없을 때 앱이 뜨지 않는다 |
 | `AGENT_API_TOKEN_FILE` | 마운트된 서비스 계정 토큰 경로. 부를 때마다 다시 읽는다 |
+| `AGENT_RUN_TASKS` | `AGENT_RUNS_ENABLED=true`일 때 넘길 작업 이름(쉼표 구분, 예: `QUOTE_COMPARE`). 비우면 모든 작업을 넘기고, 모르는 이름이 있으면 앱이 뜨지 않는다 |
 
 - `bootTestRun`에서는 `AGENT_API_URL`이 없으면 시험 코드의 `MockAgent`가 답한다. 운영 이미지에는 들어가지 않는다.
 - 같은 `clientMessageId`를 다시 받으면 저장한 답변을 보낸다. 실패한 실행만 같은 `taskRunId`로 다시 시작한다.
 - 마지막 메시지(없으면 대화를 만든 때)에서 90일이 지난 대화는 410 `RETENTION_EXPIRED`다. 이미 받은 답변도 다시 주지 않는다. 구매 담당자의 품목별 대화는 만료하지 않는다.
 - 화면이 연결을 끊어도 답변은 끝까지 받아 저장한다. 답변 도중 에이전트가 실패하면 `turn.completed` 없이 끝난다.
+
+## 견적 추출
+
+등록된 `QUOTE_EXTRACT` 작업을 꺼내 PDF를 Markdown으로 변환(R-05)하고 견적 항목을 추출(R-04)한다. 기본값은 꺼짐이다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `QUOTE_EXTRACT_ENABLED` | `true`면 견적 추출 작업을 실행하고 변환기·추출기를 등록한다. 기본값 `false` |
+| `PDF_CONVERTER_URL` | PDF 변환 서비스 기본 주소(`/convert` 없이). `QUOTE_EXTRACT_ENABLED=true`일 때 필요하다 |
+| `PDF_CONVERTER_TOKEN_FILE` | PDF 변환 전용 서비스 계정 토큰 경로(`AGENT_API_TOKEN_FILE`과 별도). 호출할 때마다 다시 읽는다 |
 
 ## 도구 API
 
@@ -142,7 +160,9 @@
 
 ## DB 스키마
 
-스키마는 Flyway만 바꾼다. `src/main/resources/db/migration/`에 `V2__내용.sql`처럼 번호를 이어 새 파일을 더하면 앱이 뜰 때 한 번 적용된다. 이미 병합된 파일은 고치지 않는다(내용이 달라지면 앱이 뜨지 않는다). Hibernate는 엔티티와 테이블이 맞는지 확인만 한다(`ddl-auto=validate`).
+스키마는 Flyway만 바꾼다. 이미 적용된 파일은 고치지 않는다. 고객사 업무 DB의 비공개 증분은 기존 설치 이력보다 높은 번호로 추가한다. 시험용 리소스는 앱 이미지에 포함되지 않으므로 실제 적용 시에는 기존 Flyway 경로에 비공개 증분도 별도로 공급해야 한다. Hibernate는 엔티티와 테이블이 맞는지 확인만 한다(`ddl-auto=validate`).
+
+외부 설치 파일을 쓸 때는 고객사 전용 디렉터리에 기존 3개 판본과 후속 증분만 둔다. `SPRING_FLYWAY_LOCATIONS`에 `classpath:db/migration`과 이 디렉터리의 `filesystem:` 경로를 함께 지정한다. 중앙 DB 파일이 섞인 원본 폴더를 직접 지정하지 않는다.
 
 ## 이미지
 

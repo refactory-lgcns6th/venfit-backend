@@ -546,7 +546,7 @@ class HandoffTests {
                                 jdbc.sql(
                                                 """
                                                 INSERT INTO venfit.mail_message (tenant_id, direction, mailbox_id, message_id, rfq_vendor_id, sender, received_at, process_status)
-                                                SELECT tenant_id, 'IN', mailbox_id, ?, rfq_vendor_id, sender, now(), 'LINKED'
+                                                SELECT tenant_id, 'IN', mailbox_id, ?, rfq_vendor_id, sender, received_at + interval '1 second', 'LINKED'
                                                 FROM venfit.mail_message WHERE mail_message_id = (SELECT mail_message_id FROM venfit.quote WHERE quote_id = ?)\
                                                 """)
                                         .params("<" + UUID.randomUUID() + "@t>", setup.q14())
@@ -759,6 +759,35 @@ class HandoffTests {
         assertThat(callOrCode(() -> handoffs.selectAndApprove(HandoffFixtures.LINE, KEY_1, req)))
                 .isNotEqualTo("BUYER_HOLD");
         assertThat(sendCalls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void onlyTransfersChangedSinceTheApprovalNeedAnotherOne() {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var lines = List.of(HandoffFixtures.LINE);
+        jdbc.sql("UPDATE venfit.quote SET final_amount = final_amount + 1").update();
+        // 승인한 적이 없는 묶음
+        assertThat(handoffs.changedSinceApproval(lines)).isEmpty();
+        jdbc.sql("UPDATE venfit.quote SET final_amount = final_amount - 1").update();
+
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.approval (tenant_id, draft_version_id, decision, effect_status, approved_payload_hash, approver_emp_no, decided_at)
+                        SELECT tenant_id, draft_version_id, 'APPROVED', 'CONSUMED', payload_hash, 'P20101', now() FROM venfit.draft_version WHERE draft_id = ?\
+                        """)
+                .param(draft.draftId())
+                .update();
+        jdbc.sql("UPDATE venfit.draft SET status = 'CORRECTION_WAIT' WHERE draft_id = ?")
+                .param(draft.draftId())
+                .update();
+        assertThat(handoffs.changedSinceApproval(lines)).isEmpty();
+        jdbc.sql("UPDATE venfit.quote SET final_amount = final_amount + 1 WHERE rfq_vendor_id = ?")
+                .param(setup.rv14())
+                .update();
+        assertThat(handoffs.changedSinceApproval(lines)).containsExactly(draft.draftId());
     }
 
     @Test

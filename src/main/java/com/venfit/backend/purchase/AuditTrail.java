@@ -58,6 +58,8 @@ class AuditTrail {
                     "prev_quote_id",
                     "new_quote_id",
                     "quote_comparison_id",
+                    "eval_run_id",
+                    "round",
                     "raw_doc_id",
                     "previous_raw_doc_id",
                     "prev_approval_id",

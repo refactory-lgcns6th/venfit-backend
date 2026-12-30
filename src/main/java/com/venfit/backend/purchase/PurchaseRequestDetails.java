@@ -9,6 +9,7 @@ import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.Data;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Page;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.erpclient.ErpClient.PrDetail;
 import com.venfit.backend.rfq.RfqLines;
@@ -23,6 +24,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -135,6 +137,26 @@ class PurchaseRequestDetails {
             @JsonInclude(JsonInclude.Include.NON_NULL) Instant deletedAt,
             Instant asOf) {}
 
+    /** T-05 후보 한 건. */
+    record Candidate(UUID purchaseRequestId, String erpPrNo, List<String> itemNames) {}
+
+    /** T-05 상태. lines는 U-021 요청자 응답과 같다. */
+    record Status(
+            UUID purchaseRequestId, String erpPrNo, Stage stage, List<Line> lines, Instant asOf) {}
+
+    /** T-05 응답. 한 건이면 status만, 0건이거나 여러 건이면 candidates만 담는다. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record StatusResult(List<Candidate> candidates, Status status) {
+
+        static StatusResult of(Status status) {
+            return new StatusResult(null, status);
+        }
+
+        static StatusResult of(List<Candidate> candidates) {
+            return new StatusResult(candidates, null);
+        }
+    }
+
     /** 목록의 검색 조건. from과 to는 생성 시각의 한국 날짜이며 그날을 포함한다. */
     record Filter(boolean mine, String q, String prNo, Stage stage, LocalDate from, LocalDate to) {}
 
@@ -245,7 +267,7 @@ class PurchaseRequestDetails {
                 .single();
     }
 
-    /** 본인 요청도 담당 요청도 아니면 없는 것으로 답한다. */
+    /** 본인 요청도 담당 요청도 아니면 없는 것으로 답한다. 채팅만 하고 저장하지 않은 빈 초안도 없는 것이다. */
     Viewer viewer(UUID purchaseRequestId) {
         var user = reader();
         boolean requester = user.roles().contains(Role.REQUESTER);
@@ -253,7 +275,8 @@ class PurchaseRequestDetails {
         return jdbc.sql(
                         """
                         SELECT ? AND requester_emp_no = ? AS requester, ? AND COALESCE(buyer_emp_no = ?, false) AS buyer
-                        FROM venfit.purchase_request WHERE purchase_request_id = ? AND tenant_id = ?\
+                        FROM venfit.purchase_request p WHERE purchase_request_id = ? AND tenant_id = ?
+                          AND (status <> 'DRAFTING' OR EXISTS (SELECT 1 FROM venfit.purchase_request_line l WHERE l.purchase_request_id = p.purchase_request_id))\
                         """)
                 .params(
                         requester,
@@ -287,6 +310,23 @@ class PurchaseRequestDetails {
                                         AND r.purchase_request_line_id IS NOT DISTINCT FROM h.purchase_request_line_id
                                         AND r.work_record_id > h.work_record_id))\
             """;
+
+    /** 품목행 l(id)에 담당자가 고를 수 있는 추천 업체가 있는지. */
+    static final String SELECTABLE =
+            """
+            EXISTS (SELECT 1 FROM venfit.eval_run e JOIN venfit.eval_candidate c ON c.eval_run_id = e.eval_run_id
+                    WHERE e.purchase_request_line_id = l.id AND e.status = 'DONE' AND e.result = 'RECOMMENDED'
+                      AND c.status = 'RECOMMENDABLE' AND c.shown_round IS NOT NULL)\
+            """;
+
+    /** 품목행 l(id)의 견적요청 대상을 이미 확정했는지. */
+    static final String TARGET_CONFIRMED =
+            """
+            EXISTS (SELECT 1 FROM venfit.rfq r JOIN venfit.rfq_vendor v ON v.rfq_id = r.rfq_id
+                    WHERE r.purchase_request_line_id = l.id AND r.status = 'OPEN' AND v.status <> 'REMOVED' AND\s\
+            """
+                    + RfqTargets.CONFIRMED
+                    + ")";
 
     /**
      * 품목행 l과 그 단계 s.stage. 품목행마다 도달한 가장 앞선 단계. ERP 전송은 접수를 모두 확인해 끝난 묶음이 있고, 보낸 뒤 아직 끝나지 않은 묶음이 없을
@@ -325,9 +365,105 @@ class PurchaseRequestDetails {
                     + SLOWEST_FIRST
                     + " LIMIT 1)";
 
+    /** T-05(요청자). 검색 조건이 없으면 경로의 상태를, 있으면 본인 등록 요청에서 찾아 한 건이면 상태를, 아니면 후보를 준다. */
+    StatusResult requesterStatus(
+            ToolRun run, UUID headerPrId, UUID purchaseRequestId, String erpPrNo, String itemName) {
+        if (!headerPrId.equals(purchaseRequestId)) {
+            throw RfqLines.notFound();
+        }
+        Header pathHeader =
+                jdbc.sql(
+                                "SELECT erp_pr_no, status, erp_scope FROM venfit.purchase_request WHERE purchase_request_id = ? AND tenant_id = ? AND requester_emp_no = ?")
+                        .params(purchaseRequestId, access.tenantId(), run.actor())
+                        .query(Header.class)
+                        .optional()
+                        .orElseThrow(RfqLines::notFound);
+        String prNo = text("erpPrNo", erpPrNo);
+        String item = text("itemName", itemName);
+        if (prNo == null && item == null) {
+            return StatusResult.of(status(purchaseRequestId, pathHeader.erpPrNo()));
+        }
+        var found =
+                list(
+                                new CurrentUser(run.actor(), Set.of(Role.REQUESTER)),
+                                new Filter(true, item, prNo, null, null, null),
+                                null,
+                                null)
+                        .data();
+        if (found.size() == 1) {
+            Summary only = found.getFirst();
+            return StatusResult.of(status(only.purchaseRequestId(), only.erpPrNo()));
+        }
+        return StatusResult.of(
+                found.stream()
+                        .map(s -> new Candidate(s.purchaseRequestId(), s.erpPrNo(), s.itemNames()))
+                        .toList());
+    }
+
+    /** T-05(구매 담당자). 품목행의 구매요청 상태만 준다. 검색 조건은 받지 않는다. */
+    StatusResult buyerStatus(
+            ToolRun run,
+            UUID headerLineId,
+            UUID purchaseRequestId,
+            String erpPrNo,
+            String itemName) {
+        boolean matches =
+                jdbc.sql(
+                                """
+                                SELECT EXISTS (
+                                    SELECT 1 FROM venfit.purchase_request_line l
+                                    JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
+                                    JOIN venfit.conversation c ON c.tenant_id = l.tenant_id AND c.purchase_request_line_id = l.purchase_request_line_id
+                                    JOIN venfit.chat_message m ON m.tenant_id = c.tenant_id AND m.conversation_id = c.conversation_id
+                                    JOIN venfit.task_run t ON t.tenant_id = m.tenant_id AND t.chat_message_id = m.chat_message_id
+                                    WHERE l.tenant_id = ? AND l.purchase_request_line_id = ?
+                                      AND l.purchase_request_id = ? AND p.tenant_id = l.tenant_id
+                                      AND p.buyer_emp_no = ? AND c.emp_no = p.buyer_emp_no AND c.channel = 'BUYER'
+                                      AND t.task_run_id = ? AND t.task = 'CHAT' AND t.start_kind = 'CHAT_TURN')\
+                                """)
+                        .params(
+                                access.tenantId(),
+                                headerLineId,
+                                purchaseRequestId,
+                                run.actor(),
+                                run.taskRunId())
+                        .query(Boolean.class)
+                        .single();
+        if (!matches) {
+            throw RfqLines.notFound();
+        }
+        String prNo = text("erpPrNo", erpPrNo);
+        String item = text("itemName", itemName);
+        var extra = new ArrayList<String>();
+        if (prNo != null) {
+            extra.add("erpPrNo");
+        }
+        if (item != null) {
+            extra.add("itemName");
+        }
+        if (!extra.isEmpty()) {
+            throw new ApiException(ErrorCode.INVALID_QUERY, "검색 조건을 확인해 주세요.", extra);
+        }
+        return StatusResult.of(status(purchaseRequestId, header(purchaseRequestId).erpPrNo()));
+    }
+
+    private Status status(UUID purchaseRequestId, String erpPrNo) {
+        Instant asOf = Instant.now();
+        Lines lines = lines(purchaseRequestId);
+        return new Status(
+                purchaseRequestId,
+                erpPrNo,
+                lines.stage(),
+                lines.lines().stream().map(BuyerLine::line).toList(),
+                asOf);
+    }
+
     /** U-020. 등록된 적이 있는 구매요청을 최근에 만든 순서로 준다. 볼 수 없는 것은 조건에서 빠진다. */
     Page<Summary> list(Filter filter, String cursor, Integer limit) {
-        var user = reader();
+        return list(reader(), filter, cursor, limit);
+    }
+
+    private Page<Summary> list(CurrentUser user, Filter filter, String cursor, Integer limit) {
         int size = Page.limit(limit);
         Cursor after = StringUtils.hasText(cursor) ? Cursor.parse(cursor) : null;
         String until = null;
@@ -405,6 +541,13 @@ class PurchaseRequestDetails {
 
     private static String text(String value) {
         return StringUtils.hasText(value) ? value.strip() : null;
+    }
+
+    private static String text(String field, String value) {
+        if (value != null && value.indexOf('\0') >= 0) {
+            throw invalid(field);
+        }
+        return text(value);
     }
 
     private static String startOfDay(String field, LocalDate date) {
@@ -515,19 +658,19 @@ class PurchaseRequestDetails {
                                 action AS (
                                     SELECT 1 AS step, 'SELECT_RFQ_TARGET' AS type, l.id AS target, l.id, l.line_no, NULL::timestamptz AS created_at
                                     FROM line l
-                                    WHERE l.open AND NOT l.selected
-                                      AND EXISTS (SELECT 1 FROM venfit.eval_run e JOIN venfit.eval_candidate c ON c.eval_run_id = e.eval_run_id
-                                                  WHERE e.purchase_request_line_id = l.id AND e.status = 'DONE' AND e.result = 'RECOMMENDED'
-                                                    AND c.status = 'RECOMMENDABLE' AND c.shown_round IS NOT NULL)
-                                      AND NOT EXISTS (SELECT 1 FROM venfit.rfq r JOIN venfit.rfq_vendor v ON v.rfq_id = r.rfq_id
-                                                      WHERE r.purchase_request_line_id = l.id AND r.status = 'OPEN' AND v.status <> 'REMOVED' AND\s\
+                                    WHERE l.open AND NOT l.selected AND\s\
                                 """
-                                + RfqTargets.CONFIRMED
+                                + SELECTABLE
+                                + " AND NOT "
+                                + TARGET_CONFIRMED
                                 + """
-                                )
+
                                     UNION ALL
-                                    SELECT CASE kind WHEN 'NEGO_TARGET' THEN 3 WHEN 'ERP_TRANSFER' THEN 5 ELSE 2 END,
-                                           CASE kind WHEN 'NEGO_TARGET' THEN 'APPROVE_NEGOTIATION_TARGET' WHEN 'ERP_TRANSFER' THEN 'APPROVE_ERP_TRANSFER' ELSE 'APPROVE_MAIL' END,
+                                    SELECT CASE kind WHEN 'NEGO_TARGET' THEN 3 WHEN 'ERP_TRANSFER' THEN 5 ELSE 2 END,\s\
+                                """
+                                + Approvals.ACTION
+                                + """
+                                ,
                                            CASE kind WHEN 'NEGO_TARGET' THEN draft_version_id ELSE draft_id END, id, line_no, created_at
                                     FROM waiting
                                     UNION ALL

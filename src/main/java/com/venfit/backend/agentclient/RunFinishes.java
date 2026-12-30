@@ -62,16 +62,30 @@ class RunFinishes {
             int length = reason.codePointCount(0, reason.length());
             reason = reason.substring(0, reason.offsetByCodePoints(0, Math.min(length, 500)));
         }
+        if ("BUYER_HOLD".equals(reason) && status == Status.STOPPED) {
+            return held(taskRunId);
+        }
+        if (status == Status.DONE) {
+            // 아래에서 추천 완료를 품목행에 남긴다. 보류처럼 품목행, 실행 순서로 잠가야 서로 기다리지 않는다
+            jdbc.sql(
+                            "SELECT 1 FROM venfit.purchase_request_line l JOIN venfit.task_run t USING (purchase_request_line_id) WHERE t.tenant_id = ? AND t.task_run_id = ? FOR NO KEY UPDATE OF l")
+                    .params(access.tenantId(), taskRunId)
+                    .query(Integer.class)
+                    .list();
+        }
         int changed =
                 jdbc.sql(
                                 """
-                                UPDATE venfit.task_run SET status = :status,
+                                UPDATE venfit.task_run t SET status = :status,
                                     stop_reason = CASE WHEN :status = 'STOPPED' THEN :reason::text END,
                                     result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END,
                                     started_at = COALESCE(started_at, now()), ended_at = now(), updated_at = now()
-                                WHERE tenant_id = :tenant AND task_run_id = :id AND status = 'RUNNING'
-                                  AND start_kind <> 'CHAT_TURN' -- 채팅은 R-01의 응답으로 끝난다
-                                """)
+                                WHERE t.tenant_id = :tenant AND t.task_run_id = :id AND t.start_kind <> 'CHAT_TURN' -- 채팅은 R-01의 응답으로 끝난다
+                                  -- 보류와 엇갈려 완료한 실행은 여기서 끝낸다. 실패는 보류로 도구가 막혀 난 것일 수 있어 받지 않고 재개를 기다린다
+                                  AND (t.status = 'RUNNING' OR (:status = 'DONE' AND ((t.status = 'STOPPED' AND t.stop_reason = 'BUYER_HOLD') OR (t.status = 'PENDING' AND t.payload -> 'resume' = 'true'))))
+                                  AND NOT \
+                                """
+                                        + AgentTasks.RESTARTED)
                         .param("status", status.name())
                         .param("reason", reason)
                         .param("tenant", access.tenantId())
@@ -80,9 +94,53 @@ class RunFinishes {
         if (changed == 1) {
             cleanUp(jdbc, taskRunId);
         } else if (!new Ended(status.name(), reason).equals(ended(taskRunId))) {
-            throw new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "끝낼 수 있는 실행이 아닙니다.");
+            throw notEnded();
         }
         return new Finished(taskRunId, status);
+    }
+
+    /** 보류로 멈췄다는 알림. 이어서 할 실행이라 정리하지 않고, 이미 재개했으면 다시 대기시킨다. R-02는 실행 중인 것을 새로 시작하지 않는다. */
+    private Finished held(UUID taskRunId) {
+        int changed =
+                jdbc.sql(
+                                """
+                                UPDATE venfit.task_run t SET status = CASE WHEN h.held THEN 'STOPPED' ELSE 'PENDING' END, stop_reason = CASE WHEN h.held THEN 'BUYER_HOLD' END,
+                                    ended_at = CASE WHEN h.held THEN now() END, started_at = CASE WHEN h.held THEN COALESCE(t.started_at, now()) END,
+                                    payload = CASE WHEN h.held THEN t.payload ELSE t.payload || '{"resume": true}' END, updated_at = now()
+                                FROM (SELECT l.purchase_request_line_id, \
+                                """
+                                        + AgentTasks.HELD
+                                        + """
+                                         AS held FROM venfit.purchase_request_line l JOIN venfit.purchase_request p USING (purchase_request_id)) h
+                                        WHERE t.tenant_id = :tenant AND t.task_run_id = :id AND t.status = 'RUNNING' AND t.task IN (:tasks)
+                                          AND h.purchase_request_line_id = t.purchase_request_line_id
+                                          AND NOT \
+                                        """
+                                        + AgentTasks.RESTARTED)
+                        .param("tenant", access.tenantId())
+                        .param("id", taskRunId)
+                        .param("tasks", AgentTasks.HOLDABLE)
+                        .update();
+        if (changed == 0 && !alreadyHeld(taskRunId)) {
+            throw notEnded();
+        }
+        return new Finished(taskRunId, Status.STOPPED);
+    }
+
+    /** 이미 보류로 멈췄거나 재개를 기다리는지. 재개를 기다리는 행을 고치면 동시에 온 재개가 놓칠 수 있어 읽기만 한다. */
+    private boolean alreadyHeld(UUID taskRunId) {
+        return jdbc.sql(
+                        """
+                        SELECT EXISTS (SELECT 1 FROM venfit.task_run WHERE tenant_id = ? AND task_run_id = ?
+                                       AND ((status = 'STOPPED' AND stop_reason = 'BUYER_HOLD') OR (status = 'PENDING' AND payload -> 'resume' = 'true')))\
+                        """)
+                .params(access.tenantId(), taskRunId)
+                .query(Boolean.class)
+                .single();
+    }
+
+    private static ApiException notEnded() {
+        return new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "끝낼 수 있는 실행이 아닙니다.");
     }
 
     private Ended ended(UUID taskRunId) {
@@ -93,10 +151,14 @@ class RunFinishes {
                 .single();
     }
 
-    /** 실행이 끝난 뒤 함께 닫을 것. T-13은 업체마다 저장할 뿐이라 추천이 끝났다는 것은 여기서 남긴다. */
+    /**
+     * 실행이 끝난 뒤 함께 닫을 것. T-13은 업체마다 저장할 뿐이라 추천이 끝났다는 것은 여기서 남기고 담당 구매자에게 알린다(E-03). 업무 기록은 진행 단계의
+     * 근거라서 알림을 보낼 수 없는 품목행에도 남긴다.
+     */
     static void cleanUp(JdbcClient jdbc, UUID taskRunId) {
         jdbc.sql(
                         """
+                        WITH ended AS (
                         UPDATE venfit.eval_run e SET status = t.status, stop_reason = t.stop_reason, completed_at = now(), updated_at = now(),
                             result = CASE WHEN t.status <> 'DONE' THEN e.result WHEN c.recommended THEN 'RECOMMENDED' ELSE 'NONE' END,
                             -- shortcut: 후보가 모두 제외된 이유는 정하지 않는다. 여러 이유가 섞일 때의 기준이 정해지면 채운다
@@ -107,6 +169,38 @@ class RunFinishes {
                         WHERE t.task_run_id = ? AND t.task = 'VENDOR_RECOMMEND'
                           AND e.tenant_id = t.tenant_id AND e.eval_run_id = (t.payload ->> 'evalRunId')::uuid
                           AND e.status NOT IN ('DONE', 'FAILED', 'STOPPED')
+                        RETURNING e.tenant_id, e.eval_run_id, e.purchase_request_line_id, e.status, e.result, t.task_run_id),
+                        recorded AS (
+                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind, actor, task_run_id,
+                                                        target_type, target_id, detail)
+                        SELECT e.tenant_id, l.purchase_request_id, e.purchase_request_line_id, 'RECOMMEND_DONE', 'AGENT', 'run.finish', e.task_run_id,
+                            'EVAL_RUN', e.eval_run_id,
+                            jsonb_strip_nulls(jsonb_build_object('eval_run_id', e.eval_run_id,
+                                'vendor_ids', (SELECT COALESCE(jsonb_agg(k.vendor_id ORDER BY k.rank, k.vendor_id), '[]') FROM venfit.eval_candidate k
+                                    WHERE k.eval_run_id = e.eval_run_id AND k.status = 'RECOMMENDABLE' AND k.shown_round IS NOT NULL),
+                                'round', (SELECT j.round FROM venfit.eval_judgment j JOIN venfit.eval_candidate k ON k.eval_candidate_id = j.eval_candidate_id
+                                    WHERE k.eval_run_id = e.eval_run_id ORDER BY array_position(ARRAY['CODE', 'FIRST', 'REJUDGE'], j.round) DESC LIMIT 1)))
+                        FROM ended e
+                        JOIN venfit.purchase_request_line l ON l.tenant_id = e.tenant_id AND l.purchase_request_line_id = e.purchase_request_line_id
+                        WHERE e.status = 'DONE'),
+                        recommended AS (
+                        UPDATE venfit.purchase_request_line l SET recommended_at = now(), updated_at = now()
+                        FROM ended e
+                        WHERE e.status = 'DONE' AND l.tenant_id = e.tenant_id AND l.purchase_request_line_id = e.purchase_request_line_id
+                          AND l.recommended_at IS NULL)
+                        INSERT INTO venfit.notification (tenant_id, recipient_emp_no, kind, purchase_request_id, target_ref, message, status, event_id)
+                        SELECT p.tenant_id, p.buyer_emp_no, 'RECOMMEND_DONE', p.purchase_request_id,
+                            jsonb_build_object('purchaseRequestLineIds', jsonb_build_array(l.purchase_request_line_id)),
+                            CASE WHEN e.status = 'FAILED' THEN '업체 추천에 실패했습니다.'
+                                WHEN e.status = 'STOPPED' THEN '업체 추천이 중단됐습니다.'
+                                WHEN e.result = 'NONE' THEN '업체 추천이 끝났지만 추천할 업체가 없습니다.'
+                                ELSE '업체 추천이 끝났습니다.' END,
+                            'PENDING', 'RECOMMEND_DONE/' || e.eval_run_id
+                        FROM ended e
+                        JOIN venfit.purchase_request_line l ON l.tenant_id = e.tenant_id AND l.purchase_request_line_id = e.purchase_request_line_id
+                        JOIN venfit.purchase_request p ON p.tenant_id = l.tenant_id AND p.purchase_request_id = l.purchase_request_id
+                        WHERE p.buyer_emp_no IS NOT NULL AND p.deleted_at IS NULL AND l.closed_at IS NULL
+                        ON CONFLICT DO NOTHING
                         """)
                 .param(taskRunId)
                 .update();

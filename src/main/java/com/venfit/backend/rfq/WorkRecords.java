@@ -1,6 +1,9 @@
 package com.venfit.backend.rfq;
 
 import com.venfit.backend.common.Access;
+import java.time.OffsetDateTime;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -61,6 +64,60 @@ public class WorkRecords {
                 null,
                 detail,
                 true);
+    }
+
+    /** 보류와 재개. 구매요청 전체이면 품목행을 비운다. 기록한 시각을 돌려준다. */
+    public OffsetDateTime hold(
+            String kind,
+            String actor,
+            UUID purchaseRequestId,
+            UUID purchaseRequestLineId,
+            String reason,
+            String requestKey,
+            List<UUID> reapprovalDraftIds) {
+        var detail = new HashMap<String, Object>();
+        detail.put("reason", reason);
+        detail.put("request_key", requestKey);
+        if (reapprovalDraftIds != null) {
+            detail.put("reapproval_draft_ids", reapprovalDraftIds);
+        }
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind, actor, detail)
+                        VALUES (?, ?, ?, ?, 'USER', ?, ?::jsonb) RETURNING created_at\
+                        """)
+                .params(
+                        access.tenantId(),
+                        purchaseRequestId,
+                        purchaseRequestLineId,
+                        kind,
+                        actor,
+                        json.writeValueAsString(detail))
+                .query(OffsetDateTime.class)
+                .single();
+    }
+
+    public void requestStatus(
+            String actor,
+            UUID purchaseRequestId,
+            String from,
+            String to,
+            Map<String, Object> detail) {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, kind, actor_kind, actor, target_type, target_id,
+                                                        from_status, to_status, detail)
+                        VALUES (?, ?, 'STATUS_CHANGED', 'USER', ?, 'PURCHASE_REQUEST', ?, ?, ?, ?::jsonb)
+                        """)
+                .params(
+                        access.tenantId(),
+                        purchaseRequestId,
+                        actor,
+                        purchaseRequestId,
+                        from,
+                        to,
+                        json.writeValueAsString(detail))
+                .update();
     }
 
     /** 업체 상태가 바뀐 기록. */

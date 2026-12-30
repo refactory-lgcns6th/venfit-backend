@@ -34,6 +34,9 @@ class RoleAccessTests extends TenantIsolationTests {
                     entry(
                             "GET /api/v1/chat/sessions/{conversationId}",
                             Set.of(Role.REQUESTER, Role.BUYER)),
+                    entry(
+                            "POST /api/v1/chat/sessions/{conversationId}/scope-consent",
+                            Set.of(Role.REQUESTER)),
                     entry(SEARCH, Set.of(Role.REQUESTER, Role.BUYER)),
                     entry("GET /api/v1/purchase-requests", Set.of(Role.REQUESTER, Role.BUYER)),
                     entry(
@@ -220,6 +223,7 @@ class RoleAccessTests extends TenantIsolationTests {
                         replies.put(api + " " + role, callAsOwner(api, method));
                     }
                 });
+        ownConversation("P20101", "BUYER"); // callAsOwner가 역할에 맞춰 바꾼 것을 되돌린다
         assertThat(replies)
                 .hasSizeGreaterThan(200)
                 .allSatisfy((api, reply) -> {

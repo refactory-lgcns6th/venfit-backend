@@ -135,6 +135,16 @@
 - 마지막 메시지(없으면 대화를 만든 때)에서 90일이 지난 대화는 410 `RETENTION_EXPIRED`다. 이미 받은 답변도 다시 주지 않는다. 구매 담당자의 품목별 대화는 만료하지 않는다.
 - 화면이 연결을 끊어도 답변은 끝까지 받아 저장한다. 답변 도중 에이전트가 실패하면 `turn.completed` 없이 끝난다.
 
+## 견적 추출
+
+등록된 `QUOTE_EXTRACT` 작업을 꺼내 PDF를 Markdown으로 변환(R-05)하고 견적 항목을 추출(R-04)한다. 기본값은 꺼짐이다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `QUOTE_EXTRACT_ENABLED` | `true`면 견적 추출 작업을 실행하고 변환기·추출기를 등록한다. 기본값 `false` |
+| `PDF_CONVERTER_URL` | PDF 변환 서비스 기본 주소(`/convert` 없이). `QUOTE_EXTRACT_ENABLED=true`일 때 필요하다 |
+| `PDF_CONVERTER_TOKEN_FILE` | PDF 변환 전용 서비스 계정 토큰 경로(`AGENT_API_TOKEN_FILE`과 별도). 호출할 때마다 다시 읽는다 |
+
 ## 도구 API
 
 에이전트는 도구 API(`/tools/v1`)를 8081로만 부른다. 8080은 `/tools`를, 8081은 나머지 주소를 모두 막는다.

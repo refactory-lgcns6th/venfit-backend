@@ -2,20 +2,27 @@ package com.venfit.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
 import jakarta.servlet.http.Cookie;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -29,6 +36,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -59,12 +67,16 @@ class LoginTests {
 
     @LocalServerPort int port;
 
+    @Value("${venfit.tenant-id}")
+    String tenant;
+
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("venfit.auth.issuer", IDP::issuer);
         registry.add("venfit.auth.base-url", () -> "https://localhost:8000");
         registry.add("venfit.auth.allowed-cidrs", () -> "127.0.0.1/32,10.40.0.0/16");
         registry.add("venfit.auth.trusted-proxies", () -> "10.30.0.0/16");
+        registry.add("venfit.notification.check-interval", () -> "1s");
     }
 
     @BeforeEach
@@ -72,6 +84,7 @@ class LoginTests {
         IDP.reset();
         jdbc.sql("DELETE FROM venfit_auth.login_session").update();
         jdbc.sql("DELETE FROM venfit.app_config WHERE config_key = 'auth/logout'").update();
+        jdbc.sql("DELETE FROM venfit.notification").update();
     }
 
     @Test
@@ -206,6 +219,82 @@ class LoginTests {
                                 .query(Boolean.class)
                                 .single())
                 .isTrue();
+    }
+
+    /** 화면이 켜져만 있어도 부르는 알림 조회와 실시간 연결은 만료를 늦추지 않고, 만료된 세션도 받지 않는다. */
+    @Test
+    void openScreenDoesNotExtendTheSession() throws Exception {
+        Cookie session = login();
+        age("20 minutes");
+        mvc.perform(get("/api/v1/notifications").cookie(session)).andExpect(status().isOk());
+        try (var stream = stream(session)) {
+            assertThat(stream.readLine()).isEqualTo(":"); // 연결 중의 확인도 지났다
+        }
+        assertThat(active()).isFalse();
+        mvc.perform(
+                        post("/api/v1/notifications/" + UUID.randomUUID() + "/read")
+                                .cookie(session, new Cookie("XSRF-TOKEN", "abc"))
+                                .header("X-XSRF-TOKEN", "abc"))
+                .andExpect(status().isNotFound());
+        assertThat(active()).isTrue();
+        age("31 minutes");
+        mvc.perform(get("/api/v1/notifications").cookie(session))
+                .andExpect(status().isUnauthorized());
+        assertThat(open(session).statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void streamSendsOnlyMyNewNotifications() throws Exception {
+        Cookie session = login();
+        notify("P20101", "연결하기 전");
+        try (var stream = stream(session)) {
+            notify("P30101", "남의 알림");
+            notify("00000000-0000-4000-8000-0000000000c2", "P20101", "다른 고객사의 알림");
+            String id = notify("P20101", "새 알림");
+            var event = event(stream);
+            assertThat(event.getFirst()).isEqualTo("id: " + id);
+            assertThat(event.get(1)).isEqualTo("event: HUMAN_REVIEW");
+            assertThat(event.get(2))
+                    .startsWith("data: {\"notificationId\":\"" + id)
+                    .contains("\"message\":\"새 알림\"", "\"targetRef\":{\"a\": 1}");
+            // 같은 알림을 되풀이하지 않는다
+            String next = notify("P20101", "다음 알림");
+            assertThat(event(stream).getFirst()).isEqualTo("id: " + next);
+        }
+        // HEAD는 화면이 끊어도 알 수 없어 연결을 열지 않는다
+        mvc.perform(head("/api/v1/notifications/stream").cookie(session))
+                .andExpect(status().isOk())
+                .andExpect(request().asyncNotStarted());
+        IDP.roles = List.of("ADMIN");
+        assertThat(open(login()).statusCode()).isEqualTo(403);
+    }
+
+    /** 연결 중에 로그아웃했거나 로그인 서버에서 철회됐거나 확인하지 못하면, 새 알림을 보내지 않고 끊는다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"LOGOUT", "LOGOUT_WHILE_CHECKING", "REVOKED", "ROLE", "IDP_DOWN"})
+    void streamEndsWithTheLogin(String why) throws Exception {
+        IDP.life = why.equals("ROLE") ? 3 : 300;
+        Cookie session = login();
+        IDP.life = 300;
+        try (var stream = stream(session)) {
+            switch (why) {
+                case "LOGOUT" -> mvc.perform(logout(session));
+                // 회사 로그인은 두고 세션만 지우는 고객사에서는 로그인 서버가 계속 살아 있다고 답한다
+                case "LOGOUT_WHILE_CHECKING" ->
+                        IDP.beforeAnswer = () -> sessions.delete(session.getValue());
+                case "REVOKED" -> IDP.failure = 400;
+                case "ROLE" -> {
+                    IDP.roles = List.of("ADMIN"); // 갱신한 토큰에서 드러난다
+                    Thread.sleep(3_500);
+                }
+                default -> {
+                    IDP.failure = 500;
+                    IDP.failureCode = "server_error";
+                }
+            }
+            notify("P20101", "보내면 안 되는 알림");
+            assertThat(stream.lines().toList()).noneMatch(l -> l.startsWith("id"));
+        }
     }
 
     @Test
@@ -471,6 +560,67 @@ class LoginTests {
                     r.setRemoteAddr(address);
                     return r;
                 });
+    }
+
+    private HttpResponse<InputStream> open(Cookie session) throws Exception {
+        return HttpClient.newHttpClient()
+                .send(
+                        HttpRequest.newBuilder(
+                                        URI.create(
+                                                "http://127.0.0.1:"
+                                                        + port
+                                                        + "/api/v1/notifications/stream"))
+                                .header("Cookie", Cookies.SESSION + "=" + session.getValue())
+                                .timeout(Duration.ofSeconds(10))
+                                .build(),
+                        BodyHandlers.ofInputStream());
+    }
+
+    private BufferedReader stream(Cookie session) throws Exception {
+        var response = open(session);
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Content-Type").orElseThrow())
+                .startsWith("text/event-stream");
+        return new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8));
+    }
+
+    /** 연결 유지 신호를 건너뛰고 다음 이벤트의 세 줄을 읽는다. */
+    private static List<String> event(BufferedReader stream) throws Exception {
+        String line = stream.readLine();
+        while (line.isEmpty() || line.equals(":")) {
+            line = stream.readLine();
+        }
+        return List.of(line, stream.readLine(), stream.readLine());
+    }
+
+    private String notify(String empNo, String message) {
+        return notify(tenant, empNo, message);
+    }
+
+    private String notify(String tenant, String empNo, String message) {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.notification (tenant_id, recipient_emp_no, kind, target_ref, message, status)
+                        VALUES (?::uuid, ?, 'HUMAN_REVIEW', '{"a": 1}', ?, 'PENDING')
+                        RETURNING notification_id::text\
+                        """)
+                .params(tenant, empNo, message)
+                .query(String.class)
+                .single();
+    }
+
+    private void age(String idle) {
+        jdbc.sql(
+                        "UPDATE venfit_auth.login_session SET created_at = now() - interval '9 hours', last_activity_at = now() - ?::interval")
+                .param(idle)
+                .update();
+    }
+
+    private boolean active() {
+        return jdbc.sql(
+                        "SELECT last_activity_at > now() - interval '1 minute' FROM venfit_auth.login_session")
+                .query(Boolean.class)
+                .single();
     }
 
     private static MockHttpServletRequestBuilder logout(Cookie session) {

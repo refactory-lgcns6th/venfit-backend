@@ -54,6 +54,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     "POST /api/v1/admin/signal-permission",
                     "POST /api/v1/auth/logout");
 
+    static final String NOTIFICATION_STREAM = "GET /api/v1/notifications/stream";
+
     /** U-143·U-145·U-119. 역할과 상관없이 부르고 남의 자료가 없다. */
     static final Set<String> NO_ROLE =
             Set.of("GET /api/v1/auth/login", "POST /api/v1/auth/logout", "GET /api/v1/me");
@@ -427,7 +429,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
             if (method == HttpMethod.GET
                     && !api.contains("{")
                     && !NO_ROLE.contains(api)
-                    && !shared().contains(api)) {
+                    && !shared().contains(api)
+                    && !api.equals(NOTIFICATION_STREAM)) { // 끝나지 않는 응답이라 LoginTests가 본다
                 replies.put(api, callApi(method, api.substring(4)));
             }
         });

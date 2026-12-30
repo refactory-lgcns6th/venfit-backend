@@ -92,6 +92,7 @@ class RoleAccessTests extends TenantIsolationTests {
                     "POST /api/v1/negotiation-targets/{draftVersionId}/approve",
                     "POST /api/v1/negotiation-targets/{draftVersionId}/drafts",
                     "GET /api/v1/notifications",
+                    NOTIFICATION_STREAM,
                     "POST /api/v1/notifications/{notificationId}/read",
                     "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}",
                     "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons",
@@ -294,7 +295,9 @@ class RoleAccessTests extends TenantIsolationTests {
             for (Role role : rolesOf(api)) {
                 reset();
                 roles = Set.of(role);
-                var reply = callAsOwner(api, method);
+                var reply =
+                        callAsOwner(
+                                api, api.equals(NOTIFICATION_STREAM) ? HttpMethod.HEAD : method);
                 replies.put(api + " " + role, reply);
                 // 목록은 비어도 200이라 본인 자료가 있는지도 본다
                 assertThat(reply.body().toString())

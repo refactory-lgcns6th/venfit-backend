@@ -5,6 +5,7 @@ import com.venfit.backend.common.ToolCallers;
 import com.venfit.backend.common.ToolCallers.Agent;
 import com.venfit.backend.common.ToolRun;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.format.annotation.DateTimeFormat.ISO;
@@ -25,10 +26,12 @@ class VendorToolController {
 
     private final TradeHistory trades;
     private final Evaluations evaluations;
+    private final VendorFacts facts;
 
-    VendorToolController(TradeHistory trades, Evaluations evaluations) {
+    VendorToolController(TradeHistory trades, Evaluations evaluations, VendorFacts facts) {
         this.trades = trades;
         this.evaluations = evaluations;
+        this.facts = facts;
     }
 
     /** T-08 */
@@ -44,6 +47,20 @@ class VendorToolController {
             @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate to) {
         return new Data<>(trades.forAgent(run, lineId, businessRegNo, itemCode, from, to));
+    }
+
+    /** T-09 */
+    @ToolCallers(
+            value = {Agent.BUYER, Agent.RECOMMENDATION, Agent.METADATA, Agent.HANDOFF},
+            systemTasks = "VENDOR_RECOMMEND")
+    @GetMapping("/vendors/{vendorId}/meta")
+    Data<VendorFacts.Values> meta(
+            @RequestHeader("X-Pr-Line-Id") UUID lineId,
+            @PathVariable long vendorId,
+            @RequestParam(required = false) List<String> metaCodes,
+            @RequestParam(required = false) String productModelRef,
+            @RequestParam(required = false) String siteRef) {
+        return new Data<>(facts.find(lineId, vendorId, metaCodes, productModelRef, siteRef));
     }
 
     /** T-13 */

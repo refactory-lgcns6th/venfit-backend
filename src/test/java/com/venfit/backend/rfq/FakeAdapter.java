@@ -107,6 +107,9 @@ public class FakeAdapter {
     volatile Runnable duringRaw;
     volatile Runnable duringPr;
 
+    /** A-02와 A-04를 처리하기 전에 부른다. */
+    volatile Runnable beforePr;
+
     /** A-06의 records. DOWN이면 조회 실패, RESTRICTED면 거래 제한, 404면 어댑터가 업체를 찾지 못함 */
     public volatile String trades;
 
@@ -170,6 +173,7 @@ public class FakeAdapter {
         forbidden.clear();
         duringRaw = null;
         duringPr = null;
+        beforePr = null;
         trades = "";
         tradeQuery = null;
         orderUnit = "EA";
@@ -231,6 +235,9 @@ public class FakeAdapter {
         } else if (path.equals("/erp/v1/submissions")) {
             data(ex, submissionsJson);
         } else if (path.equals("/erp/v1/purchase-requests")) {
+            if (beforePr != null) {
+                beforePr.run();
+            }
             if (forbidden.contains(
                     ex.getRequestHeaders().getFirst("X-ERP-Access-Token").replace("token-", ""))) {
                 error(ex, 403, "ERP_FORBIDDEN");

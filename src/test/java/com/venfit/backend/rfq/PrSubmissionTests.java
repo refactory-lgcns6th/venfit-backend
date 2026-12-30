@@ -585,6 +585,260 @@ class PrSubmissionTests extends RfqApiTest {
                 .isEqualTo(submitFirst ? 1 : 0);
     }
 
+    private static final String POSTS = "/erp/v1/purchase-requests";
+
+    private Reply cancel(String body) {
+        return call(post(PR + "/cancel").contentType("application/json").content(body));
+    }
+
+    private String status() {
+        return value("SELECT status FROM venfit.purchase_request");
+    }
+
+    /** 제출하지 않은 것은 바로 취소하고, 다시 취소해도 기록은 하나다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"DRAFTING", "ANSWER_WAIT", "CONFIRM_WAIT"})
+    void cancelsADraftThatWasNotSubmitted(String status) {
+        jdbc.sql("UPDATE venfit.purchase_request SET status = ?").param(status).update();
+        assertThat(cancel("{\"reason\":\"a\\u0000\"}").code()).isEqualTo("VALIDATION_FAILED");
+        login("M20102", Role.REQUESTER);
+        assertThat(cancel("{}").status()).isEqualTo(404);
+        login("M20101", Role.BUYER);
+        assertThat(cancel("{}").status()).isEqualTo(403);
+        assertThat(status()).isEqualTo(status);
+
+        login("M20101", Role.REQUESTER);
+        assertThat(cancel("{\"reason\":\"중복 요청\"}").data())
+                .hasToString("{\"status\":\"CANCELLED\"}");
+        assertThat(call(post(PR + "/cancel")).data()).hasToString("{\"status\":\"CANCELLED\"}");
+        assertThat(count("purchase_request WHERE cancelled_at IS NOT NULL AND wait_kind IS NULL"))
+                .isEqualTo(1);
+        assertThat(
+                        count(
+                                "work_record WHERE target_type = 'PURCHASE_REQUEST' AND to_status = 'CANCELLED' AND from_status = '"
+                                        + status
+                                        + "' AND detail ->> 'reason' = '중복 요청'"))
+                .isEqualTo(1);
+        assertThat(count("work_record WHERE to_status = 'CANCELLED'")).isEqualTo(1);
+        assertThat(submit(key(), 1).code()).isEqualTo("DRAFT_NOT_EDITABLE");
+        assertThat(ADAPTER.calls).isEmpty();
+    }
+
+    @Test
+    void cancelsAnEmptyDraftAndKeepsItsReason() {
+        String id =
+                value(
+                        """
+                        INSERT INTO venfit.purchase_request (tenant_id, conversation_id, requester_emp_no, status)
+                        SELECT tenant_id, conversation_id, requester_emp_no, 'DRAFTING' FROM venfit.purchase_request
+                        RETURNING purchase_request_id::text
+                        """);
+        String path = "/api/v1/purchase-requests/" + id + "/cancel";
+        assertThat(
+                        call(post(path)
+                                        .contentType("application/json")
+                                        .content("{\"reason\":\"중복 요청\"}"))
+                                .data())
+                .hasToString("{\"status\":\"CANCELLED\"}");
+        assertThat(call(post(path)).data()).hasToString("{\"status\":\"CANCELLED\"}");
+        assertThat(
+                        count(
+                                """
+                                work_record WHERE purchase_request_id = '%s' AND target_id = purchase_request_id
+                                  AND purchase_request_line_id IS NULL AND target_type = 'PURCHASE_REQUEST'
+                                  AND kind = 'STATUS_CHANGED' AND from_status = 'DRAFTING' AND to_status = 'CANCELLED'
+                                  AND detail ->> 'reason' = '중복 요청'
+                                """
+                                        .formatted(id)))
+                .isEqualTo(1);
+        assertThat(count("work_record WHERE to_status = 'CANCELLED'")).isEqualTo(1);
+    }
+
+    @Test
+    void cancelsADraftThatErpRefused() {
+        ADAPTER.rejectPr = true;
+        submit(key(), 1);
+        assertThat(status()).isEqualTo("CORRECTION_WAIT");
+        assertThat(cancel("{}").data()).hasToString("{\"status\":\"CANCELLED\"}");
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("CANCELLED");
+    }
+
+    /** ERP 조회에 없어도 취소를 확정하지 않고, 다시 보내지도 않는다. */
+    @Test
+    void cancelOfAnUnknownResultStopsSendingAgain() {
+        ADAPTER.losePrRequest = true;
+        String originalKey = key();
+        var submitted = submit(originalKey, 1);
+        ADAPTER.losePrRequest = false;
+        var accepted = cancel("{}");
+        assertThat(accepted.status()).isEqualTo(200);
+        assertThat(accepted.data().path("status").asString()).isEqualTo("RESULT_WAIT");
+        assertThat(accepted.data().path("executionId"))
+                .isEqualTo(submitted.data().path("executionId"));
+        assertThat(cancel("{}").data()).isEqualTo(accepted.data());
+        assertThat(count("work_record WHERE detail ->> 'action' = 'CANCEL_REQUESTED'"))
+                .isEqualTo(1);
+
+        assertThat(submit(originalKey, 1).code()).isEqualTo("DRAFT_NOT_EDITABLE");
+        assertThat(submit(key(), 1).code()).isEqualTo("DRAFT_NOT_EDITABLE");
+        jdbc.sql("UPDATE venfit.purchase_request SET confirmed_at = now() - interval '1 day'")
+                .update();
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("RESULT_WAIT");
+        assertThat(count("purchase_request WHERE cancelled_at IS NOT NULL")).isZero();
+        assertThat(ADAPTER.count("POST", POSTS)).isEqualTo(1);
+    }
+
+    /** 다시 보내기 전 조회하는 사이에 취소가 접수된다. */
+    @Test
+    void cancelDuringTheLookupStopsSendingAgain() {
+        ADAPTER.losePrRequest = true;
+        String originalKey = key();
+        submit(originalKey, 1);
+        ADAPTER.losePrRequest = false;
+        ADAPTER.beforePr = () -> cancel("{}");
+        assertThat(submit(originalKey, 1).code()).isEqualTo("DRAFT_NOT_EDITABLE");
+        assertThat(status()).isEqualTo("RESULT_WAIT");
+        assertThat(ADAPTER.count("GET", POSTS)).isEqualTo(1);
+        assertThat(ADAPTER.count("POST", POSTS)).isEqualTo(1);
+    }
+
+    @Test
+    void registrationDuringTheLookupStopsSendingAgain() {
+        ADAPTER.losePrResponse = true;
+        String originalKey = key();
+        submit(originalKey, 1);
+        ADAPTER.beforePr =
+                () -> {
+                    ADAPTER.beforePr = null;
+                    assertThat(read(PR + "/submission").data().path("status").asString())
+                            .isEqualTo("REGISTERED");
+                    // 앞서 시작한 A-04에는 미발견 응답이 도착한다.
+                    ADAPTER.registeredPrKey = null;
+                };
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(status()).isEqualTo("REGISTERED");
+        // A-04 두 번과 등록을 확정하며 부른 A-03
+        assertThat(ADAPTER.count("GET", POSTS)).isEqualTo(3);
+        assertThat(ADAPTER.count("POST", POSTS)).isEqualTo(1);
+    }
+
+    @Test
+    void cancelDuringResendStaysPendingEvenIfTheFirstCallRejects() {
+        String originalKey = key();
+        var firstSent = new CompletableFuture<Void>();
+        var firstReply = new CompletableFuture<Void>();
+        var resendSent = new CompletableFuture<Void>();
+        var resendReply = new CompletableFuture<Void>();
+        ADAPTER.rejectPr = true;
+        ADAPTER.beforePr =
+                () -> {
+                    firstSent.complete(null);
+                    firstReply.orTimeout(10, TimeUnit.SECONDS).join();
+                };
+        var first = async(() -> submit(originalKey, 1));
+        try {
+            firstSent.orTimeout(10, TimeUnit.SECONDS).join();
+            jdbc.sql(
+                            "UPDATE venfit.purchase_request SET confirmed_at = now() - interval '6 minutes'")
+                    .update();
+            ADAPTER.beforePr =
+                    () ->
+                            ADAPTER.beforePr =
+                                    () -> {
+                                        resendSent.complete(null);
+                                        resendReply.orTimeout(10, TimeUnit.SECONDS).join();
+                                    };
+            var retry = async(() -> submit(originalKey, 1));
+            resendSent.orTimeout(10, TimeUnit.SECONDS).join();
+            assertThat(cancel("{}").data().path("status").asString()).isEqualTo("RESULT_WAIT");
+            firstReply.complete(null);
+            assertThat(first.orTimeout(10, TimeUnit.SECONDS).join().status()).isEqualTo(202);
+            assertThat(status()).isEqualTo("RESULT_WAIT");
+            ADAPTER.rejectPr = false;
+            resendReply.complete(null);
+            assertThat(retry.orTimeout(10, TimeUnit.SECONDS).join().status()).isEqualTo(202);
+        } finally {
+            firstReply.complete(null);
+            resendReply.complete(null);
+        }
+        assertThat(status()).isEqualTo("REGISTERED");
+        assertThat(count("purchase_request WHERE cancelled_at IS NOT NULL")).isZero();
+        assertThat(count("execution WHERE status = 'SUCCEEDED' AND retry_count = 1")).isEqualTo(1);
+        assertThat(ADAPTER.count("POST", POSTS)).isEqualTo(2);
+    }
+
+    @Test
+    void lateRegistrationWinsOverTheCancel() {
+        ADAPTER.losePrResponse = true;
+        ADAPTER.partialPrLookup = true;
+        String originalKey = key();
+        submit(originalKey, 1);
+        assertThat(cancel("{}").data().path("status").asString()).isEqualTo("RESULT_WAIT");
+        ADAPTER.partialPrLookup = false;
+        assertThat(read(PR + "/submission").data().path("status").asString())
+                .isEqualTo("REGISTERED");
+        assertThat(cancel("{}").code()).isEqualTo("ALREADY_REGISTERED");
+        assertThat(submit(originalKey, 1).status()).isEqualTo(202);
+        assertThat(count("purchase_request WHERE cancelled_at IS NOT NULL")).isZero();
+        assertThat(ADAPTER.count("POST", POSTS)).isEqualTo(1);
+    }
+
+    /** ERP가 처음 제출을 처리하는 사이에 취소가 접수된다. */
+    @ParameterizedTest
+    @CsvSource({
+        "REJECTED, 202, CANCELLED",
+        "TOKEN, 202, CANCELLED",
+        "LOST, 202, RESULT_WAIT",
+        "CREATED, 202, REGISTERED"
+    })
+    void cancelWaitsForTheResultOfTheSubmission(String result, int answer, String status) {
+        ADAPTER.rejectPr = result.equals("REJECTED");
+        ADAPTER.refusePrToken = result.equals("TOKEN");
+        ADAPTER.losePrRequest = result.equals("LOST");
+        var accepted = new CompletableFuture<Reply>();
+        ADAPTER.beforePr = () -> accepted.complete(cancel("{}"));
+        assertThat(submit(key(), 1).status()).isEqualTo(answer);
+        assertThat(accepted.join().data().path("status").asString()).isEqualTo("RESULT_WAIT");
+        assertThat(status()).isEqualTo(status);
+        assertThat(count("purchase_request WHERE cancelled_at IS NOT NULL"))
+                .isEqualTo(status.equals("CANCELLED") ? 1 : 0);
+        // 토큰을 거절당하면 ERP 클라이언트가 같은 호출 안에서 새 토큰으로 한 번 더 보낸다
+        assertThat(ADAPTER.count("POST", POSTS)).isEqualTo(result.equals("TOKEN") ? 2 : 1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void submitAndCancelAtTheSameTimeRunInOrder(boolean submitFirst) {
+        Supplier<Reply> submit = () -> submit(key(), 1);
+        Supplier<Reply> cancel = () -> cancel("{}");
+        var replies =
+                new TransactionTemplate(transactions)
+                        .execute(tx -> {
+                            jdbc.sql("SELECT 1 FROM venfit.purchase_request FOR UPDATE")
+                                    .query(Integer.class)
+                                    .single();
+                            var first = async(submitFirst ? submit : cancel);
+                            waitForLocks(1);
+                            var second = async(submitFirst ? cancel : submit);
+                            waitForLocks(2);
+                            return List.of(first, second);
+                        });
+        Reply first = replies.get(0).join();
+        Reply second = replies.get(1).join();
+        if (submitFirst) {
+            assertThat(first.status()).isEqualTo(202);
+            assertThat(second.data().path("status").asString()).isEqualTo("RESULT_WAIT");
+            assertThat(status()).isEqualTo("REGISTERED");
+        } else {
+            assertThat(first.data().path("status").asString()).isEqualTo("CANCELLED");
+            assertThat(second.code()).isEqualTo("DRAFT_NOT_EDITABLE");
+            assertThat(status()).isEqualTo("CANCELLED");
+        }
+        assertThat(ADAPTER.count("POST", POSTS)).isEqualTo(submitFirst ? 1 : 0);
+    }
+
     private static CompletableFuture<Reply> async(Supplier<Reply> call) {
         return CompletableFuture.supplyAsync(call);
     }

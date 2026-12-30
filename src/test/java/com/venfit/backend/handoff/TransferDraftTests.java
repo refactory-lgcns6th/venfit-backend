@@ -36,6 +36,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -44,6 +45,7 @@ class TransferDraftTests {
 
     static HttpServer server;
     static final Map<String, Boolean> REGISTERED = new ConcurrentHashMap<>();
+    static final Map<String, String> SUPPLIERS_BY_NUMBER = new ConcurrentHashMap<>();
     static volatile boolean failSupplierLookup;
     static volatile boolean failPrLookup;
     static volatile boolean prReady = true;
@@ -51,6 +53,7 @@ class TransferDraftTests {
     static volatile boolean requireRfqNo = true;
     static volatile String omitPreflight;
     static final AtomicInteger preflightCalls = new AtomicInteger();
+    static final AtomicInteger supplierCalls = new AtomicInteger();
     static volatile Runnable onSupplierLookup;
 
     @DynamicPropertySource
@@ -66,6 +69,7 @@ class TransferDraftTests {
         server.createContext(
                 "/erp/v1/suppliers",
                 ex -> {
+                    supplierCalls.incrementAndGet();
                     Runnable hook = onSupplierLookup;
                     if (hook != null) {
                         onSupplierLookup = null;
@@ -82,11 +86,15 @@ class TransferDraftTests {
                         return;
                     }
                     String q = ex.getRequestURI().getRawQuery();
+                    String path = ex.getRequestURI().getPath();
                     String code =
-                            q != null && q.startsWith("supplierCode=")
-                                    ? q.substring("supplierCode=".length())
-                                    : "";
-                    boolean reg = REGISTERED.getOrDefault(code, true);
+                            path.startsWith("/erp/v1/suppliers/")
+                                    ? SUPPLIERS_BY_NUMBER.getOrDefault(
+                                            path.substring("/erp/v1/suppliers/".length()), "")
+                                    : q != null && q.startsWith("supplierCode=")
+                                            ? q.substring("supplierCode=".length())
+                                            : "";
+                    boolean reg = !code.isEmpty() && REGISTERED.getOrDefault(code, true);
                     String body =
                             "{\"data\":{\"supplierCode\":\""
                                     + code
@@ -188,6 +196,7 @@ class TransferDraftTests {
     @BeforeEach
     void reset() {
         REGISTERED.clear();
+        SUPPLIERS_BY_NUMBER.clear();
         failSupplierLookup = false;
         failPrLookup = false;
         prReady = true;
@@ -195,6 +204,7 @@ class TransferDraftTests {
         requireRfqNo = true;
         omitPreflight = null;
         preflightCalls.set(0);
+        supplierCalls.set(0);
         onSupplierLookup = null;
         TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
     }
@@ -972,6 +982,200 @@ class TransferDraftTests {
                                         .isEqualTo(
                                                 com.venfit.backend.common.ErrorCode
                                                         .VERSION_MISMATCH));
+    }
+
+    @Test
+    void u130RetriesSameKeyAfterErpRegistrationAndReplaysWithoutErp() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        String key = UUID.randomUUID().toString();
+
+        createAdditional(key, setup.rv01())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("VENDOR_NOT_REGISTERED"));
+        assertThat(codeMappings("V01")).isEmpty();
+        assertThat(additionalDraftCount()).isZero();
+        assertThat(supplierCalls.get()).isEqualTo(1);
+        assertThat(preflightCalls.get()).isZero();
+
+        SUPPLIERS_BY_NUMBER.put("0000001001", "V01");
+        String response =
+                createAdditional(key, setup.rv01())
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.targets[0].erpVendorCode").value("V01"))
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        assertThat(codeMappings("V01"))
+                .containsExactly(
+                        Map.of(
+                                "status",
+                                "CONFIRMED",
+                                "confirmed_by",
+                                "SYSTEM",
+                                "vendor_id",
+                                1001L));
+        assertThat(additionalDraftCount()).isEqualTo(1);
+        assertThat(supplierCalls.get()).isEqualTo(2);
+        assertThat(preflightCalls.get()).isEqualTo(1);
+
+        createAdditional(key, setup.rv01())
+                .andExpect(status().isOk())
+                .andExpect(
+                        jsonPath("$.data.draftId")
+                                .value(
+                                        json.readTree(response)
+                                                .path("data")
+                                                .path("draftId")
+                                                .asString()));
+        assertThat(supplierCalls.get()).isEqualTo(2);
+        assertThat(preflightCalls.get()).isEqualTo(1);
+        assertThat(additionalDraftCount()).isEqualTo(1);
+    }
+
+    @Test
+    void u130BusinessNumberLookupFailureLeavesNoMappingOrDraft() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        failSupplierLookup = true;
+
+        createAdditional(UUID.randomUUID().toString(), setup.rv01())
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
+        assertThat(codeMappings("V01")).isEmpty();
+        assertThat(additionalDraftCount()).isZero();
+        assertThat(preflightCalls.get()).isZero();
+    }
+
+    @Test
+    void u130MissingBusinessNumberSkipsErpAndLeavesNoMappingOrDraft() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        jdbc.sql("DELETE FROM common_mirror.business_registration WHERE vendor_id = 1001").update();
+
+        createAdditional(UUID.randomUUID().toString(), setup.rv01())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("VENDOR_NOT_REGISTERED"));
+        assertThat(codeMappings("V01")).isEmpty();
+        assertThat(additionalDraftCount()).isZero();
+        assertThat(supplierCalls.get()).isZero();
+        assertThat(preflightCalls.get()).isZero();
+    }
+
+    @Test
+    void u130UnverifiedBusinessNumberLeavesCandidateWithoutDraft() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        jdbc.sql(
+                        """
+                        UPDATE venfit.rfq_vendor
+                        SET eval_candidate_id = (SELECT eval_candidate_id FROM venfit.eval_candidate WHERE vendor_id = 1014)
+                        WHERE rfq_vendor_id = ?\
+                        """)
+                .param(setup.rv01())
+                .update();
+        SUPPLIERS_BY_NUMBER.put("0000001014", "ERP-NEW");
+
+        createAdditional(UUID.randomUUID().toString(), setup.rv01())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("VENDOR_NOT_REGISTERED"));
+        assertThat(codeMappings("ERP-NEW"))
+                .singleElement()
+                .satisfies(mapping -> {
+                    assertThat(mapping.get("status")).isEqualTo("CANDIDATE");
+                    assertThat(mapping.get("confirmed_by")).isNull();
+                    assertThat(mapping.get("vendor_id")).isNull();
+                });
+        assertThat(additionalDraftCount()).isZero();
+        assertThat(preflightCalls.get()).isZero();
+    }
+
+    @Test
+    void u130CodeConfirmedForAnotherVendorRollsBackOtherRegistration() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.tenant_code_map (tenant_id, map_kind, source_key, vendor_id, status, confirmed_by, confirmed_at)
+                        VALUES (?, 'ERP_VENDOR_CODE', 'V16', 1014, 'CONFIRMED', 'P20101', now())\
+                        """)
+                .param(HandoffFixtures.TENANT)
+                .update();
+        SUPPLIERS_BY_NUMBER.put("0000001001", "V01");
+        SUPPLIERS_BY_NUMBER.put("0000001016", "V16");
+
+        createAdditional(UUID.randomUUID().toString(), setup.rv01(), setup.rv16())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("VENDOR_NOT_REGISTERED"));
+        assertThat(codeMappings("V16"))
+                .containsExactly(
+                        Map.of(
+                                "status",
+                                "CONFIRMED",
+                                "confirmed_by",
+                                "P20101",
+                                "vendor_id",
+                                1014L));
+        assertThat(codeMappings("V01")).isEmpty();
+        assertThat(additionalDraftCount()).isZero();
+        assertThat(preflightCalls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void u130RejectedPreflightLeavesBothVendorsUnmapped() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        SUPPLIERS_BY_NUMBER.put("0000001001", "V01");
+        SUPPLIERS_BY_NUMBER.put("0000001016", "V16");
+        jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL WHERE rfq_vendor_id = ?")
+                .param(setup.rv16())
+                .update();
+
+        createAdditional(UUID.randomUUID().toString(), setup.rv01(), setup.rv16())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("ERP_NOT_READY"))
+                .andExpect(jsonPath("$.error.details[0]").value("RFQ_NOT_PUBLISHED"));
+        assertThat(codeMappings("V01")).isEmpty();
+        assertThat(codeMappings("V16")).isEmpty();
+        assertThat(additionalDraftCount()).isZero();
+        assertThat(supplierCalls.get()).isEqualTo(2);
+        assertThat(preflightCalls.get()).isEqualTo(1);
+    }
+
+    private HandoffFixtures.ReadySetup selectWithUnmappedVendors() {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        jdbc.sql("DELETE FROM venfit.tenant_code_map WHERE source_key IN ('V01', 'V16')").update();
+        jdbc.sql(
+                        """
+                        UPDATE venfit.quote_comparison
+                        SET status = 'CONFIRMED', selected_rfq_vendor_id = ?, selected_quote_id = ?,
+                            selection_reason = '선정', selected_by = 'P20101', selected_at = now()
+                        WHERE quote_comparison_id = ?\
+                        """)
+                .params(setup.rv14(), setup.q14(), setup.finalReviewId())
+                .update();
+        return setup;
+    }
+
+    private ResultActions createAdditional(String key, UUID... vendors) throws Exception {
+        return mvc.perform(
+                post(
+                                "/api/v1/purchase-request-lines/{id}/erp-transfer-drafts",
+                                HandoffFixtures.LINE)
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                json.writeValueAsString(
+                                        new TransferDrafts.CreateAdditionalDraftRequest(
+                                                List.of(vendors)))));
+    }
+
+    private List<Map<String, Object>> codeMappings(String code) {
+        return jdbc.sql(
+                        "SELECT status, confirmed_by, vendor_id FROM venfit.tenant_code_map WHERE source_key = ?")
+                .param(code)
+                .query()
+                .listOfRows();
+    }
+
+    private long additionalDraftCount() {
+        return jdbc.sql("SELECT count(*) FROM venfit.draft WHERE kind = 'ERP_TRANSFER'")
+                .query(Long.class)
+                .single();
     }
 
     @Test

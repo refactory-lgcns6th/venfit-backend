@@ -9,6 +9,7 @@ import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.handoff.HandoffSupport.LineInfo;
 import com.venfit.backend.quote.QuoteComparisons;
 import com.venfit.backend.rfq.RfqLines;
+import com.venfit.backend.rfq.RfqSuppliers;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -28,6 +29,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.StringUtils;
 
 /** ERP 전송 묶음 초안 준비(T-22) 및 대상 조회(U-095). 어댑터 호출은 트랜잭션 밖에서 수행한다. */
 @Service
@@ -36,6 +38,7 @@ public class TransferDrafts {
     private final JdbcClient jdbc;
     private final Access access;
     private final ErpClient erp;
+    private final RfqSuppliers suppliers;
     private final HandoffSupport support;
     private final TransactionTemplate tx;
     private final TransactionTemplate readTx;
@@ -44,11 +47,13 @@ public class TransferDrafts {
             JdbcClient jdbc,
             Access access,
             ErpClient erp,
+            RfqSuppliers suppliers,
             HandoffSupport support,
             PlatformTransactionManager txManager) {
         this.jdbc = jdbc;
         this.access = access;
         this.erp = erp;
+        this.suppliers = suppliers;
         this.support = support;
         this.tx = new TransactionTemplate(txManager);
         this.readTx = new TransactionTemplate(txManager);
@@ -202,20 +207,39 @@ public class TransferDrafts {
             return input.replay();
         }
 
-        // 2단계: A-05 거래처 등록 확인 및 사전 적합성 배치 확인(트랜잭션 밖). 하나라도 미등록·사전 미충족·조회 실패면 아무것도 만들지 않는다.
+        // 2단계: A-05 거래처 등록 확인 및 사전 적합성 배치 확인(트랜잭션 밖).
         String readToken = access.erpToken(false);
         Map<UUID, String> resolvedCodes = new LinkedHashMap<>();
+        Map<UUID, String> lookupNumbers = new LinkedHashMap<>();
         List<ErpClient.PreflightQuote> preflightQuotes = new ArrayList<>();
         for (VendorCandidate v : input.selectedVendors()) {
-            ErpClient.Supplier supplier = checkSupplier(readToken, v.supplierCode());
+            UUID vendorRef = v.rfqVendorId();
+            String bizNo = null;
+            if (!StringUtils.hasText(v.supplierCode())) {
+                bizNo = suppliers.bizNo(vendorRef);
+                if (!StringUtils.hasText(bizNo)) {
+                    throw unregisteredSupplier();
+                }
+            }
+            ErpClient.Supplier supplier = checkSupplier(readToken, v.supplierCode(), bizNo);
             if (supplier == null || !supplier.registered()) {
-                throw new ApiException(ErrorCode.VENDOR_NOT_REGISTERED, "ERP에 등록되지 않은 거래처입니다.");
+                throw unregisteredSupplier();
             }
             String resolvedCode =
-                    (supplier.supplierCode() != null && !supplier.supplierCode().isBlank())
+                    StringUtils.hasText(supplier.supplierCode())
                             ? supplier.supplierCode()
                             : v.supplierCode();
-            resolvedCodes.put(v.rfqVendorId(), resolvedCode);
+            if (bizNo != null) {
+                if (!StringUtils.hasText(resolvedCode)) {
+                    throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 거래처 코드를 확인하지 못했습니다.");
+                }
+                if (!suppliers.belongsToVendor(bizNo, v.vendorId())) {
+                    tx.executeWithoutResult(s -> suppliers.register(vendorRef, resolvedCode, null));
+                    throw unregisteredSupplier();
+                }
+                lookupNumbers.put(vendorRef, bizNo);
+            }
+            resolvedCodes.put(vendorRef, resolvedCode);
             preflightQuotes.add(preflightQuote(input.line(), v, resolvedCode));
         }
         Map<String, ErpClient.PreflightResult> preflightBySupplier =
@@ -268,6 +292,9 @@ public class TransferDrafts {
                         key,
                         reqHash,
                         req.rfqVendorIds(),
+                        input,
+                        resolvedCodes,
+                        lookupNumbers,
                         content,
                         payloadHash,
                         context,
@@ -820,7 +847,14 @@ public class TransferDrafts {
     }
 
     private ErpClient.Supplier checkSupplier(String readToken, String supplierCode) {
+        return checkSupplier(readToken, supplierCode, null);
+    }
+
+    private ErpClient.Supplier checkSupplier(String readToken, String supplierCode, String bizNo) {
         try {
+            if (bizNo != null) {
+                return Objects.requireNonNull(suppliers.find(readToken, bizNo));
+            }
             var res = erp.supplierByCode(readToken, supplierCode);
             return res == null ? null : res.data();
         } catch (ApiException e) {
@@ -831,6 +865,10 @@ public class TransferDrafts {
         } catch (RuntimeException e) {
             throw new ApiException(ErrorCode.ERP_UNAVAILABLE, "ERP 거래처 조회에 실패했습니다.");
         }
+    }
+
+    private static ApiException unregisteredSupplier() {
+        return new ApiException(ErrorCode.VENDOR_NOT_REGISTERED, "ERP에 등록되지 않은 거래처입니다.");
     }
 
     private static ErpClient.PreflightQuote preflightQuote(
@@ -1366,9 +1404,6 @@ public class TransferDrafts {
                 throw new ApiException(
                         ErrorCode.NO_VALID_QUOTE, "유지하기로 정한 견적입니다. 보내려면 재반영으로 바꿔 주세요.");
             }
-            if (v.supplierCode() == null || v.supplierCode().isBlank()) {
-                throw new ApiException(ErrorCode.VENDOR_NOT_REGISTERED, "확정된 ERP 거래처 코드가 없습니다.");
-            }
             selected.add(v);
         }
 
@@ -1485,6 +1520,9 @@ public class TransferDrafts {
             String key,
             String reqHash,
             List<UUID> requestedIds,
+            AdditionalInput original,
+            Map<UUID, String> resolvedCodes,
+            Map<UUID, String> lookupNumbers,
             Map<String, Object> content,
             String payloadHash,
             Map<String, Object> context,
@@ -1493,6 +1531,43 @@ public class TransferDrafts {
                 loadAdditionalInput(lineId, tenantId, buyerEmpNo, key, reqHash, requestedIds, true);
         if (checked.replay() != null) {
             return checked.replay();
+        }
+
+        for (int i = 0; i < checked.selectedVendors().size(); i++) {
+            VendorCandidate v = checked.selectedVendors().get(i);
+            VendorCandidate before = original.selectedVendors().get(i);
+            UUID vendorRef = v.rfqVendorId();
+            String code = resolvedCodes.get(vendorRef);
+            if (v.vendorId() != before.vendorId()
+                    || !Objects.equals(checked.line().erpPrNo(), original.line().erpPrNo())
+                    || !buildQuoteMap(checked.line(), v, code, null)
+                            .equals(buildQuoteMap(original.line(), before, code, null))) {
+                throw new ApiException(ErrorCode.VERSION_MISMATCH, "ERP 전송 대상이 다른 요청에 의해 변경되었습니다.");
+            }
+            String bizNo = lookupNumbers.get(vendorRef);
+            if (bizNo == null) {
+                if (!Objects.equals(v.supplierCode(), before.supplierCode())) {
+                    throw unregisteredSupplier();
+                }
+            } else if (!bizNo.equals(suppliers.bizNo(vendorRef))) {
+                throw unregisteredSupplier();
+            } else if (!StringUtils.hasText(v.supplierCode())) {
+                suppliers.register(vendorRef, code, bizNo);
+            } else if (!code.equals(v.supplierCode())) {
+                throw unregisteredSupplier();
+            }
+        }
+        if (!lookupNumbers.isEmpty()) {
+            List<VendorCandidate> registered =
+                    loadVendorCandidates(lineId, tenantId, lookupNumbers.keySet());
+            if (registered.size() != lookupNumbers.size()
+                    || registered.stream()
+                            .anyMatch(v ->
+                                    !Objects.equals(
+                                            resolvedCodes.get(v.rfqVendorId()),
+                                            v.supplierCode()))) {
+                throw unregisteredSupplier();
+            }
         }
 
         UUID draftId =

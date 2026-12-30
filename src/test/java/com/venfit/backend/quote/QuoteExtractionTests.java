@@ -1106,7 +1106,7 @@ class QuoteExtractionTests {
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{}"))
                 .andExpect(status().isUnprocessableContent())
-                .andExpect(jsonPath("$.error.details[0]").value("X-Pr-Line-Id"));
+                .andExpect(jsonPath("$.error.details[0].field").value("X-Pr-Line-Id"));
 
         // 6) 권한 확인: 다른 구매 담당자 -> 404, 요청자 역할 -> 403
         TempCommon.user = new CurrentUser("P99999", Set.of(Role.BUYER));

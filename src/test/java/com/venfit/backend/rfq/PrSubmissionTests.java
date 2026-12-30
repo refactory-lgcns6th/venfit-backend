@@ -453,12 +453,26 @@ class PrSubmissionTests extends RfqApiTest {
         jdbc.sql(
                         "UPDATE venfit.purchase_request_line SET missing_fields = '{specs}', specs = '{\"specList\":[{\"specName\":\"재질\",\"categorical\":\"황동\"}]}'")
                 .update();
+        String line =
+                value("SELECT purchase_request_line_id::text FROM venfit.purchase_request_line");
+        var invalid =
+                saveDraft(
+                        run,
+                        1,
+                        "\"purchaseRequestLineId\":\"%s\",\"requestedQty\":-1,\"missingFields\":[]"
+                                .formatted(line));
+        assertThat(invalid.body().path("error").path("details").toString())
+                .isEqualTo("[{\"field\":\"requestedQty\",\"lineId\":\"" + line + "\"}]");
         assertThat(saveDraft(run, 1, "\"itemName\":\"다른 품목\",\"missingFields\":[]").status())
                 .isEqualTo(200);
         assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("ANSWER_WAIT");
         var refused = submit(key(), 2);
         assertThat(refused.status()).isEqualTo(422);
         assertThat(refused.code()).isEqualTo("MISSING_REQUIRED");
+        assertThat(refused.body().path("error").path("details").valueStream())
+                .allMatch(d -> d.path("lineId").asString().equals(line))
+                .extracting(d -> d.path("field").asString())
+                .containsExactly("erpItemCode", "specs", "requestedQty", "requestedUom");
         assertThat(submit(key(), 1).code()).isEqualTo("VERSION_MISMATCH");
         String marks =
                 "SELECT missing_fields::text || reconfirm_fields::text FROM venfit.purchase_request_line";

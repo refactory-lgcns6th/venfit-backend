@@ -371,13 +371,17 @@ public class Handoffs {
 
     private static ValidatedManualResolve validateManualResolve(ManualResolveRequest req) {
         if (req == null || req.resolution() == null) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "해소 결과(resolution)가 필요합니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED,
+                    "해소 결과(resolution)가 필요합니다.",
+                    List.of("resolution"));
         }
         String resolution = req.resolution().trim();
         boolean confirmedReceived = "CONFIRMED_RECEIVED".equals(resolution);
         boolean confirmedNotReceived = "CONFIRMED_NOT_RECEIVED".equals(resolution);
         if (!confirmedReceived && !confirmedNotReceived) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "올바르지 않은 resolution 값입니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "올바르지 않은 resolution 값입니다.", List.of("resolution"));
         }
 
         if ((req.evidenceNote() != null && req.evidenceNote().indexOf('\0') >= 0)
@@ -390,7 +394,10 @@ public class Handoffs {
             throw new ApiException(ErrorCode.EVIDENCE_REQUIRED, "수동 해소 근거는 10자 이상 입력해야 합니다.");
         }
         if (evidenceNote.length() > 500) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "수동 해소 근거는 500자 이하여야 합니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED,
+                    "수동 해소 근거는 500자 이하여야 합니다.",
+                    List.of("evidenceNote"));
         }
 
         if (confirmedReceived) {
@@ -398,31 +405,41 @@ public class Handoffs {
             if (receiptNo.isEmpty() || receiptNo.length() > 64) {
                 throw new ApiException(
                         ErrorCode.VALIDATION_FAILED,
-                        "CONFIRMED_RECEIVED에는 1~64자 접수번호(receiptNo)가 필요합니다.");
+                        "CONFIRMED_RECEIVED에는 1~64자 접수번호(receiptNo)가 필요합니다.",
+                        List.of("receiptNo"));
             }
             if (req.revision() != null && req.revision() < 1) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "revision은 1 이상의 정수여야 합니다.");
+                throw new ApiException(
+                        ErrorCode.VALIDATION_FAILED,
+                        "revision은 1 이상의 정수여야 합니다.",
+                        List.of("revision"));
             }
             if (!Boolean.TRUE.equals(req.contentConfirmed())) {
                 throw new ApiException(
                         ErrorCode.VALIDATION_FAILED,
-                        "승인한 견적과 ERP 접수 내용이 같은지 확인(contentConfirmed)해야 합니다.");
+                        "승인한 견적과 ERP 접수 내용이 같은지 확인(contentConfirmed)해야 합니다.",
+                        List.of("contentConfirmed"));
             }
             return new ValidatedManualResolve(resolution, receiptNo, req.revision(), evidenceNote);
         }
 
         if (req.receiptNo() != null && !req.receiptNo().isBlank()) {
             throw new ApiException(
-                    ErrorCode.VALIDATION_FAILED, "CONFIRMED_NOT_RECEIVED에는 receiptNo를 지정할 수 없습니다.");
+                    ErrorCode.VALIDATION_FAILED,
+                    "CONFIRMED_NOT_RECEIVED에는 receiptNo를 지정할 수 없습니다.",
+                    List.of("receiptNo"));
         }
         if (req.revision() != null) {
             throw new ApiException(
-                    ErrorCode.VALIDATION_FAILED, "CONFIRMED_NOT_RECEIVED에는 revision을 지정할 수 없습니다.");
+                    ErrorCode.VALIDATION_FAILED,
+                    "CONFIRMED_NOT_RECEIVED에는 revision을 지정할 수 없습니다.",
+                    List.of("revision"));
         }
         if (req.contentConfirmed() != null) {
             throw new ApiException(
                     ErrorCode.VALIDATION_FAILED,
-                    "CONFIRMED_NOT_RECEIVED에는 contentConfirmed를 지정할 수 없습니다.");
+                    "CONFIRMED_NOT_RECEIVED에는 contentConfirmed를 지정할 수 없습니다.",
+                    List.of("contentConfirmed"));
         }
         return new ValidatedManualResolve(resolution, null, null, evidenceNote);
     }

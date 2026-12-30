@@ -85,7 +85,7 @@ class ChatController {
             HttpServletResponse response)
             throws IOException {
         String key = RfqLines.key(idempotencyKey);
-        if (!key.equals(RfqLines.key(message.clientMessageId()))) {
+        if (!key.equals(RfqLines.key(message.clientMessageId(), "clientMessageId"))) {
             throw new ApiException(
                     ErrorCode.VALIDATION_FAILED, "Idempotency-Key가 clientMessageId와 다릅니다.");
         }

@@ -833,7 +833,7 @@ class MailSends {
         if (entered != null
                 && !entered.matches("[1-9][0-9]{0,17}")
                 && !entered.equals(send.requestKey())) {
-            throw invalid("이 메일의 번호가 아닙니다. ERP나 메일함에서 확인한 번호를 입력해 주세요.");
+            throw invalid("이 메일의 번호가 아닙니다. ERP나 메일함에서 확인한 번호를 입력해 주세요.", "messageId");
         }
         String knownId = send.externalRef() != null ? send.externalRef() : entered;
         MailResult found = null;
@@ -862,7 +862,7 @@ class MailSends {
         if (entered != null
                 && !entered.equals(send.requestKey())
                 && (found == null || !send.requestKey().equals(found.requestKey()))) {
-            throw invalid("입력한 번호의 메일이 이 발송과 맞지 않습니다. 번호를 다시 확인해 주세요.");
+            throw invalid("입력한 번호의 메일이 이 발송과 맞지 않습니다. 번호를 다시 확인해 주세요.", "messageId");
         }
         if (status == ExecutionStatus.SUCCEEDED && found.sentAt() == null) {
             mail = new MailResult(found.messageId(), "SENT", found.rfqNo(), request.sentAt(), null);
@@ -885,23 +885,23 @@ class MailSends {
             throw new ApiException(ErrorCode.EVIDENCE_REQUIRED, "확인한 근거를 10자 이상 입력해 주세요.");
         }
         if (note.length() > 500 || note.indexOf('\0') >= 0) {
-            throw invalid("확인한 근거는 500자 이하이고 제어 문자를 넣을 수 없습니다.");
+            throw invalid("확인한 근거는 500자 이하이고 제어 문자를 넣을 수 없습니다.", "evidenceNote");
         }
         String messageId =
                 input.messageId() == null || input.messageId().isBlank()
                         ? null
                         : input.messageId().strip().toLowerCase(Locale.ROOT);
         if (messageId != null && !messageId.matches("[0-9a-z]{1,64}")) {
-            throw invalid("메일 번호의 형식이 맞지 않습니다.");
+            throw invalid("메일 번호의 형식이 맞지 않습니다.", "messageId");
         }
         if (input.resolution() == Resolution.CONFIRMED_SENT) {
             if (input.sentAt() == null || input.sentAt().isAfter(OffsetDateTime.now())) {
-                throw invalid("확인한 발송 시각이 필요하고 지금보다 늦을 수 없습니다.");
+                throw invalid("확인한 발송 시각이 필요하고 지금보다 늦을 수 없습니다.", "sentAt");
             }
         } else if (messageId != null || input.sentAt() != null) {
             throw invalid("발송되지 않은 메일에는 메일 번호와 발송 시각을 넣을 수 없습니다.");
         } else if (!Boolean.TRUE.equals(input.documentClosed())) {
-            throw invalid("ERP에 남은 메일 문서를 닫았는지 확인해 주세요.");
+            throw invalid("ERP에 남은 메일 문서를 닫았는지 확인해 주세요.", "documentClosed");
         }
         return new Resolve(
                 input.resolution(), messageId, input.sentAt(), input.documentClosed(), note);
@@ -913,20 +913,20 @@ class MailSends {
                 ErrorCode.MAIL_UNAVAILABLE, "ERP에서 발송 결과를 확인하지 못했습니다. 조회가 되면 다시 시도해 주세요.");
     }
 
-    private static ApiException invalid(String message) {
-        return new ApiException(ErrorCode.VALIDATION_FAILED, message);
+    private static ApiException invalid(String message, String... fields) {
+        return new ApiException(ErrorCode.VALIDATION_FAILED, message, List.of(fields));
     }
 
     /** 번호가 없으면 발송 기록을 남기고 회신을 연결할 수 없어 UNKNOWN으로 둔다. */
     private static void requireSentNumber(Send send, String messageId, String lookup) {
         if (messageId == null) {
-            throw invalid("메일 번호를 알 수 없습니다. ERP나 메일함에서 확인한 번호를 입력해 주세요.");
+            throw invalid("메일 번호를 알 수 없습니다. ERP나 메일함에서 확인한 번호를 입력해 주세요.", "messageId");
         }
         if ("QUEUED".equals(lookup)) {
             throw invalid("ERP에서 아직 보내지 않은 메일입니다.");
         }
         if ("NOT_FOUND".equals(lookup) && send.externalRef() == null) {
-            throw invalid("ERP에서 찾을 수 없는 메일 번호입니다.");
+            throw invalid("ERP에서 찾을 수 없는 메일 번호입니다.", "messageId");
         }
     }
 
@@ -956,7 +956,7 @@ class MailSends {
             requireUnknown(owned(before.executionId()));
             if (status == ExecutionStatus.SUCCEEDED
                     && usedElsewhere(mail.messageId(), before.executionId())) {
-                throw invalid("다른 메일에 이미 쓰인 메일 번호입니다.");
+                throw invalid("다른 메일에 이미 쓰인 메일 번호입니다.", "messageId");
             }
             settle(
                     before.executionId(),

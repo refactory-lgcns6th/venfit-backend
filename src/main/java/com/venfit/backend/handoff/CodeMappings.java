@@ -152,10 +152,14 @@ public class CodeMappings {
 
         boolean isVendor = "ERP_VENDOR_CODE".equals(row.mapKind());
         if (isVendor && req.vendorId() == null) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "거래처 코드 대응에는 vendorId가 필요합니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED,
+                    "거래처 코드 대응에는 vendorId가 필요합니다.",
+                    List.of("vendorId"));
         }
         if (!isVendor && req.termId() == null) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "품목코드 대응에는 termId가 필요합니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "품목코드 대응에는 termId가 필요합니다.", List.of("termId"));
         }
 
         // 대상 업체·표현 존재 여부 확인
@@ -166,7 +170,8 @@ public class CodeMappings {
                             .query(Integer.class)
                             .single();
             if (exists == null || exists == 0) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "존재하지 않는 업체입니다.");
+                throw new ApiException(
+                        ErrorCode.VALIDATION_FAILED, "존재하지 않는 업체입니다.", List.of("vendorId"));
             }
         } else {
             Integer exists =
@@ -176,7 +181,8 @@ public class CodeMappings {
                             .query(Integer.class)
                             .single();
             if (exists == null || exists == 0) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "존재하지 않는 품목 표현입니다.");
+                throw new ApiException(
+                        ErrorCode.VALIDATION_FAILED, "존재하지 않는 품목 표현입니다.", List.of("termId"));
             }
         }
 

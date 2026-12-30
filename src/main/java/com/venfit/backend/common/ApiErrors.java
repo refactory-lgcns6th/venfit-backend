@@ -2,6 +2,7 @@ package com.venfit.backend.common;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.slf4j.MDC;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -19,6 +20,8 @@ class ApiErrors {
     @ExceptionHandler
     ResponseEntity<Object> api(ApiException e) {
         String trace = MDC.get("trace_id");
+        boolean input =
+                e.code() == ErrorCode.VALIDATION_FAILED || e.code() == ErrorCode.MISSING_REQUIRED;
         return ResponseEntity.status(e.code().status)
                 .contentType(MediaType.APPLICATION_JSON) // SSE나 PDF를 요청했어도 오류는 JSON으로 준다
                 .body(
@@ -30,16 +33,29 @@ class ApiErrors {
                                         "message",
                                         e.getMessage(),
                                         "details",
-                                        e.details(),
+                                        input ? e.fields() : e.details(),
                                         "traceId",
                                         trace == null ? "" : trace)));
     }
 
     @ExceptionHandler
     ResponseEntity<Object> invalid(MethodArgumentNotValidException e) {
-        List<String> fields =
-                e.getFieldErrors().stream().map(f -> f.getField()).distinct().toList();
-        return api(new ApiException(ErrorCode.VALIDATION_FAILED, "입력값을 확인해 주세요.", fields));
+        var fields =
+                e.getFieldErrors().stream()
+                        .map(f -> ErrorField.of(f.getField(), lineId(e, f.getField())))
+                        .toList();
+        return api(
+                new ApiException(ErrorCode.VALIDATION_FAILED, "입력값을 확인해 주세요.", List.of(), fields));
+    }
+
+    /** 경로의 첫 배열 원소가 품목행이면 그 ID. */
+    private static UUID lineId(MethodArgumentNotValidException e, String path) {
+        int end = path.indexOf(']') + 1;
+        return end > 0
+                        && e.getBindingResult().getRawFieldValue(path.substring(0, end))
+                                instanceof LineInput line
+                ? line.purchaseRequestLineId()
+                : null;
     }
 
     @ExceptionHandler

@@ -4,6 +4,7 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ErrorField;
 import com.venfit.backend.common.Executions;
 import com.venfit.backend.common.Executions.ExecutionAction;
 import com.venfit.backend.common.Executions.ExecutionCommand;
@@ -29,9 +30,12 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -153,19 +157,45 @@ class PrSubmissions {
             BigDecimal qty,
             String unit,
             LocalDate desiredDate,
-            boolean incomplete) {
+            String unanswered) {
 
         boolean ready() {
-            return "READY".equals(state)
-                    && !incomplete
-                    && present(itemCode)
-                    && present(name)
-                    && present(specs)
-                    && !List.of("[]", "{}", "null", "\"\"").contains(specs.strip())
-                    && qty != null
-                    && qty.signum() > 0
-                    && present(unit)
-                    && desiredDate != null;
+            return "READY".equals(state) && missing().isEmpty();
+        }
+
+        /** 저장된 누락·재확인 항목과 비어 있는 등록 값. 등록할 수량과 단위는 품목코드가 정해져야 생긴다. */
+        private Set<String> missing() {
+            var missing = new LinkedHashSet<String>();
+            if (!unanswered.isEmpty()) {
+                missing.addAll(List.of(unanswered.split(",")));
+            }
+            if (!present(name)) {
+                missing.add("itemName");
+            }
+            if (!present(specs) || List.of("[]", "{}", "null", "\"\"").contains(specs.strip())) {
+                missing.add("specs");
+            }
+            if (desiredDate == null) {
+                missing.add("requestedDeliveryDate");
+            }
+            if (!present(itemCode)) {
+                missing.add("erpItemCode");
+                return missing;
+            }
+            if (qty == null || qty.signum() <= 0) {
+                missing.add("requestedQty");
+            }
+            if (!present(unit)) {
+                missing.add("requestedUom");
+            }
+            return missing;
+        }
+
+        /** 값은 모두 있는데 준비되지 않은 행은 품목을 다시 확정해야 한다. */
+        Stream<ErrorField> errors() {
+            var missing = missing();
+            return (missing.isEmpty() ? Set.of("erpItemCode") : missing)
+                    .stream().map(field -> new ErrorField(field, id));
         }
 
         PrCreateLine erpLine() {
@@ -302,13 +332,10 @@ class PrSubmissions {
                     "최신 구매요청 초안을 다시 확인해 주세요.",
                     lines.stream().map(line -> line.id().toString()).toList());
         }
-        var missing =
-                lines.stream()
-                        .filter(line -> !line.ready())
-                        .map(line -> line.id().toString())
-                        .toList();
+        var missing = lines.stream().filter(line -> !line.ready()).flatMap(Line::errors).toList();
         if (waiting || lines.isEmpty() || !missing.isEmpty()) {
-            throw new ApiException(ErrorCode.MISSING_REQUIRED, "품목행의 필수 등록 정보를 확인해 주세요.", missing);
+            throw new ApiException(
+                    ErrorCode.MISSING_REQUIRED, "품목행의 필수 등록 정보를 확인해 주세요.", List.of(), missing);
         }
         boolean keyUsed =
                 jdbc.sql(
@@ -670,7 +697,7 @@ class PrSubmissions {
                         """
                         SELECT purchase_request_line_id AS id, line_no AS number, line_status AS state, erp_item_code AS item_code,
                             item_name AS name, specs::text, erp_qty AS qty, erp_uom AS unit, requested_delivery_date AS desired_date,
-                            COALESCE(cardinality(missing_fields), 0) + COALESCE(cardinality(reconfirm_fields), 0) > 0 AS incomplete
+                            array_to_string(COALESCE(missing_fields, '{}') || COALESCE(reconfirm_fields, '{}'), ',') AS unanswered
                         FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? ORDER BY line_no
                         """
                                 + (lock ? " FOR UPDATE" : ""))

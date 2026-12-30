@@ -1,6 +1,7 @@
 package com.venfit.backend.agentclient;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -111,6 +112,47 @@ class AgentTasksTests extends RfqApiTest {
         agentTasks.startNext();
         verifyNoMoreInteractions(agent);
         assertThat(count("task_run WHERE status = 'PENDING'")).isEqualTo(2);
+    }
+
+    @Test
+    void startsOnlyConfiguredTasksAndLeavesOthersPending() {
+        enqueue("RFQ_DRAFT", "{\"rfqId\":\"a\",\"rfqVendorIds\":[\"b\"]}");
+        UUID quoteCompare = enqueue("QUOTE_COMPARE", "{\"quoteId\":\"a\"}");
+        UUID legalReview =
+                enqueue(
+                        "LEGAL_REVIEW",
+                        "{\"draftId\":\"a\",\"versionNo\":1,\"payloadHash\":\"b\"}");
+        AgentTasks selected = tasksFor(agent, " QUOTE_COMPARE , LEGAL_REVIEW ");
+
+        selected.startNext();
+        selected.startNext();
+        selected.startNext();
+
+        verify(agent).start(eq(quoteCompare), eq("QUOTE_COMPARE"), any(), any(), any(), any());
+        verify(agent).start(eq(legalReview), eq("LEGAL_REVIEW"), any(), any(), any(), any());
+        verifyNoMoreInteractions(agent);
+        assertThat(
+                        count(
+                                "task_run WHERE task = 'RFQ_DRAFT' AND status = 'PENDING' AND attempt_count = 0"))
+                .isEqualTo(1);
+
+        // 목록에 없던 작업은 나중에 목록에 넣으면 그때 넘어간다
+        tasksFor(agent, "RFQ_DRAFT").startNext();
+        verify(agent).start(any(), eq("RFQ_DRAFT"), any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   "})
+    void startsAllTasksWhenConfiguredTasksAreBlank(String configured) {
+        enqueue("RFQ_DRAFT", "{\"rfqId\":\"a\",\"rfqVendorIds\":[\"b\"]}");
+        enqueue("QUOTE_COMPARE", "{\"quoteId\":\"a\"}");
+        AgentTasks all = tasksFor(agent, configured);
+
+        all.startNext();
+        all.startNext();
+
+        verify(agent).start(any(), eq("RFQ_DRAFT"), any(), any(), any(), any());
+        verify(agent).start(any(), eq("QUOTE_COMPARE"), any(), any(), any(), any());
     }
 
     @ParameterizedTest
@@ -360,10 +402,32 @@ class AgentTasksTests extends RfqApiTest {
                                     assertThat(count("task_run WHERE attempt_count = 1"))
                                             .isEqualTo(1));
                 });
+        context.withPropertyValues(
+                        "venfit.agent.runs-enabled=true",
+                        "venfit.agent.run-tasks=QUOTE_COMPARE, UNKNOWN_TASK")
+                .run(c -> {
+                    assertThat(c).hasFailed();
+                    assertThat(c.getStartupFailure())
+                            .rootCause()
+                            .isInstanceOf(IllegalArgumentException.class)
+                            .hasMessageContaining("UNKNOWN_TASK");
+                });
+    }
+
+    /** 빈 이름은 오타로 본다. 모두 허용하면 빼려던 작업까지 넘어간다. */
+    @ParameterizedTest
+    @ValueSource(strings = {",", " , , ", "QUOTE_COMPARE,"})
+    void refusesAnEmptyTaskName(String configured) {
+        assertThatThrownBy(() -> tasksFor(agent, configured))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private AgentTasks tasksFor(AgentRuns runs) {
-        return new AgentTasks(access, jdbc, transactions, json, runs);
+        return tasksFor(runs, "");
+    }
+
+    private AgentTasks tasksFor(AgentRuns runs, String runTasks) {
+        return new AgentTasks(access, jdbc, transactions, json, runs, runTasks);
     }
 
     /** 품목행이 속한 구매요청 */

@@ -46,7 +46,13 @@ class RoleAccessTests extends TenantIsolationTests {
                             "GET /api/v1/purchase-requests/{purchaseRequestId}/draft",
                             Set.of(Role.REQUESTER)),
                     entry(
+                            "PATCH /api/v1/purchase-requests/{purchaseRequestId}/lines/{purchaseRequestLineId}",
+                            Set.of(Role.REQUESTER)),
+                    entry(
                             "DELETE /api/v1/purchase-requests/{purchaseRequestId}/lines/{purchaseRequestLineId}",
+                            Set.of(Role.REQUESTER)),
+                    entry(
+                            "POST /api/v1/purchase-requests/{purchaseRequestId}/cancel",
                             Set.of(Role.REQUESTER)),
                     entry(
                             "POST /api/v1/purchase-requests/{purchaseRequestId}/submit",

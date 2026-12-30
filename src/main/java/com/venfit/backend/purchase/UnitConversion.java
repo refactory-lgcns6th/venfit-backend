@@ -20,7 +20,7 @@ final class UnitConversion {
                 pack != null && StringUtils.hasText(unit) && unit.equals(pack.unit());
         if (manual != null
                 && (sameUnit
-                        || matchingPack
+                        || pack != null
                         || manual.quantityPerUnit() == null
                         || !manual.quantityPerUnit().isString()
                         || !manual.quantityPerUnit().asString().matches("[0-9]+\\.[0-9]{3}")
@@ -43,7 +43,9 @@ final class UnitConversion {
             }
             kind = "REQUESTER_ANSWER";
         } else if (!sameUnit) {
-            if (!matchingPack || pack.qty() == null || !pack.qty().matches("[0-9]+(\\.[0-9]+)?")) {
+            if (!matchingPack
+                    || pack.qty() == null
+                    || !pack.qty().matches("[0-9]+(\\.[0-9]{1,3})?")) {
                 return new Result(null, "CONVERSION_UNKNOWN");
             }
             factor = new BigDecimal(pack.qty());
@@ -68,7 +70,12 @@ final class UnitConversion {
                 new Preview(
                         converted.setScale(3, RoundingMode.UNNECESSARY).toPlainString(),
                         orderUnit,
-                        new Evidence(kind, item.itemCode(), unit, orderUnit, factor)),
+                        new Evidence(
+                                kind,
+                                item.itemCode(),
+                                unit,
+                                orderUnit,
+                                factor.setScale(3, RoundingMode.UNNECESSARY).toPlainString())),
                 null);
     }
 
@@ -86,7 +93,7 @@ final class UnitConversion {
             String itemCode,
             String fromUnit,
             String toUnit,
-            BigDecimal conversionFactor) {}
+            String conversionFactor) {}
 
     record Result(Preview preview, String holdReason) {}
 }

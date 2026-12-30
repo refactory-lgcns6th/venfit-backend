@@ -750,7 +750,7 @@ class ToolAccessTests {
                 .andExpect(jsonPath("$.data.conversionEvidence.itemCode").value("A"))
                 .andExpect(jsonPath("$.data.conversionEvidence.fromUnit").value("BOX"))
                 .andExpect(jsonPath("$.data.conversionEvidence.toUnit").value("EA"))
-                .andExpect(jsonPath("$.data.conversionEvidence.conversionFactor").value(10.0));
+                .andExpect(jsonPath("$.data.conversionEvidence.conversionFactor").value("10.000"));
         assertThat(erpQuery).isEqualTo("code=A");
         assertThat(SignedJWT.parse(erpToken).getJWTClaimsSet().getStringClaim("empNo"))
                 .isEqualTo("M20101");
@@ -765,7 +765,7 @@ class ToolAccessTests {
                 .andExpect(jsonPath("$.data.erpQty").value("3.000"))
                 .andExpect(jsonPath("$.data.erpUom").value("BOX"))
                 .andExpect(jsonPath("$.data.conversionEvidence.kind").value("ERP_PACK"))
-                .andExpect(jsonPath("$.data.conversionEvidence.conversionFactor").value(1));
+                .andExpect(jsonPath("$.data.conversionEvidence.conversionFactor").value("1.000"));
         assertThat(stored()).isEqualTo(before);
     }
 
@@ -777,26 +777,25 @@ class ToolAccessTests {
                 """
                 {"itemCode":"A","manualConversion":{"quantityPerUnit":%s,"unit":"%s"}}
                 """;
-        for (String item :
-                List.of(
-                        "{\"itemCode\":\"A\",\"orderUnit\":\"EA\"}",
-                        """
-                        {"itemCode":"A","orderUnit":"EA","packageRule":{"unit":"PALLET","qty":"10.000"}}
-                        """)) {
-            conversionItem(item);
-            rejected(conversion(run, "{\"itemCode\":\"A\"}"), 422, "CONVERSION_UNKNOWN");
-            conversion(run, manual.formatted("\"100.000\"", "EA"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.data.erpQty").value("300.000"))
-                    .andExpect(jsonPath("$.data.erpUom").value("EA"))
-                    .andExpect(jsonPath("$.data.conversionEvidence.kind").value("REQUESTER_ANSWER"))
-                    .andExpect(jsonPath("$.data.conversionEvidence.conversionFactor").value(100.0));
-        }
+        conversionItem("{\"itemCode\":\"A\",\"orderUnit\":\"EA\"}");
+        rejected(conversion(run, "{\"itemCode\":\"A\"}"), 422, "CONVERSION_UNKNOWN");
+        conversion(run, manual.formatted("\"100.000\"", "EA"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.erpQty").value("300.000"))
+                .andExpect(jsonPath("$.data.erpUom").value("EA"))
+                .andExpect(jsonPath("$.data.conversionEvidence.kind").value("REQUESTER_ANSWER"))
+                .andExpect(jsonPath("$.data.conversionEvidence.conversionFactor").value("100.000"));
         for (String invalid :
                 List.of("100.000", "\"100\"", "\"0.000\"", "\"-1.000\"", "\"1.0001\"")) {
             rejected(conversion(run, manual.formatted(invalid, "EA")), 422, "VALIDATION_FAILED");
         }
         rejected(conversion(run, manual.formatted("\"100.000\"", "BOX")), 422, "VALIDATION_FAILED");
+        conversionItem(
+                """
+                {"itemCode":"A","orderUnit":"EA","packageRule":{"unit":"PALLET","qty":"10.000"}}
+                """);
+        rejected(conversion(run, "{\"itemCode\":\"A\"}"), 422, "CONVERSION_UNKNOWN");
+        rejected(conversion(run, manual.formatted("\"100.000\"", "EA")), 422, "VALIDATION_FAILED");
         conversionItem(
                 """
                 {"itemCode":"A","orderUnit":"EA","packageRule":{"unit":"BOX","qty":"10.000"}}

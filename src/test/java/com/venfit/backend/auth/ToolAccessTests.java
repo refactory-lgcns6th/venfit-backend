@@ -1060,6 +1060,75 @@ class ToolAccessTests {
         assertThat(output).doesNotContain("비밀 볼트");
     }
 
+    /** T-38. U-010과 같은 내용을 본인 초안만 주고, 409 뒤 읽은 버전으로 다시 저장된다. */
+    @Test
+    void draftIsReadLikeTheScreenAndSavedAgain() throws Exception {
+        requesterLogin("REQUESTER");
+        var screen =
+                new Cookie(
+                        Cookies.SESSION,
+                        sessions.create(
+                                "M20101", idp.refresh(new LoginSessions.Tokens("old", "refresh"))));
+        UUID draft = otherRequest();
+        UUID other = otherRequestOf(draft);
+        UUID run = chat("REQUESTER", draft.toString(), null);
+        save(run, draft, draft).andExpect(status().isOk());
+        rejected(save(run, draft, draft), 409, "VERSION_MISMATCH");
+
+        String tool = body(read(run, "intake", draft, draft));
+        assertThat(tool)
+                .isEqualTo(
+                        body(
+                                mvc.perform(
+                                        get("/api/v1/purchase-requests/" + draft + "/draft")
+                                                .cookie(screen))));
+        int version = JsonPath.<Integer>read(tool, "$.data.versionNo");
+        assertThat(version).isEqualTo(2);
+        String line = JsonPath.read(tool, "$.data.lines[0].purchaseRequestLineId");
+        mvc.perform(
+                        onToolPort(
+                                put("/tools/v1/purchase-requests/" + draft + "/draft")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", "intake")
+                                        .header("X-Pr-Id", draft)
+                                        .header("X-Pr-Line-Id", line)
+                                        .header("If-Match", version)
+                                        .contentType("application/json")
+                                        .content(
+                                                "{\"versionNo\":2,\"lines\":[{\"lineNo\":1,\"rawText\":\"볼트\",\"missingFields\":[]}]}")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.versionNo").value(3));
+
+        refused(read(run, "quotation", draft, draft), 403, "ACTION_NOT_ALLOWED");
+        refused(read(run, "intake", other, other), 404, "NOT_FOUND");
+        rejected(read(run, "intake", other, draft), 404, "NOT_FOUND");
+        rejected(read(run, "intake", draft, null), 422, "VALIDATION_FAILED");
+        // 초안이 연결되지 않은 실행도 없는 대상은 주지 않는다
+        UUID unlinked = chat("REQUESTER", null, null);
+        UUID missing = UUID.randomUUID();
+        refused(read(unlinked, "intake", missing, missing), 404, "NOT_FOUND");
+        for (String change :
+                List.of(
+                        "requester_emp_no = 'M99999'",
+                        "requester_emp_no = 'M20101', tenant_id = '00000000-0000-4000-8000-0000000000c2'")) {
+            jdbc.sql("UPDATE venfit.purchase_request SET " + change).update();
+            refused(read(run, "intake", draft, draft), 404, "NOT_FOUND");
+        }
+    }
+
+    private ResultActions read(UUID run, String agent, UUID path, UUID header) throws Exception {
+        var request =
+                get("/tools/v1/purchase-requests/" + path + "/draft")
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", agent);
+        if (header != null) {
+            request.header("X-Pr-Id", header);
+        }
+        return mvc.perform(onToolPort(request));
+    }
+
     private ResultActions save(UUID run, UUID path, UUID header) throws Exception {
         var request =
                 put("/tools/v1/purchase-requests/" + path + "/draft")

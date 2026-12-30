@@ -122,13 +122,41 @@ class ModelUsageTests extends RfqApiTest {
         reserve(run, "haiku", "0.10");
     }
 
-    /** 답변을 저장해야 하므로 채팅은 막기만 하고 멈추지 않는다. */
+    /** 병렬 예약에서도 예상 입력·최대 출력 토큰을 합산해 토큰 상한을 넘기지 않는다. */
+    @Test
+    void simultaneousReservationsDoNotPassTheTokenLimit() throws Exception {
+        limits(LIMITS.replace("\"concurrentCalls\": 3", "\"concurrentCalls\": 100"));
+        List<Callable<Boolean>> calls =
+                IntStream.range(0, 4)
+                        .mapToObj(i -> run("RFQ_DRAFT"))
+                        .<Callable<Boolean>>map(r ->
+                                () -> {
+                                    try {
+                                        reserve(r, "sonnet", "0.01", 400, 200);
+                                        return true;
+                                    } catch (ApiException e) {
+                                        return false;
+                                    }
+                                })
+                        .toList();
+        int accepted = 0;
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            for (var result : pool.invokeAll(calls)) {
+                accepted += result.get() ? 1 : 0;
+            }
+        }
+        assertThat(accepted).isEqualTo(1);
+        assertThat(rows()).isEqualTo(1);
+    }
+
+    /** 답변을 저장해야 하므로 채팅은 실행을 RUNNING으로 두되 같은 실행의 후속 호출은 다른 모델까지 모두 막는다. */
     @Test
     void aChatIsRefusedButNotStopped() {
         limits(LIMITS.replace("\"calls\": 10", "\"calls\": 0"));
         ToolRun chat = run("CHAT");
         assertThat(refused(chat, "sonnet", "0.10")).isEqualTo(ErrorCode.USAGE_LIMIT_REACHED);
         assertThat(state(chat)).isEqualTo("RUNNING/-");
+        assertThat(refused(chat, "haiku", "0.10")).isEqualTo(ErrorCode.USAGE_LIMIT_REACHED);
     }
 
     @Test
@@ -299,7 +327,11 @@ class ModelUsageTests extends RfqApiTest {
     }
 
     private UUID reserve(ToolRun run, String model, String cost) {
-        return usage.record(run, null, null, entry(model, cost)).llmUsageId();
+        return reserve(run, model, cost, 0, 0);
+    }
+
+    private UUID reserve(ToolRun run, String model, String cost, int input, int maxOutput) {
+        return usage.record(run, null, null, entry(model, cost, input, maxOutput)).llmUsageId();
     }
 
     private void settle(
@@ -328,6 +360,10 @@ class ModelUsageTests extends RfqApiTest {
     }
 
     private static Entry entry(String model, String cost) {
+        return entry(model, cost, 0, 0);
+    }
+
+    private static Entry entry(String model, String cost, int estimatedInput, int maxOutput) {
         return new Entry(
                 Status.STARTED,
                 null,
@@ -344,6 +380,8 @@ class ModelUsageTests extends RfqApiTest {
                 List.of("quoteId", "unitPrice"),
                 null,
                 cost == null ? null : new BigDecimal(cost),
+                estimatedInput,
+                maxOutput,
                 null,
                 null,
                 null,
@@ -364,6 +402,8 @@ class ModelUsageTests extends RfqApiTest {
         return new Entry(
                 status,
                 id,
+                null,
+                null,
                 null,
                 null,
                 null,

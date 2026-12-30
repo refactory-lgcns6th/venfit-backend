@@ -511,7 +511,7 @@ class ToolAccessTests {
                         """)
                 .update();
         String reservation =
-                "{\"status\":\"STARTED\",\"agent\":\"quotation\",\"judgmentName\":\"mail_draft\",\"modelId\":\"m\",\"modelTier\":\"MID\",\"modelPolicyVersion\":1,\"region\":\"r\",\"promptVersion\":\"1\",\"inputHash\":\"h\",\"fieldsUsed\":[\"unitPrice\"],\"estimatedCostUsd\":0.1}";
+                "{\"status\":\"STARTED\",\"agent\":\"quotation\",\"judgmentName\":\"mail_draft\",\"modelId\":\"m\",\"modelTier\":\"MID\",\"modelPolicyVersion\":1,\"region\":\"r\",\"promptVersion\":\"1\",\"inputHash\":\"h\",\"fieldsUsed\":[\"unitPrice\"],\"estimatedCostUsd\":0.1,\"estimatedInputTokens\":10,\"maxOutputTokens\":10}";
         try {
             UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "RFQ_DRAFT");
             String id = JsonPath.read(body(usage(run, reservation)), "$.data.llmUsageId");

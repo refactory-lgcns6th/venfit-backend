@@ -91,6 +91,8 @@ class ModelUsage {
             List<@NotNull @Pattern(regexp = TEXT) String> fieldsUsed,
             @Min(0) @Max(2) Integer retryCount,
             @PositiveOrZero @DecimalMax("9999") BigDecimal estimatedCostUsd,
+            @PositiveOrZero Integer estimatedInputTokens,
+            @PositiveOrZero Integer maxOutputTokens,
             @PositiveOrZero Integer inputTokens,
             @PositiveOrZero Integer outputTokens,
             @PositiveOrZero Integer cacheReadTokens,
@@ -219,6 +221,8 @@ class ModelUsage {
         required.put("promptVersion", entry.promptVersion());
         required.put("inputHash", entry.inputHash());
         required.put("estimatedCostUsd", entry.estimatedCostUsd());
+        required.put("estimatedInputTokens", entry.estimatedInputTokens());
+        required.put("maxOutputTokens", entry.maxOutputTokens());
         List<String> missing =
                 required.entrySet().stream()
                         .filter(e -> e.getValue() == null || e.getValue().toString().isBlank())
@@ -228,6 +232,7 @@ class ModelUsage {
             throw invalid(missing);
         }
         BigDecimal estimate = entry.estimatedCostUsd().setScale(6, RoundingMode.UP);
+        long estimatedTokens = (long) entry.estimatedInputTokens() + entry.maxOutputTokens();
         var stopped = new ArrayList<String>();
         // 한도에 걸리면 실행을 멈춘 기록은 남겨야 하므로 커밋한 뒤에 거절한다
         UUID id =
@@ -242,6 +247,19 @@ class ModelUsage {
                                     access.tenantId())
                             .query(Integer.class)
                             .single();
+                    if ("CHAT".equals(run.task())) {
+                        String priorStop =
+                                jdbc.sql(
+                                                "SELECT payload ->> 'limitStopReason' FROM venfit.task_run WHERE task_run_id = ? AND tenant_id = ?")
+                                        .params(run.taskRunId(), access.tenantId())
+                                        .query(String.class)
+                                        .optional()
+                                        .orElse(null);
+                        if (priorStop != null) {
+                            stopped.add(priorStop);
+                            return null;
+                        }
+                    }
                     Limits limits = limits();
                     ModelLimit limit = limits.perModel().get(entry.modelId());
                     if (limit == null) {
@@ -255,13 +273,19 @@ class ModelUsage {
                                     used.getOrDefault(entry.modelId(), Used.NONE),
                                     total(used),
                                     estimate,
+                                    estimatedTokens,
                                     RECOMMENDATIONS.contains(run.task())
                                             ? recommendationSeconds(scope)
                                             : -1);
                     if (reason != null) {
                         stopped.add(reason);
-                        // 채팅은 답변으로 끝난다. 여기서 멈추면 그때까지 만든 답변을 저장하지 못한다
-                        if (!"CHAT".equals(run.task())) {
+                        // 채팅은 답변으로 끝난다. 실행은 RUNNING으로 두되 같은 실행의 후속 호출은 모두 막는다
+                        if ("CHAT".equals(run.task())) {
+                            jdbc.sql(
+                                            "UPDATE venfit.task_run SET payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object('limitStopReason', ?), updated_at = now() WHERE task_run_id = ? AND tenant_id = ?")
+                                    .params(reason, run.taskRunId(), access.tenantId())
+                                    .update();
+                        } else {
                             finishes.finish(run.taskRunId(), RunFinishes.Status.STOPPED, reason);
                         }
                         return null;
@@ -286,11 +310,12 @@ class ModelUsage {
             Used used,
             BigDecimal total,
             BigDecimal estimate,
+            long estimatedTokens,
             long seconds) {
         if (used.calls() >= limit.calls()) {
             return "MODEL_CALL_LIMIT";
         }
-        if (used.tokens() >= limit.tokens()) {
+        if (used.tokens() >= limit.tokens() || used.tokens() + estimatedTokens > limit.tokens()) {
             return "TOKEN_LIMIT";
         }
         if (used.costUsd().add(estimate).compareTo(limit.costUsd()) > 0) {
@@ -306,9 +331,11 @@ class ModelUsage {
         return jdbc.sql(
                         """
                         INSERT INTO venfit.llm_usage (tenant_id, task_run_id, purchase_request_id, purchase_request_line_id, judgment_name, agent, model_id, model_tier,
-                            model_policy_version, region, failover_stage, is_fallback_model, prompt_version, input_hash, fields_used, retry_count, estimated_cost_usd, status)
+                            model_policy_version, region, failover_stage, is_fallback_model, prompt_version, input_hash, fields_used, retry_count, estimated_cost_usd,
+                            input_tokens, output_tokens, status)
                         SELECT t.tenant_id, t.task_run_id, :request::uuid, :line::uuid, :judgment, :agent, :model, :tier,
-                            :policy, :region, :failover, :fallback, :prompt, :hash, CAST(:fields AS text[]), :retry, :estimate, 'STARTED'
+                            :policy, :region, :failover, :fallback, :prompt, :hash, CAST(:fields AS text[]), :retry, :estimate,
+                            :estimatedInput, :maxOutput, 'STARTED'
                         FROM venfit.task_run t WHERE t.task_run_id = :run AND t.tenant_id = :tenant AND t.status = 'RUNNING'
                         RETURNING llm_usage_id
                         """)
@@ -331,6 +358,8 @@ class ModelUsage {
                                 : entry.fieldsUsed().toArray(String[]::new))
                 .param("retry", Objects.requireNonNullElse(entry.retryCount(), 0))
                 .param("estimate", estimate)
+                .param("estimatedInput", entry.estimatedInputTokens())
+                .param("maxOutput", entry.maxOutputTokens())
                 .param("run", run.taskRunId())
                 .param("tenant", access.tenantId())
                 .query(UUID.class)
@@ -418,9 +447,9 @@ class ModelUsage {
         var totals = new LinkedHashMap<String, ModelTotal>();
         var unknownCost = new HashSet<String>();
         jdbc.sql(
-                        "SELECT u.model_id, "
+                        "SELECT u.model_id, CASE WHEN u.status = 'STARTED' THEN 0::bigint ELSE "
                                 + INPUT
-                                + " AS input, COALESCE(u.output_tokens, 0)::bigint AS output, "
+                                + " END AS input, CASE WHEN u.status = 'STARTED' THEN 0::bigint ELSE COALESCE(u.output_tokens, 0)::bigint END AS output, "
                                 + COST
                                 + " AS cost_usd, u.cost_usd IS NOT NULL AS cost_known, u.updated_at FROM venfit.llm_usage u WHERE u.tenant_id = ? AND u.purchase_request_id = ? AND u.status <> 'BLOCKED' ORDER BY u.updated_at, u.llm_usage_id")
                 .params(access.tenantId(), requestId)

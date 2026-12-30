@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqApiTest;
+import com.venfit.backend.temp.TempCommon;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.annotation.Annotation;
@@ -54,6 +55,12 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     "POST /api/v1/auth/logout",
                     "POST /tools/v1/legal/search"); // 모든 고객사가 함께 쓰는 조문
 
+    static final String NOTIFICATION_STREAM = "GET /api/v1/notifications/stream";
+
+    /** U-143·U-145·U-119. 역할과 상관없이 부르고 남의 자료가 없다. */
+    static final Set<String> NO_ROLE =
+            Set.of("GET /api/v1/auth/login", "POST /api/v1/auth/logout", "GET /api/v1/me");
+
     /** 시험에 없는 ERP와 에이전트를 부르는 곳까지 가서 503이 나는 API. 다른 API의 503은 실패다. */
     private static final Set<String> NEEDS_SERVER =
             Set.of(
@@ -69,6 +76,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
     private static final Map<String, String> BODIES = new HashMap<>();
 
     static {
+        BODIES.put("/api/v1/chat/sessions", "{'channel':'{channel}'}");
+        BODIES.put("/api/v1/admin/signal-permission", "{'status':'WITHDRAWN'}");
         String line = "/api/v1/purchase-request-lines/{purchaseRequestLineId}";
         String toolLine = "/tools/v1/purchase-request-lines/{purchaseRequestLineId}";
         String version = "{'versionNo':1,'payloadHash':'h','approvedPayloadHash':'h'";
@@ -163,6 +172,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
     @Autowired
     @Qualifier("requestMappingHandlerMapping")
     RequestMappingHandlerMapping mappings;
+
+    @Autowired DataSource db;
 
     final Map<String, String> ids = new HashMap<>();
 
@@ -376,6 +387,12 @@ abstract class TenantIsolationTests extends RfqApiTest {
         return path;
     }
 
+    /** API를 부를 직원으로 로그인하고, 도구를 부를 에이전트를 돌려준다. */
+    String loginFor(boolean requester) {
+        login(requester ? "M20101" : "P20101", Role.values());
+        return requester ? "requester" : "buyer";
+    }
+
     Reply callApi(HttpMethod method, String api) {
         return callApi(method, api, "", UnaryOperator.identity());
     }
@@ -387,12 +404,11 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         || api.equals("/tools/v1/sessions")
                         || api.endsWith("/submit")
                         || api.endsWith("/submission");
-        String actor = requester ? "M20101" : "P20101";
         String runKey =
                 api.equals("/tools/v1/purchase-requests/{purchaseRequestId}/status")
                         ? "buyerChatRunId"
                         : "taskRunId";
-        login(actor, Role.values());
+        String agent = loginFor(requester);
         String key = key();
         ToolRun run =
                 api.equals(SAVE_EVALUATION)
@@ -400,13 +416,14 @@ abstract class TenantIsolationTests extends RfqApiTest {
                                 UUID.fromString(ids.get("recommendRunId")),
                                 "VENDOR_RECOMMEND",
                                 "SYSTEM")
-                        : new ToolRun(UUID.fromString(ids.get(runKey)), "CHAT", actor);
+                        : new ToolRun(
+                                UUID.fromString(ids.get(runKey)), "CHAT", TempCommon.user.empNo());
         return call(
                 MockMvcRequestBuilders.request(method, path(api) + query)
                         .header("Idempotency-Key", key)
                         .header("If-Match", "h")
-                        .header("X-Pr-Line-Id", LINE)
-                        .header("X-Agent-Id", requester ? "requester" : "buyer")
+                        .header("X-Pr-Line-Id", toolLine)
+                        .header("X-Agent-Id", agent)
                         .requestAttr(ToolRun.NAME, run)
                         .contentType("application/json")
                         .content(
@@ -442,7 +459,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
             String path = api.substring(api.indexOf(' ') + 1);
             if ((path.contains("{") || method != HttpMethod.GET && !NO_ID.contains(api))
                     && !path.equals("/api/v1/vendors/{vendorId}")
-                    && !path.startsWith("/tools/v1/runs/")) {
+                    && !api.equals("POST /tools/v1/runs/{taskRunId}/finish")
+                    && !shared().contains(api)) {
                 prepare();
                 replies.put(api, callApi(method, path));
             }
@@ -450,8 +468,19 @@ abstract class TenantIsolationTests extends RfqApiTest {
         return replies;
     }
 
+    /** 남의 것이 없어 부르지 않을 API. */
+    Set<String> shared() {
+        return Set.of();
+    }
+
     /** API마다 부르기 전에 할 일. */
     void prepare() {}
+
+    /** 앞 API가 바꾼 자료를 되돌린다. */
+    void reset() {
+        new ResourceDatabasePopulator(new ClassPathResource("seed/common-test.sql")).execute(db);
+        seed();
+    }
 
     /** ID를 받지 않는 조회. */
     Map<String, Reply> callLists() {
@@ -459,21 +488,25 @@ abstract class TenantIsolationTests extends RfqApiTest {
         apis().forEach((api, method) -> {
             if (method == HttpMethod.GET
                     && !api.contains("{")
-                    && !api.endsWith("/me")
-                    && !api.endsWith("/stream") // 끝나지 않는 응답이라 LoginTests가 본다
-                    && !api.contains("/auth/")) {
+                    && !NO_ROLE.contains(api)
+                    && !shared().contains(api)
+                    && !api.equals(NOTIFICATION_STREAM)) { // 끝나지 않는 응답이라 LoginTests가 본다
                 replies.put(api, callApi(method, api.substring(4)));
             }
         });
         return replies;
     }
 
-    private Map<String, HttpMethod> apis() {
+    Map<String, HttpMethod> apis() {
         var apis = new TreeMap<String, HttpMethod>();
         mappings.getHandlerMethods()
                 .forEach((info, handler) -> {
                     if (handler.getBeanType().getName().startsWith("com.venfit.")) {
-                        for (var method : info.getMethodsCondition().getMethods()) {
+                        var methods = info.getMethodsCondition().getMethods();
+                        assertThat(methods)
+                                .as("%s에 HTTP 메서드를 명시해야 함. 비어 있으면 이 목록에서 빠짐", info)
+                                .isNotEmpty();
+                        for (var method : methods) {
                             for (String path : info.getPatternValues()) {
                                 apis.put(method + " " + path, method.asHttpMethod());
                             }
@@ -574,14 +607,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
     /** 위 시험이 헛돌지 않는지 본다. 같은 고객사에서는 같은 호출이 자료를 찾는다. */
     static class SameTenantTests extends TenantIsolationTests {
 
-        @Autowired DataSource db;
-
-        /** 앞 API가 바꾼 자료를 되돌린다. */
         @Override
         void prepare() {
-            new ResourceDatabasePopulator(new ClassPathResource("seed/common-test.sql"))
-                    .execute(db);
-            seed();
+            reset();
         }
 
         @Test
@@ -667,8 +695,6 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         List.of(
                                 "UPDATE venfit.mail_message SET raw_doc_id = '{rawDocId}' WHERE mail_message_id = '{linkedMailId}'",
                                 "INSERT INTO venfit.mail_message_link (tenant_id, mail_message_id, rfq_vendor_id, linked_by) SELECT tenant_id, '{linkedMailId}', rfq_vendor_id, 'SYSTEM' FROM venfit.rfq_vendor WHERE rfq_vendor_id = '{rfqVendorId}'"));
-
-        @Autowired DataSource db;
 
         @Test
         void otherTenantsIdInTheBodyIsRefused() {

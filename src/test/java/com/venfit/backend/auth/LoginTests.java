@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.jayway.jsonpath.JsonPath;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
 import jakarta.servlet.http.Cookie;
@@ -34,6 +35,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -533,6 +535,76 @@ class LoginTests {
         assertThat(done.getHeaders("Set-Cookie").toString() + done.getContentAsString())
                 .doesNotContain("refresh-1", "eyJ");
         assertThat(log.getAll()).doesNotContain("refresh-1", "eyJ", id);
+    }
+
+    @Test
+    void everyScreenResponseHasGeneratedTraceIdAndCleansMdc() throws Exception {
+        String forged = "00000000000000000000000000000000";
+        Cookie session = login();
+
+        // 성공 응답은 바깥 헤더를 무시하고 새 번호를 준다
+        var ok =
+                mvc.perform(get("/api/v1/me").cookie(session).header("X-Trace-Id", forged))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse();
+        assertThat(ok.getHeaders("X-Trace-Id"))
+                .singleElement()
+                .asString()
+                .matches("[0-9a-f]{32}")
+                .isNotEqualTo(forged);
+        assertThat(MDC.get("trace_id")).isNull();
+
+        // 인증·사내망·세션·CSRF 필터가 먼저 막은 오류 응답에도 헤더와 본문의 번호가 같다
+        assertErrorTrace(
+                mvc.perform(get("/api/v1/me").header("X-Trace-Id", forged))
+                        .andExpect(status().isUnauthorized())
+                        .andReturn()
+                        .getResponse(),
+                forged);
+        assertErrorTrace(
+                mvc.perform(from("203.0.113.5").header("X-Trace-Id", forged))
+                        .andExpect(status().isForbidden())
+                        .andReturn()
+                        .getResponse(),
+                forged);
+        assertErrorTrace(
+                mvc.perform(
+                                post(LoginController.LOGOUT)
+                                        .cookie(session)
+                                        .header("X-Trace-Id", forged))
+                        .andExpect(status().isForbidden())
+                        .andReturn()
+                        .getResponse(),
+                forged);
+        IDP.failure = 400;
+        assertErrorTrace(
+                mvc.perform(get("/api/v1/me").cookie(session).header("X-Trace-Id", forged))
+                        .andExpect(status().isUnauthorized())
+                        .andReturn()
+                        .getResponse(),
+                forged);
+        IDP.failure = 0;
+
+        // 알림 SSE 응답에도 추적 번호가 붙는다
+        var sse = open(login());
+        try (var ignored = sse.body()) {
+            assertThat(sse.statusCode()).isEqualTo(200);
+            assertThat(sse.headers().allValues("X-Trace-Id"))
+                    .singleElement()
+                    .asString()
+                    .matches("[0-9a-f]{32}");
+        }
+    }
+
+    private static void assertErrorTrace(MockHttpServletResponse response, String forged)
+            throws Exception {
+        String header = response.getHeader("X-Trace-Id");
+        assertThat(response.getHeaders("X-Trace-Id")).singleElement();
+        assertThat(header).matches("[0-9a-f]{32}").isNotEqualTo(forged);
+        assertThat(JsonPath.<String>read(response.getContentAsString(), "$.error.traceId"))
+                .isEqualTo(header);
+        assertThat(MDC.get("trace_id")).isNull();
     }
 
     private MockHttpServletRequestBuilder from(String address) {

@@ -37,6 +37,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -49,6 +50,7 @@ import org.springframework.boot.web.server.servlet.context.ServletWebServerAppli
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.jdbc.Sql;
@@ -94,6 +96,8 @@ class ToolAccessTests {
 
     static volatile String erpToken;
 
+    static volatile String erpTrace;
+
     @Autowired MockMvc mvc;
 
     @Autowired JdbcClient jdbc;
@@ -130,6 +134,7 @@ class ToolAccessTests {
                 x -> {
                     erpQuery = x.getRequestURI().getQuery();
                     erpToken = x.getRequestHeaders().getFirst("X-ERP-Access-Token");
+                    erpTrace = x.getRequestHeaders().getFirst("X-Trace-Id");
                     byte[] body = erpAnswer.getBytes(StandardCharsets.UTF_8);
                     x.getResponseHeaders().add("Content-Type", "application/json");
                     x.sendResponseHeaders(erpStatus, body.length);
@@ -157,6 +162,7 @@ class ToolAccessTests {
         login();
         erp(200, "{\"data\":{\"result\":\"NONE\",\"items\":[]}}");
         erpQuery = null;
+        erpTrace = null;
     }
 
     @Test
@@ -946,6 +952,111 @@ class ToolAccessTests {
         }
         refused(sessions(buyer, "requester", ""), 403, "ACTION_NOT_ALLOWED");
         refused(sessions(requester, "buyer", ""), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void toolResponsesUseRunTraceIdOnlyAfterPassingAllChecks() throws Exception {
+        String runTrace = "abcdef0123456789abcdef0123456789";
+        String forged = "11111111111111111111111111111111";
+        requesterLogin("REQUESTER");
+        UUID run = chat("REQUESTER", null, null);
+        jdbc.sql("UPDATE venfit.task_run SET trace_id = ? WHERE task_run_id = ?")
+                .params(runTrace, run)
+                .update();
+
+        // 모든 검사를 통과하면 성공 응답 헤더와 ERP 호출 헤더에 실행의 trace_id를 쓴다
+        var ok =
+                items(run, "X-Trace-Id", forged)
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse();
+        assertThat(ok.getHeaders("X-Trace-Id")).containsExactly(runTrace);
+        assertThat(erpTrace).isEqualTo(runTrace);
+        assertThat(MDC.get("trace_id")).isNull();
+
+        // 검사를 통과한 뒤 도구 안에서 오류가 나도 실행의 trace_id를 헤더와 오류 본문에 쓴다
+        var toolError =
+                mvc.perform(
+                                sessionTool(run, "requester", "?from=yesterday")
+                                        .header("X-Trace-Id", forged))
+                        .andExpect(status().isBadRequest())
+                        .andReturn()
+                        .getResponse();
+        assertThat(toolError.getHeaders("X-Trace-Id")).containsExactly(runTrace);
+        assertThat(JsonPath.<String>read(toolError.getContentAsString(), "$.error.traceId"))
+                .isEqualTo(runTrace);
+        assertThat(MDC.get("trace_id")).isNull();
+
+        // 실행의 trace_id가 비어 있으면 새로 만든 번호를 그대로 쓴다
+        for (String empty : List.of("", "   ")) {
+            jdbc.sql("UPDATE venfit.task_run SET trace_id = ? WHERE task_run_id = ?")
+                    .params(empty.isEmpty() ? null : empty, run)
+                    .update();
+            var fallback =
+                    items(run, "X-Trace-Id", forged)
+                            .andExpect(status().isOk())
+                            .andReturn()
+                            .getResponse();
+            assertThat(fallback.getHeaders("X-Trace-Id"))
+                    .singleElement()
+                    .asString()
+                    .matches("[0-9a-f]{32}")
+                    .isNotEqualTo(forged);
+            assertThat(erpTrace).isEqualTo(fallback.getHeader("X-Trace-Id"));
+            assertThat(MDC.get("trace_id")).isNull();
+        }
+
+        // 인증이나 실행 검사에서 거절하면 실행의 trace_id와 바깥 헤더를 쓰지 않는다
+        jdbc.sql("UPDATE venfit.task_run SET trace_id = ? WHERE task_run_id = ?")
+                .params(runTrace, run)
+                .update();
+        var badAgent =
+                mvc.perform(
+                                itemTool(run, "buyer")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Trace-Id", forged))
+                        .andExpect(status().isForbidden())
+                        .andReturn()
+                        .getResponse();
+        assertRefusedTrace(badAgent, runTrace, forged);
+
+        var badCaller =
+                mvc.perform(
+                                itemTool(run, "intake")
+                                        .header("Authorization", "")
+                                        .header("X-Trace-Id", forged))
+                        .andExpect(status().isForbidden())
+                        .andReturn()
+                        .getResponse();
+        assertRefusedTrace(badCaller, runTrace, forged);
+
+        // 다른 직원의 실행으로 거절한 경우에도 그 실행의 번호를 알려 주지 않는다
+        IDP.reset();
+        login();
+        UUID buyerRun = run("RUNNING", "P20101", LINE);
+        jdbc.sql("UPDATE venfit.task_run SET trace_id = ? WHERE task_run_id = ?")
+                .params(runTrace, buyerRun)
+                .update();
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P99999'").update();
+        var otherEmployee =
+                mvc.perform(
+                                tool(buyerRun)
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Trace-Id", forged))
+                        .andExpect(status().isNotFound())
+                        .andReturn()
+                        .getResponse();
+        assertRefusedTrace(otherEmployee, runTrace, forged);
+    }
+
+    private static void assertRefusedTrace(
+            MockHttpServletResponse response, String runTrace, String forged) throws Exception {
+        String header = response.getHeader("X-Trace-Id");
+        assertThat(response.getHeaders("X-Trace-Id")).singleElement();
+        assertThat(header).matches("[0-9a-f]{32}").isNotEqualTo(runTrace).isNotEqualTo(forged);
+        assertThat(JsonPath.<String>read(response.getContentAsString(), "$.error.traceId"))
+                .isEqualTo(header);
+        assertThat(MDC.get("trace_id")).isNull();
     }
 
     private ResultActions sessions(UUID run, String agent, String query) throws Exception {

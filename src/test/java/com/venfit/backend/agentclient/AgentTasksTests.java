@@ -29,12 +29,16 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -44,6 +48,7 @@ import org.springframework.web.client.ResourceAccessException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+@ExtendWith(OutputCaptureExtension.class)
 class AgentTasksTests extends RfqApiTest {
 
     @Autowired Access access;
@@ -377,6 +382,23 @@ class AgentTasksTests extends RfqApiTest {
                 .start(any(), any(), any(), any(), any(), any());
         agentTasks.startNext();
         assertThat(count("task_run WHERE status = 'DONE' AND ended_at IS NOT NULL")).isEqualTo(1);
+    }
+
+    @Test
+    void logsStartedTaskAndRunIdOnlyOnSuccess(CapturedOutput output) {
+        UUID run = enqueue("QUOTE_COMPARE", "{\"quoteId\":\"a\"}");
+        agentTasks.startNext();
+        assertThat(output.getAll()).contains("에이전트 작업 시작 task=QUOTE_COMPARE task_run_id=" + run);
+        assertThat(MDC.get("trace_id")).isNull();
+
+        UUID failed = enqueue("QUOTE_COMPARE", "{\"quoteId\":\"b\"}");
+        doThrow(new HttpClientErrorException(HttpStatus.BAD_REQUEST))
+                .when(agent)
+                .start(any(), any(), any(), any(), any(), any());
+        agentTasks.startNext();
+        assertThat(output.getAll())
+                .doesNotContain("에이전트 작업 시작 task=QUOTE_COMPARE task_run_id=" + failed);
+        assertThat(MDC.get("trace_id")).isNull();
     }
 
     @Test

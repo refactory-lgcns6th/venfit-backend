@@ -112,7 +112,7 @@ class LineDetails {
                         .findFirst()
                         .orElseThrow(RfqLines::notFound);
         var line = summary.line();
-        var recommendation = recommendations.read(lineId, null);
+        var recommendation = recommendations.latest(lineId);
         var rfq = rfqs.latest(lineId);
         return new LineDetail(
                 lineId,

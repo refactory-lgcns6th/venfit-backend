@@ -92,6 +92,23 @@ class PrDraftLinesTests extends RfqApiTest {
         assertThat(second.path("needsReconfirm")).hasToString("[]");
     }
 
+    /** 보류 사유는 보류 중인 행에만 있고, 풀린 뒤 남은 값은 보이지 않는다. */
+    @Test
+    void showsWhatToReconfirmAndWhyTheQuantityIsOnHold() {
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET hold_reason = 'UNIT_UNKNOWN', reconfirm_fields = '{requestedUom,erpItemCode}'")
+                .update();
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET line_status = 'QTY_HOLD' WHERE line_no = 2")
+                .update();
+        var lines = read(PR + "/draft").data().path("lines");
+        assertThat(lines.get(0).has("holdReason")).isFalse();
+        assertThat(lines.get(1).path("holdReason").asString()).isEqualTo("UNIT_UNKNOWN");
+        assertThat(lines.get(1).path("needsReconfirm"))
+                .hasToString("[\"requestedUom\",\"erpItemCode\"]");
+        assertThat(lines.get(1).path("missingFields")).hasToString("[\"specs\",\"requestedQty\"]");
+    }
+
     /** 확인한 뒤 고친 버전에는 이전 확인 시각을 붙이지 않는다. */
     @Test
     void confirmedAtIsOnlyForTheConfirmedVersion() {
@@ -153,12 +170,30 @@ class PrDraftLinesTests extends RfqApiTest {
                 .isEqualTo("404 NOT_FOUND");
     }
 
-    /** 답을 기다리던 행을 지우면 남은 행만으로 확인을 기다린다. */
+    @Test
+    void readyLineLeftToReconfirmStillNeedsAnAnswer() {
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET reconfirm_fields = '{erpItemCode}' WHERE line_no = 1")
+                .update();
+        assertThat(remove(SECOND, 1)).isEqualTo("200 2");
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("ANSWER_WAIT");
+    }
+
+    /** 답을 기다리던 행을 지우면 그 행의 미확인 규격 기록도 버리고, 남은 행만으로 확인을 기다린다. */
     @Test
     void deletedLineLeavesTheDraftAndTheSubmission() {
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET missing_fields = '{requestedQty}', reconfirm_fields = '{specs}' WHERE line_no = 2")
+                .update();
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET resume_point = jsonb_build_object('other', 1, 'unconfirmedSpecs', jsonb_build_object(?, '{\"재질\": [\"value\"]}'::jsonb))")
+                .param(SECOND)
+                .update();
         String kept = row(LINE);
         assertThat(remove(SECOND, 1)).isEqualTo("200 2");
         assertThat(row(LINE)).isEqualTo(kept);
+        assertThat(value("SELECT resume_point::text FROM venfit.purchase_request"))
+                .isEqualTo("{\"other\": 1}");
         assertThat(
                         count(
                                 "purchase_request_line WHERE closed_reason = 'LINE_DELETED' AND closed_at IS NOT NULL AND line_no = 2 AND raw_text = '밸브도요'"))

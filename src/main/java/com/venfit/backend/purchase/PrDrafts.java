@@ -70,7 +70,7 @@ public class PrDrafts {
             List<DetailLine> lines,
             @JsonInclude(JsonInclude.Include.NON_NULL) Instant confirmedAt) {}
 
-    /** shortcut: 저장할 열이 없어 needsReconfirm은 늘 비고 holdReason은 없음, 열이 생기면 채운다(#159, #160). */
+    /** holdReason은 지금 보류 중인 행에만 있다. */
     record DetailLine(
             UUID purchaseRequestLineId,
             int lineNo,
@@ -85,6 +85,7 @@ public class PrDrafts {
             String erpQty,
             String erpUom,
             JsonNode conversionEvidence,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String holdReason,
             LocalDate requestedDeliveryDate,
             List<String> missingFields,
             List<String> needsReconfirm) {}
@@ -294,7 +295,8 @@ public class PrDrafts {
                 jdbc.sql(
                                 """
                                 SELECT purchase_request_line_id, line_no, raw_text, item_name, specs, term_id, erp_item_code, line_status, requested_qty, requested_uom,
-                                       erp_qty, erp_uom, conversion_evidence, requested_delivery_date, COALESCE(missing_fields, '{}') AS missing_fields
+                                       erp_qty, erp_uom, conversion_evidence, CASE WHEN line_status = 'QTY_HOLD' THEN hold_reason END AS hold_reason, requested_delivery_date,
+                                       COALESCE(missing_fields, '{}') AS missing_fields, COALESCE(reconfirm_fields, '{}') AS reconfirm_fields
                                 FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? AND closed_at IS NULL ORDER BY line_no\
                                 """)
                         .params(access.tenantId(), id)
@@ -325,9 +327,10 @@ public class PrDrafts {
                 rs.getString("erp_qty"),
                 rs.getString("erp_uom"),
                 evidence == null ? null : json.readTree(evidence),
+                rs.getString("hold_reason"),
                 rs.getObject("requested_delivery_date", LocalDate.class),
                 List.of((String[]) rs.getArray("missing_fields").getArray()),
-                List.of());
+                List.of((String[]) rs.getArray("reconfirm_fields").getArray()));
     }
 
     /** U-012. 행은 지우지 않고 종료한다. */

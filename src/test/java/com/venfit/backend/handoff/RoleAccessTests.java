@@ -158,7 +158,9 @@ class RoleAccessTests extends TenantIsolationTests {
                     "GET /api/v1/erp-code-mappings",
                     "POST /api/v1/erp-code-mappings/{tenantCodeMapId}/confirm",
                     // T-08: 남의 ID가 아니라 사업자번호로 조회한다. 품목행은 ToolGuard가 본다
-                    "GET /tools/v1/erp/suppliers/{businessRegNo}/transactions");
+                    "GET /tools/v1/erp/suppliers/{businessRegNo}/transactions",
+                    // T-09: 공통 업체의 근거. 품목행은 ToolGuard가 본다
+                    "GET /tools/v1/vendors/{vendorId}/meta");
 
     private String empNo;
     private Set<Role> roles;

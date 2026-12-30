@@ -1070,6 +1070,250 @@ class EvaluationTests extends RfqApiTest {
         assertThat(verdicts("cert", "7208")).isEqualTo("422/422/200");
     }
 
+    /** T-09. 값마다 "값/상태/모델/사업장/출처"로 줄인다. */
+    private List<String> meta(String query) {
+        var reply = read("/tools/v1/vendors/1014/meta?" + query);
+        assertThat(reply.status()).as(reply.body().toString()).isEqualTo(200);
+        return reply.data()
+                .path("values")
+                .valueStream()
+                .map(v ->
+                        Stream.of(
+                                        "value",
+                                        "status",
+                                        "productModelRef",
+                                        "siteRef",
+                                        "collectionOrigin")
+                                .map(f -> v.path(f).asString("-"))
+                                .collect(Collectors.joining("/")))
+                .toList();
+    }
+
+    /** 고객사 관측 하나. terms는 "기한, 정의 판본, 수집 출처, 재사용할 구매요청, 철회 시각"이다. */
+    private void observe(String name, String model, String site, String terms) {
+        jdbc.sql(
+                        """
+                        WITH e AS (INSERT INTO venfit.local_evidence (tenant_id, source_url, snippet, checked_at)
+                                   SELECT tenant_id, 'https://example.invalid', '발췌', now() FROM venfit.eval_run RETURNING tenant_id, evidence_id)
+                        INSERT INTO venfit.vendor_meta (tenant_id, vendor_id, meta_code, value, product_model_ref, site_ref, evidence_id,
+                            valid_until, meta_version, collection_origin, reuse_pr_id, revoked_at)
+                        SELECT tenant_id, 1014, 'cert', to_jsonb(?::text), ?, ?, evidence_id, %s FROM e
+                        """
+                                .formatted(terms))
+                .params(name, model, site)
+                .update();
+    }
+
+    private void observe(String name, String model, String site) {
+        observe(name, model, site, "NULL, 1, 'CUSTOMER', NULL, NULL");
+    }
+
+    @Test
+    void metaLeavesOutOtherModelsAndSitesAndMarksUnknownScope() {
+        observe("A", "product:1", null);
+        observe("B", "product:2", null);
+        observe("게시", "listing_item:1", null);
+        observe("사업장", null, "7208");
+        observe("다른 사업장", "product:1", "7209");
+        observe("모름", null, null);
+        String a = "A/CONFIRMED/product:1/-/CUSTOMER";
+        String b = "B/CONFIRMED/product:2/-/CUSTOMER";
+        String listed = "게시/CONFIRMED/listing_item:1/-/CUSTOMER";
+        String site = "사업장/CONFIRMED/-/7208/CUSTOMER";
+        String otherSite = "다른 사업장/CONFIRMED/product:1/7209/CUSTOMER";
+        String unknown = "모름/SCOPE_UNKNOWN/-/-/CUSTOMER";
+        assertThat(meta("metaCodes=cert"))
+                .containsExactlyInAnyOrder(a, b, listed, site, otherSite, unknown);
+        assertThat(meta("metaCodes=cert&productModelRef=product:1"))
+                .containsExactlyInAnyOrder(a, site, otherSite, unknown);
+        assertThat(meta("metaCodes=cert&productModelRef=listing_item:1"))
+                .containsExactlyInAnyOrder(listed, site, unknown);
+        assertThat(meta("metaCodes=cert&productModelRef=product:1&siteRef=7208"))
+                .containsExactlyInAnyOrder(a, site, unknown);
+    }
+
+    /** 공통 제품에 연결된 게시 품목은 T-13처럼 제품으로 적고, 게시 품목으로 물어도 찾는다. */
+    @Test
+    void metaFindsTheProductOfAListingItem() {
+        assertThat(meta("metaCodes=supply_kind&productModelRef=listing_item:7200"))
+                .containsExactly("SELLER/CONFIRMED/listing_item:7200/-/BASE");
+        prepareScopes(7201);
+        jdbc.sql(
+                        "UPDATE common_mirror.listing_item SET product_id = 7201 WHERE listing_item_id = 7200")
+                .update();
+        for (String model : List.of("listing_item:7200", "product:7201")) {
+            assertThat(meta("metaCodes=supply_kind&productModelRef=" + model))
+                    .containsExactly("SELLER/CONFIRMED/product:7201/-/BASE");
+        }
+        assertThat(meta("metaCodes=supply_kind&productModelRef=product:7200")).isEmpty();
+    }
+
+    @Test
+    void metaReturnsOnlyObservationsReusableForThisRequest() {
+        String here =
+                "(SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = '"
+                        + LINE
+                        + "')";
+        String elsewhere = UUID.randomUUID().toString();
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request (purchase_request_id, tenant_id, conversation_id, requester_emp_no, buyer_emp_no, status, request_key)
+                        SELECT ?::uuid, tenant_id, conversation_id, requester_emp_no, buyer_emp_no, status, 'T-09-other'
+                        FROM venfit.purchase_request WHERE purchase_request_id = %s
+                        """
+                                .formatted(here))
+                .param(elsewhere)
+                .update();
+        String today = "(now() AT TIME ZONE 'Asia/Seoul')::date";
+        observe("오늘까지", "product:1", null, today + ", 1, 'CUSTOMER', NULL, NULL");
+        observe("이 요청", "product:1", null, "NULL, 1, 'REQUEST', " + here + ", NULL");
+        observe("다른 요청", "product:1", null, "NULL, 1, 'REQUEST', '" + elsewhere + "', NULL");
+        observe("만료", "product:1", null, today + " - 1, 1, 'CUSTOMER', NULL, NULL");
+        observe("철회", "product:1", null, "NULL, 1, 'CUSTOMER', NULL, now()");
+        observe("판본 없음", "product:1", null, "NULL, NULL, 'CUSTOMER', NULL, NULL");
+        observe("다른 고객사", "product:1", null);
+        jdbc.sql(
+                        "UPDATE venfit.vendor_meta SET tenant_id = gen_random_uuid() WHERE value = '\"다른 고객사\"'")
+                .update();
+        assertThat(meta("metaCodes=cert"))
+                .containsExactlyInAnyOrder(
+                        "오늘까지/CONFIRMED/product:1/-/CUSTOMER",
+                        "이 요청/CONFIRMED/product:1/-/REQUEST");
+    }
+
+    @Test
+    void metaWithoutAValueIsLeftOut() {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', 7201);
+                        INSERT INTO common_mirror.financial_record (financial_record_id, evidence_id, vendor_id, period_start, period_end, amount_unit, revenue)
+                            VALUES (7208, 7208, 1014, '2025-01-01', '2025-12-31', 'KRW', 0);
+                        """)
+                .update();
+        var values =
+                read("/tools/v1/vendors/1014/meta?metaCodes=revenue&metaCodes=total_assets&metaCodes=no_such_code")
+                        .data()
+                        .path("values");
+        assertThat(values.size()).isEqualTo(1);
+        assertThat(values.at("/0/metaCode").asString()).isEqualTo("revenue");
+        assertThat(values.at("/0/value/amount").asInt()).isZero();
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            nullValues = "-",
+            value = {
+                "1014, '', metaCodes",
+                "1014, metaCodes=, metaCodes",
+                "1014, metaCodes=cert&productModelRef=1, productModelRef",
+                "1014, metaCodes=cert&productModelRef=, productModelRef",
+                "1014, metaCodes=cert&siteRef=site:1, siteRef",
+                "7299, metaCodes=cert, -"
+            })
+    void metaRefusesWrongInput(long vendorId, String query, String field) {
+        var reply = read("/tools/v1/vendors/" + vendorId + "/meta?" + query);
+        assertThat(reply.code()).isEqualTo(field == null ? "NOT_FOUND" : "INVALID_QUERY");
+        if (field != null) {
+            assertThat(reply.body().at("/error/details/0").asString()).isEqualTo(field);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "listing_item, 1000000000000000000",
+        "listing_item, 9223372036854775807",
+        "product, 1000000000000000000",
+        "product, 9223372036854775807"
+    })
+    void bigintRefsCanBeUsedForMetaAndEvaluation(String kind, String id) {
+        String model = kind + ":" + id;
+        observe("모델", model, id);
+        var reply =
+                read(
+                        "/tools/v1/vendors/1014/meta?metaCodes=cert&productModelRef="
+                                + model
+                                + "&siteRef="
+                                + id);
+        assertThat(reply.status()).isEqualTo(200);
+        var values = reply.data().path("values");
+        assertThat(values.size()).isEqualTo(1);
+        var item = values.get(0);
+        assertThat(item.path("productModelRef").asString()).isEqualTo(model);
+        assertThat(item.path("siteRef").asString()).isEqualTo(id);
+
+        appliesTo = Map.of("productModelRef", model, "siteRef", id);
+        assertThat(saveJudgment("MET", item.at("/evidenceRefs/0/id").asString()).status())
+                .isEqualTo(200);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"9223372036854775808", "10000000000000000000"})
+    void refsOutsideBigintAreInputErrors(String id) {
+        var refs = Map.of("productModelRef", "listing_item:" + id, "siteRef", id);
+        for (var ref : refs.entrySet()) {
+            var meta =
+                    read(
+                            "/tools/v1/vendors/1014/meta?metaCodes=cert&"
+                                    + ref.getKey()
+                                    + "="
+                                    + ref.getValue());
+            assertThat(meta.status()).isEqualTo(400);
+            assertThat(meta.code()).isEqualTo("INVALID_QUERY");
+            assertThat(meta.body().at("/error/details/0").asString()).isEqualTo(ref.getKey());
+
+            appliesTo = Map.of(ref.getKey(), ref.getValue());
+            var evaluation = saveJudgment("MET", "900000001");
+            assertThat(evaluation.status()).isEqualTo(422);
+            assertThat(evaluation.code()).isEqualTo("VALIDATION_FAILED");
+        }
+        assertThat(count("eval_candidate")).isZero();
+    }
+
+    /** T-09가 준 참조와 근거를 그대로 T-13에 넣는다. 범위를 모르는 값은 미확인 판정에만 받는다. */
+    @Test
+    void evidenceFromMetaIsAcceptedByTheEvaluation() {
+        insertCertificate(value("SELECT (now() AT TIME ZONE 'Asia/Seoul')::date - 1"));
+        addSecondNumber();
+        observe("모델", "product:1", "7208");
+        observe("모름", null, null);
+        // 순서는 충족/미충족/미확인
+        var expected =
+                Map.of(
+                        "company_name CONFIRMED", "200/200/200",
+                        "supply_kind CONFIRMED", "200/200/200",
+                        "management_certification CONFIRMED", "422/200/422",
+                        "business_status SCOPE_UNKNOWN", "422/422/200",
+                        "cert CONFIRMED", "200/200/200",
+                        "cert SCOPE_UNKNOWN", "422/422/200");
+        var values =
+                read("/tools/v1/vendors/1014/meta?metaCodes=company_name,supply_kind,management_certification,business_status,cert")
+                        .data()
+                        .path("values");
+        var actual = new HashMap<String, String>();
+        for (var v : values) {
+            var scope = new HashMap<String, Object>();
+            for (String ref : List.of("productModelRef", "siteRef")) {
+                if (v.hasNonNull(ref)) {
+                    scope.put(ref, v.path(ref).asString());
+                }
+            }
+            appliesTo = scope.isEmpty() ? null : scope;
+            String code = v.path("metaCode").asString();
+            for (var evidence : v.path("evidenceRefs")) {
+                assertThat(evidence.path("origin").asString())
+                        .isEqualTo("cert".equals(code) ? "CUSTOMER" : "BASE");
+                actual.put(
+                        code + " " + v.path("status").asString(),
+                        verdicts(code, evidence.path("id").asString()));
+            }
+            if ("management_certification".equals(code)) {
+                assertThat(v.path("validUntil").asString())
+                        .isEqualTo(value("SELECT (now() AT TIME ZONE 'Asia/Seoul')::date - 1"));
+            }
+        }
+        assertThat(actual).isEqualTo(expected);
+    }
+
     private void prepareScopes(long listingItemId) {
         jdbc.sql(
                         """

@@ -119,7 +119,7 @@ class BriefingTests {
         // 지금 기한 뒤에 받은 견적으로 진행하기로 정한 업체는 기한 초과에서 빠지고, 기한을 새로 연장하면 다시 나온다.
         jdbc.sql(
                         """
-                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, target_type, target_id, actor_kind, actor_id, detail)
+                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, target_type, target_id, actor_kind, actor, detail)
                         VALUES (?, ?, ?, 'STATUS_CHANGED', 'PURCHASE_REQUEST_LINE', ?, 'USER', 'P20101',
                                 jsonb_build_object('deadline_action', 'REVIEW_RECEIVED',
                                                    'response', jsonb_build_object('vendors', jsonb_build_array(jsonb_build_object('rfqVendorId', ?::text)))))

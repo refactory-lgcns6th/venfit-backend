@@ -32,11 +32,12 @@ class DraftToolController {
             @RequestAttribute(ToolRun.NAME) ToolRun run,
             @PathVariable UUID purchaseRequestId,
             @RequestHeader("X-Pr-Id") String target,
+            @RequestHeader(name = "X-Pr-Line-Id", required = false) UUID headerLineId,
             @RequestHeader("If-Match") String ifMatch,
             @Valid @RequestBody PrDrafts.Save request) {
         if (!purchaseRequestId.toString().equalsIgnoreCase(target)) {
             throw RfqLines.notFound();
         }
-        return new Data<>(drafts.save(run, purchaseRequestId, ifMatch, request));
+        return new Data<>(drafts.save(run, purchaseRequestId, headerLineId, ifMatch, request));
     }
 }

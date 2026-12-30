@@ -2,30 +2,43 @@ package com.venfit.backend.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.jayway.jsonpath.JsonPath;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
 import jakarta.servlet.http.Cookie;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -56,12 +69,16 @@ class LoginTests {
 
     @LocalServerPort int port;
 
+    @Value("${venfit.tenant-id}")
+    String tenant;
+
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("venfit.auth.issuer", IDP::issuer);
         registry.add("venfit.auth.base-url", () -> "https://localhost:8000");
         registry.add("venfit.auth.allowed-cidrs", () -> "127.0.0.1/32,10.40.0.0/16");
         registry.add("venfit.auth.trusted-proxies", () -> "10.30.0.0/16");
+        registry.add("venfit.notification.check-interval", () -> "1s");
     }
 
     @BeforeEach
@@ -69,6 +86,7 @@ class LoginTests {
         IDP.reset();
         jdbc.sql("DELETE FROM venfit_auth.login_session").update();
         jdbc.sql("DELETE FROM venfit.app_config WHERE config_key = 'auth/logout'").update();
+        jdbc.sql("DELETE FROM venfit.notification").update();
     }
 
     @Test
@@ -101,6 +119,24 @@ class LoginTests {
                 .andExpect(jsonPath("$.data.displayName").value("P20101"))
                 .andExpect(jsonPath("$.data.roles[*]").value("BUYER"))
                 .andExpect(jsonPath("$.data.erpScopes[*]").value("erp.write"));
+    }
+
+    @Nested
+    class RoleAccessTests {
+
+        @Test
+        void employeeWithoutRolesCanSignInReadTheirProfileAndSignOut() throws Exception {
+            IDP.roles = List.of("offline_access");
+            Cookie session = login();
+
+            mvc.perform(get("/api/v1/me").cookie(session))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.empNo").value("P20101"))
+                    .andExpect(jsonPath("$.data.roles").isEmpty())
+                    .andExpect(jsonPath("$.data.erpScopes").isEmpty());
+            mvc.perform(logout(session)).andExpect(status().isNoContent());
+            assertThat(sessionCount()).isZero();
+        }
     }
 
     @ParameterizedTest
@@ -187,6 +223,82 @@ class LoginTests {
                 .isTrue();
     }
 
+    /** 화면이 켜져만 있어도 부르는 알림 조회와 실시간 연결은 만료를 늦추지 않고, 만료된 세션도 받지 않는다. */
+    @Test
+    void openScreenDoesNotExtendTheSession() throws Exception {
+        Cookie session = login();
+        age("20 minutes");
+        mvc.perform(get("/api/v1/notifications").cookie(session)).andExpect(status().isOk());
+        try (var stream = stream(session)) {
+            assertThat(stream.readLine()).isEqualTo(":"); // 연결 중의 확인도 지났다
+        }
+        assertThat(active()).isFalse();
+        mvc.perform(
+                        post("/api/v1/notifications/" + UUID.randomUUID() + "/read")
+                                .cookie(session, new Cookie("XSRF-TOKEN", "abc"))
+                                .header("X-XSRF-TOKEN", "abc"))
+                .andExpect(status().isNotFound());
+        assertThat(active()).isTrue();
+        age("31 minutes");
+        mvc.perform(get("/api/v1/notifications").cookie(session))
+                .andExpect(status().isUnauthorized());
+        assertThat(open(session).statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void streamSendsOnlyMyNewNotifications() throws Exception {
+        Cookie session = login();
+        notify("P20101", "연결하기 전");
+        try (var stream = stream(session)) {
+            notify("P30101", "남의 알림");
+            notify("00000000-0000-4000-8000-0000000000c2", "P20101", "다른 고객사의 알림");
+            String id = notify("P20101", "새 알림");
+            var event = event(stream);
+            assertThat(event.getFirst()).isEqualTo("id: " + id);
+            assertThat(event.get(1)).isEqualTo("event: HUMAN_REVIEW");
+            assertThat(event.get(2))
+                    .startsWith("data: {\"notificationId\":\"" + id)
+                    .contains("\"message\":\"새 알림\"", "\"targetRef\":{\"a\": 1}");
+            // 같은 알림을 되풀이하지 않는다
+            String next = notify("P20101", "다음 알림");
+            assertThat(event(stream).getFirst()).isEqualTo("id: " + next);
+        }
+        // HEAD는 화면이 끊어도 알 수 없어 연결을 열지 않는다
+        mvc.perform(head("/api/v1/notifications/stream").cookie(session))
+                .andExpect(status().isOk())
+                .andExpect(request().asyncNotStarted());
+        IDP.roles = List.of("ADMIN");
+        assertThat(open(login()).statusCode()).isEqualTo(403);
+    }
+
+    /** 연결 중에 로그아웃했거나 로그인 서버에서 철회됐거나 확인하지 못하면, 새 알림을 보내지 않고 끊는다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"LOGOUT", "LOGOUT_WHILE_CHECKING", "REVOKED", "ROLE", "IDP_DOWN"})
+    void streamEndsWithTheLogin(String why) throws Exception {
+        IDP.life = why.equals("ROLE") ? 3 : 300;
+        Cookie session = login();
+        IDP.life = 300;
+        try (var stream = stream(session)) {
+            switch (why) {
+                case "LOGOUT" -> mvc.perform(logout(session));
+                // 회사 로그인은 두고 세션만 지우는 고객사에서는 로그인 서버가 계속 살아 있다고 답한다
+                case "LOGOUT_WHILE_CHECKING" ->
+                        IDP.beforeAnswer = () -> sessions.delete(session.getValue());
+                case "REVOKED" -> IDP.failure = 400;
+                case "ROLE" -> {
+                    IDP.roles = List.of("ADMIN"); // 갱신한 토큰에서 드러난다
+                    Thread.sleep(3_500);
+                }
+                default -> {
+                    IDP.failure = 500;
+                    IDP.failureCode = "server_error";
+                }
+            }
+            notify("P20101", "보내면 안 되는 알림");
+            assertThat(stream.lines().toList()).noneMatch(l -> l.startsWith("id"));
+        }
+    }
+
     @Test
     void concurrentRequestsSurviveTokenRenewal() throws Exception {
         IDP.life = -1;
@@ -220,6 +332,87 @@ class LoginTests {
         assertThat(sessionCount()).isOne();
         IDP.failure = 400;
         IDP.failureCode = "invalid_grant";
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isUnauthorized());
+        assertThat(sessionCount()).isZero();
+    }
+
+    /** 토큰이 살아 있으면 로그인 확인이, 만료됐으면 갱신이 늦는 경우다. */
+    @ParameterizedTest
+    @ValueSource(ints = {300, -1})
+    void sessionStaysWhenTheIdpAnswersTooLate(int life) throws Exception {
+        IDP.life = life;
+        Cookie session = login();
+        var slow = new CountDownLatch(1);
+        IDP.slow = slow;
+        try {
+            mvc.perform(get("/api/v1/me").cookie(session))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
+        } finally {
+            IDP.slow = null;
+            slow.countDown();
+        }
+        assertThat(sessionCount()).isOne();
+
+        IDP.life = 300;
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isOk());
+    }
+
+    /** 토큰이 만료되기 전이라도 관리자가 세션을 철회하면 다음 요청부터 막는다. */
+    @Test
+    void revokedLoginIsRefusedOnTheNextRequest() throws Exception {
+        Cookie session = login();
+        mvc.perform(get("/api/v1/data/mirror/status").cookie(session)).andExpect(status().isOk());
+        IDP.failure = 400;
+        mvc.perform(get("/api/v1/data/mirror/status").cookie(session))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("AUTH_REQUIRED"));
+        assertThat(sessionCount()).isZero();
+
+        IDP.failure = 0;
+        IDP.roles = List.of("offline_access");
+        mvc.perform(get("/api/v1/data/mirror/status").cookie(login()))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void requestStopsButTheSessionStaysWhenTheIdpCannotBeAsked() throws Exception {
+        Cookie session = login();
+        IDP.failure = 500;
+        IDP.failureCode = "server_error";
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isServiceUnavailable());
+        IDP.failure = 401;
+        IDP.failureCode = "invalid_client";
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isServiceUnavailable());
+        assertThat(sessionCount()).isOne();
+        IDP.failure = 0;
+        mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isOk());
+    }
+
+    /** 앞단 프록시가 대신 답한 경우. 확인할 때와 갱신할 때 모두 요청만 막고 세션은 둔다. */
+    @ParameterizedTest
+    @CsvSource({"400, <html>", "400, ''", "200, <html>", "200, ''", "204, ''", "302, ''"})
+    void unreadableIdpAnswerStopsOnlyTheRequest(int status, String body) throws Exception {
+        for (int life : new int[] {300, -1}) {
+            IDP.reset();
+            IDP.life = life;
+            Cookie session = login();
+            IDP.failure = status;
+            IDP.rawBody = body;
+            mvc.perform(get("/api/v1/me").cookie(session))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
+        }
+        assertThat(sessionCount()).isEqualTo(2);
+    }
+
+    /** 다른 요청이 철회 직전에 갱신한 토큰을 받아 와도 통과하지 않는다. */
+    @Test
+    void renewedTokenOfARevokedLoginIsRefused() throws Exception {
+        IDP.life = -1;
+        Cookie session = login();
+        IDP.life = 300;
+        IDP.revoked = true;
         mvc.perform(get("/api/v1/me").cookie(session)).andExpect(status().isUnauthorized());
         assertThat(sessionCount()).isZero();
     }
@@ -363,12 +556,143 @@ class LoginTests {
         assertThat(log.getAll()).doesNotContain("refresh-1", "eyJ", id);
     }
 
+    @Test
+    void everyScreenResponseHasGeneratedTraceIdAndCleansMdc() throws Exception {
+        String forged = "00000000000000000000000000000000";
+        Cookie session = login();
+
+        // 성공 응답은 바깥 헤더를 무시하고 새 번호를 준다
+        var ok =
+                mvc.perform(get("/api/v1/me").cookie(session).header("X-Trace-Id", forged))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse();
+        assertThat(ok.getHeaders("X-Trace-Id"))
+                .singleElement()
+                .asString()
+                .matches("[0-9a-f]{32}")
+                .isNotEqualTo(forged);
+        assertThat(MDC.get("trace_id")).isNull();
+
+        // 인증·사내망·세션·CSRF 필터가 먼저 막은 오류 응답에도 헤더와 본문의 번호가 같다
+        assertErrorTrace(
+                mvc.perform(get("/api/v1/me").header("X-Trace-Id", forged))
+                        .andExpect(status().isUnauthorized())
+                        .andReturn()
+                        .getResponse(),
+                forged);
+        assertErrorTrace(
+                mvc.perform(from("203.0.113.5").header("X-Trace-Id", forged))
+                        .andExpect(status().isForbidden())
+                        .andReturn()
+                        .getResponse(),
+                forged);
+        assertErrorTrace(
+                mvc.perform(
+                                post(LoginController.LOGOUT)
+                                        .cookie(session)
+                                        .header("X-Trace-Id", forged))
+                        .andExpect(status().isForbidden())
+                        .andReturn()
+                        .getResponse(),
+                forged);
+        IDP.failure = 400;
+        assertErrorTrace(
+                mvc.perform(get("/api/v1/me").cookie(session).header("X-Trace-Id", forged))
+                        .andExpect(status().isUnauthorized())
+                        .andReturn()
+                        .getResponse(),
+                forged);
+        IDP.failure = 0;
+
+        // 알림 SSE 응답에도 추적 번호가 붙는다
+        var sse = open(login());
+        try (var ignored = sse.body()) {
+            assertThat(sse.statusCode()).isEqualTo(200);
+            assertThat(sse.headers().allValues("X-Trace-Id"))
+                    .singleElement()
+                    .asString()
+                    .matches("[0-9a-f]{32}");
+        }
+    }
+
+    private static void assertErrorTrace(MockHttpServletResponse response, String forged)
+            throws Exception {
+        String header = response.getHeader("X-Trace-Id");
+        assertThat(response.getHeaders("X-Trace-Id")).singleElement();
+        assertThat(header).matches("[0-9a-f]{32}").isNotEqualTo(forged);
+        assertThat(JsonPath.<String>read(response.getContentAsString(), "$.error.traceId"))
+                .isEqualTo(header);
+        assertThat(MDC.get("trace_id")).isNull();
+    }
+
     private MockHttpServletRequestBuilder from(String address) {
         return get(LoginController.LOGIN)
                 .with(r -> {
                     r.setRemoteAddr(address);
                     return r;
                 });
+    }
+
+    private HttpResponse<InputStream> open(Cookie session) throws Exception {
+        return HttpClient.newHttpClient()
+                .send(
+                        HttpRequest.newBuilder(
+                                        URI.create(
+                                                "http://127.0.0.1:"
+                                                        + port
+                                                        + "/api/v1/notifications/stream"))
+                                .header("Cookie", Cookies.SESSION + "=" + session.getValue())
+                                .timeout(Duration.ofSeconds(10))
+                                .build(),
+                        BodyHandlers.ofInputStream());
+    }
+
+    private BufferedReader stream(Cookie session) throws Exception {
+        var response = open(session);
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Content-Type").orElseThrow())
+                .startsWith("text/event-stream");
+        return new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8));
+    }
+
+    /** 연결 유지 신호를 건너뛰고 다음 이벤트의 세 줄을 읽는다. */
+    private static List<String> event(BufferedReader stream) throws Exception {
+        String line = stream.readLine();
+        while (line.isEmpty() || line.equals(":")) {
+            line = stream.readLine();
+        }
+        return List.of(line, stream.readLine(), stream.readLine());
+    }
+
+    private String notify(String empNo, String message) {
+        return notify(tenant, empNo, message);
+    }
+
+    private String notify(String tenant, String empNo, String message) {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.notification (tenant_id, recipient_emp_no, kind, target_ref, message, status)
+                        VALUES (?::uuid, ?, 'HUMAN_REVIEW', '{"a": 1}', ?, 'PENDING')
+                        RETURNING notification_id::text\
+                        """)
+                .params(tenant, empNo, message)
+                .query(String.class)
+                .single();
+    }
+
+    private void age(String idle) {
+        jdbc.sql(
+                        "UPDATE venfit_auth.login_session SET created_at = now() - interval '9 hours', last_activity_at = now() - ?::interval")
+                .param(idle)
+                .update();
+    }
+
+    private boolean active() {
+        return jdbc.sql(
+                        "SELECT last_activity_at > now() - interval '1 minute' FROM venfit_auth.login_session")
+                .query(Boolean.class)
+                .single();
     }
 
     private static MockHttpServletRequestBuilder logout(Cookie session) {

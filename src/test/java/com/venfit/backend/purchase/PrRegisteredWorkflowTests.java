@@ -94,6 +94,7 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                         workflow.publish();
                         assertThat(count("task_run WHERE task = 'VENDOR_RECOMMEND'")).isEqualTo(1);
                         assertThat(count("eval_run")).isEqualTo(1);
+                        assertThat(count("notification")).isEqualTo(buyer == null ? 0 : 1);
                     });
         }
     }
@@ -122,6 +123,7 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                             case "EVENT_FIRST" -> {
                                 workflow.consume();
                                 assertThat(count("conversation WHERE channel = 'BUYER'")).isZero();
+                                assertThat(count("notification")).isZero();
                                 fill.run();
                             }
                             default -> together(workflow::consume, fill);
@@ -131,6 +133,8 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                                                 "conversation WHERE session_key = '0010001046-00001' AND emp_no = 'P20101'"))
                                 .isEqualTo(1);
                         assertThat(count("conversation WHERE channel = 'BUYER'")).isEqualTo(1);
+                        assertThat(count("notification WHERE recipient_emp_no = 'P20101'"))
+                                .isEqualTo(1);
                         assertThat(count("task_run WHERE task = 'PUBLISH'")).isEqualTo(1);
                         assertThat(count("task_run WHERE task = 'VENDOR_RECOMMEND'")).isEqualTo(1);
                     });
@@ -138,7 +142,32 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
     }
 
     @Test
-    void opensConversationsOnlyForOpenLinesOfAnExistingRequest() {
+    void recoveredRegistrationNotifiesTheBuyerOnce() {
+        ADAPTER.buyerEmpNo = "P20101";
+        ADAPTER.losePrResponse = true;
+        submitDraft();
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("RESULT_WAIT");
+        assertThat(count("notification")).isZero();
+        try (SqsClient sqs = queue()) {
+            withQueue(
+                    sqs,
+                    url -> {
+                        var workflow =
+                                new PrRegisteredWorkflow(
+                                        access, jdbc, tasks, transactions, json, sqs, url, "VDF");
+                        for (int i = 0; i < 2; i++) {
+                            assertThat(read(PR + "/submission").data().path("status").asString())
+                                    .isEqualTo("REGISTERED");
+                            workflow.publish();
+                            workflow.consume();
+                            assertThat(count("notification")).isEqualTo(1);
+                        }
+                    });
+        }
+    }
+
+    @Test
+    void preparesOnlyOpenLinesOfAnExistingRequest() {
         jdbc.sql(
                         """
                         INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text,
@@ -153,8 +182,17 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
         jdbc.sql("UPDATE venfit.purchase_request SET deleted_at = now()").update();
         PrRegisteredWorkflow.openBuyerConversations(jdbc, access.tenantId(), request);
         assertThat(count("conversation WHERE channel = 'BUYER'")).isZero();
+        assertThat(count("notification")).isZero();
 
         jdbc.sql("UPDATE venfit.purchase_request SET deleted_at = NULL").update();
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = now() WHERE closed_at IS NULL")
+                .update();
+        PrRegisteredWorkflow.openBuyerConversations(jdbc, access.tenantId(), request);
+        assertThat(count("notification")).isZero();
+
+        jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = NULL WHERE line_no < 3")
+                .update();
         for (int i = 0; i < 2; i++) {
             PrRegisteredWorkflow.openBuyerConversations(jdbc, access.tenantId(), request);
             assertThat(
@@ -164,6 +202,13 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                                     .list())
                     .containsExactly("0010001046-00001", "0010001046-00002");
         }
+        assertThat(
+                        value(
+                                """
+                                SELECT concat_ws('|', recipient_emp_no, kind, purchase_request_id, status, message,
+                                    jsonb_array_length(target_ref -> 'purchaseRequestLineIds')) FROM venfit.notification\
+                                """))
+                .isEqualTo("P20101|NEW_PR|" + request + "|PENDING|새 구매요청이 등록됐습니다.|2");
     }
 
     /** 구매요청 행을 잡아 두고 둘 다 그 잠금을 기다리는 것을 확인한 뒤 놓는다. */
@@ -243,6 +288,7 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                             workflow.consume();
                         }
                         assertThat(count("eval_run")).isEqualTo(2);
+                        assertThat(count("notification")).isEqualTo(buyer == null ? 0 : 1);
                         assertThat(count("conversation WHERE channel = 'BUYER'"))
                                 .isEqualTo(buyer == null ? 0 : 2);
                         assertThat(

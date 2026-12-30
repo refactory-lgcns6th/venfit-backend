@@ -80,6 +80,19 @@ class LoginSessions {
                 .flatMap(s -> s);
     }
 
+    /** 유효한 세션이면 돌려준다. 활동 시각은 바꾸지 않는다. */
+    Optional<Session> find(String id) {
+        return find(hash(id));
+    }
+
+    private Optional<Session> find(byte[] hash) {
+        return jdbc.sql("SELECT emp_no, token_ciphertext FROM venfit_auth.login_session" + ACTIVE)
+                .params(tenantId, hash)
+                .query((rs, i) -> open(rs.getString(1), rs.getBytes(2), hash))
+                .optional()
+                .flatMap(s -> s);
+    }
+
     /**
      * 토큰만 바꾸고 활동 시각은 그대로 둔다. 로그인 서버가 느려도 DB 연결이 묶이지 않게 잠그지 않고 부른 뒤, 그사이 바뀌지 않았을 때만 저장한다. 다른 요청이 먼저
      * 갱신했으면 그 토큰을, 로그아웃했으면 빈 값을 돌려준다. shortcut: 갱신 토큰을 한 번만 쓰게 한 로그인 서버에서는 동시에 갱신할 때 로그아웃될 수 있다. 그런
@@ -106,12 +119,7 @@ class LoginSessions {
                 throw e;
             }
         }
-        return jdbc.sql("SELECT emp_no, token_ciphertext FROM venfit_auth.login_session" + ACTIVE)
-                .params(tenantId, hash)
-                .query((rs, i) -> open(rs.getString(1), rs.getBytes(2), hash))
-                .optional()
-                .flatMap(s -> s)
-                .filter(s -> !Arrays.equals(s.sealed(), old.sealed()));
+        return find(hash).filter(s -> !Arrays.equals(s.sealed(), old.sealed()));
     }
 
     /** 이 직원의 유효한 세션. 최근에 쓴 것부터. 활동 시각은 바꾸지 않는다. */

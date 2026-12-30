@@ -3,6 +3,7 @@ package com.venfit.backend.purchase;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.rfq.RfqLines;
 import com.venfit.backend.rfq.RfqTargets;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -31,11 +32,24 @@ class Recommendations {
 
     record Recommendation(List<JsonNode> runs, List<Long> selectedVendorIds, Long mirrorVersion) {}
 
+    record FallbackAcked(UUID evalRunId, String fallbackAckBy, OffsetDateTime fallbackAckAt) {}
+
     private record Run(JsonNode result, Long mirrorVersion) {}
 
     @Transactional
     Recommendation read(UUID lineId, UUID evalRunId) {
         lines.owned(lineId);
+        return find(lineId, evalRunId);
+    }
+
+    /** T-28. 실행을 시작한 직원이 담당자인지는 도구를 부르기 전에 확인했다. */
+    @Transactional
+    Recommendation readForTool(UUID lineId, UUID evalRunId, UUID headerLineId) {
+        RfqLines.requireSameLine(headerLineId, lineId);
+        return find(lineId, evalRunId);
+    }
+
+    private Recommendation find(UUID lineId, UUID evalRunId) {
         var run =
                 jdbc.sql(
                                 """
@@ -114,5 +128,25 @@ class Recommendations {
                 run.stream().map(Run::result).toList(),
                 targets.selected(lineId).stream().map(RfqTargets.RfqTarget::vendorId).toList(),
                 run.map(Run::mirrorVersion).orElse(null));
+    }
+
+    /** U-141. 처음 확인한 사람과 시각을 유지한다. 끝나지 않은 추천은 아직 확인할 결과가 없어 없는 것으로 답한다. */
+    @Transactional
+    FallbackAcked acknowledgeFallback(UUID evalRunId) {
+        String buyer = lines.buyer();
+        return jdbc.sql(
+                        """
+                        UPDATE venfit.eval_run r SET fallback_ack_by = COALESCE(r.fallback_ack_by, :buyer), fallback_ack_at = COALESCE(r.fallback_ack_at, now()), updated_at = now()
+                        FROM venfit.purchase_request_line l JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
+                        WHERE l.purchase_request_line_id = r.purchase_request_line_id AND r.eval_run_id = :run AND r.tenant_id = :tenant
+                          AND p.buyer_emp_no = :buyer AND r.status = 'DONE'
+                        RETURNING r.eval_run_id, r.fallback_ack_by, r.fallback_ack_at
+                        """)
+                .param("buyer", buyer)
+                .param("run", evalRunId)
+                .param("tenant", access.tenantId())
+                .query(FallbackAcked.class)
+                .optional()
+                .orElseThrow(RfqLines::notFound);
     }
 }

@@ -166,6 +166,98 @@ class MirrorSyncTests {
     }
 
     @Test
+    void movesFromLegacyToExtendedAndRejectsDowngradeEvenWithEmptyFacts() throws Exception {
+        publish(1, Map.of(), null);
+        assertThat(run("before")).isTrue();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(name_evidence_id) FROM common_mirror.listing_item",
+                                Long.class))
+                .isZero();
+        var rows = VendorTablesTests.extended();
+        rows.put("metadata_fact", VendorTablesTests.ROWS + " WHERE false");
+        publish(2, rows, null);
+        assertThat(run("switch")).isTrue();
+        assertThat(last("result -> 'tables' -> 'metadata_fact' ->> 'insert'")).isEqualTo("0");
+        publish(3, Map.of(), null);
+        assertThat(run("downgrade")).isFalse();
+        assertThat(last("result ->> 'error'")).contains("19표");
+        assertThat(applied()).isEqualTo("2 200");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(valid_from) FROM common_mirror.certification",
+                                Long.class))
+                .isEqualTo(200);
+        publish(4, VendorTablesTests.extended(), null);
+        assertThat(run("recovery")).isTrue();
+        assertThat(applied()).isEqualTo("4 200");
+    }
+
+    @Test
+    void rejectsBadMetadataAndDeferredEvidenceWithoutAdvancingVersion() throws Exception {
+        var rows = VendorTablesTests.extended();
+        publish(1, rows, null);
+        assertThat(run("initial")).isTrue();
+        rows.put("metadata_fact", VendorTablesTests.ROWS + " UNION ALL SELECT 201, 'bad', 999");
+        publish(2, rows, null);
+        assertFailed("orphan", "23503");
+        rows = VendorTablesTests.extended();
+        rows.put(
+                "listing_item",
+                rows.get("listing_item")
+                        .replace("id AS name_evidence_id", "999::BIGINT AS name_evidence_id"));
+        publish(3, rows, null);
+        assertFailed("deferred", "23503");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM common_mirror.metadata_fact", Long.class))
+                .isEqualTo(200);
+    }
+
+    @Test
+    void acceptsOnlyDeltasForTheAppliedFullAndFormat() throws Exception {
+        publish(1, VendorTablesTests.extended(), null);
+        assertThat(run("initial")).isTrue();
+        String hash = digest(s3.get("vendor/full-v1.tar"));
+        var update =
+                Map.of(
+                        "metadata_fact.upsert.parquet",
+                        "SELECT 201::BIGINT AS id, 'more' AS code, 1::BIGINT AS parent");
+        publishDelta("0".repeat(64), update);
+        assertThat(run("wrong-base")).isFalse();
+        assertThat(last("result ->> 'error'")).contains("기준 전체본");
+        publishDelta(hash, Map.of("certification.upsert.parquet", VendorTablesTests.ROWS));
+        assertThat(run("wrong-shape")).isFalse();
+        assertThat(applied()).isEqualTo("1 200");
+        publishDelta(hash, update);
+        assertThat(run("success")).isTrue();
+        assertThat(last("result ->> 'type'")).isEqualTo("DELTA");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT count(*) FROM common_mirror.metadata_fact", Long.class))
+                .isEqualTo(201);
+        assertThat(applied()).isEqualTo("2 200");
+        assertThat(run("no-op")).isTrue();
+        assertThat(last("result ->> 'type'")).isNull();
+    }
+
+    @Test
+    void rebuildsOlderRecordsOnceBeforeAcceptingLegacyDeltas() throws Exception {
+        publish(1, Map.of(), null);
+        assertThat(run("initial")).isTrue();
+        jdbc.update(
+                "UPDATE venfit.app_config SET value = value - 'vendor_full_version' - 'vendor_full_sha256' - 'vendor_has_metadata' WHERE config_key = 'mirror/applied/aurora'");
+        assertThat(run("recheck")).isTrue();
+        assertThat(last("result ->> 'type'")).isEqualTo("FULL");
+        publishDelta(
+                digest(s3.get("vendor/full-v1.tar")),
+                Map.of("listing_item.upsert.parquet", VendorTablesTests.ROWS));
+        assertThat(run("legacy-delta")).isTrue();
+        assertThat(last("result ->> 'type'")).isEqualTo("DELTA");
+        assertThat(applied()).isEqualTo("2 200");
+    }
+
+    @Test
     void recordsVendorVersionEvenWhenBundleVersionStays() throws Exception {
         publish(1, Map.of(), null);
         assertThat(run("mirror-1")).isTrue();
@@ -499,13 +591,24 @@ class MirrorSyncTests {
                         .formatted(
                                 version,
                                 key,
-                                sha256 != null
-                                        ? sha256
-                                        : HexFormat.of()
-                                                .formatHex(
-                                                        MessageDigest.getInstance("SHA-256")
-                                                                .digest(tar)),
+                                sha256 != null ? sha256 : digest(tar),
                                 bundleVersion));
+    }
+
+    private static String digest(byte[] tar) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(tar));
+    }
+
+    private void publishDelta(String fullHash, Map<String, String> files) throws Exception {
+        byte[] tar = Files.readAllBytes(VendorTablesTests.tar(directory, files));
+        s3.put("vendor/delta-v2.tar", tar);
+        publishPayload(
+                """
+                {"bundle_version": 2, "created_at": "2026-12-29T00:00:00Z",
+                 "datasets": {"vendor": {"full": {"version": 1, "key": "vendor/full-v1.tar", "sha256": "%s"},
+                    "deltas": [{"version": 2, "key": "vendor/delta-v2.tar", "sha256": "%s"}]}}}
+                """
+                        .formatted(fullHash, digest(tar)));
     }
 
     private void publishPayload(String json) throws Exception {

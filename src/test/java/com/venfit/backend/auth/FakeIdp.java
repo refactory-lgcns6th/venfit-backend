@@ -22,6 +22,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /** Keycloak을 흉내 낸 로그인 서버. */
@@ -48,6 +50,18 @@ class FakeIdp {
     volatile String failureCode = "invalid_grant";
 
     volatile String failureText = "";
+
+    /** 있으면 토큰과 로그인 확인 요청에 failure 상태와 이 본문으로 답한다. */
+    volatile String rawBody;
+
+    /** 있으면 토큰과 로그인 확인 요청의 답을 이것이 풀릴 때까지 미룬다. */
+    volatile CountDownLatch slow;
+
+    /** 참이면 갱신은 되지만 로그인 확인에는 끝났다고 답한다. */
+    volatile boolean revoked;
+
+    /** 로그인 확인에 답하기 직전에 할 일. */
+    volatile Runnable beforeAnswer = () -> {};
 
     /** 만료됐거나 로그인이 끝나 교환을 거절할 로그인 토큰. */
     volatile String refusedLogin;
@@ -76,6 +90,11 @@ class FakeIdp {
                 x -> {
                     var form = form(x);
                     tokenCalls.add(form);
+                    pause();
+                    if (rawBody != null) {
+                        reply(x, failure, rawBody);
+                        return;
+                    }
                     if (refusedLogin != null && refusedLogin.equals(form.get("subject_token"))) {
                         reply(
                                 x,
@@ -135,6 +154,25 @@ class FakeIdp {
                                     + Math.max(life, 1)
                                     + "}");
                 });
+        // 끝난 로그인은 오류가 아니라 200과 active: false로 답한다
+        server.createContext(
+                base + "/token/introspect",
+                x -> {
+                    pause();
+                    if (rawBody != null) {
+                        reply(x, failure, rawBody);
+                        return;
+                    }
+                    boolean refresh = form(x).getOrDefault("token", "").startsWith("refresh");
+                    beforeAnswer.run();
+                    boolean answers = failure == 0 || failureCode.equals("invalid_grant");
+                    reply(
+                            x,
+                            answers ? 200 : failure,
+                            answers
+                                    ? "{\"active\":" + (refresh && failure == 0 && !revoked) + "}"
+                                    : "{\"error\":\"" + failureCode + "\"}");
+                });
         server.createContext(
                 base + "/logout",
                 x -> {
@@ -161,9 +199,25 @@ class FakeIdp {
         failure = 0;
         failureCode = "invalid_grant";
         failureText = "";
+        beforeAnswer = () -> {};
         refusedLogin = null;
+        rawBody = null;
+        slow = null;
+        revoked = false;
         erpWrite = true;
         erpAudience = List.of("erp-vdf");
+    }
+
+    /** 제한 시간이 없어도 시험이 멈추지 않고 실패하게 20초 뒤에는 답한다. */
+    private void pause() {
+        var waiting = slow;
+        try {
+            if (waiting != null) {
+                waiting.await(20, TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private String access(int seconds) {

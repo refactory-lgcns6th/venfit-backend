@@ -51,12 +51,11 @@ class ApiErrors {
                 new ApiException(ErrorCode.VALIDATION_FAILED, "입력값을 확인해 주세요.", List.of(), fields));
     }
 
-    /** 경로의 첫 배열 원소가 품목행이면 그 ID. */
+    /** 본문 바로 아래 배열의 원소가 품목행이면 그 ID. 더 안쪽은 getter가 없는 본문(U-011)에서 읽다가 실패하므로 보지 않는다. */
     private static UUID lineId(MethodArgumentNotValidException e, String path) {
-        int end = path.indexOf(']') + 1;
-        return end > 0
-                        && e.getBindingResult().getRawFieldValue(path.substring(0, end))
-                                instanceof LineInput line
+        String first = path.split("\\.", 2)[0];
+        return first.endsWith("]")
+                        && e.getBindingResult().getRawFieldValue(first) instanceof LineInput line
                 ? line.purchaseRequestLineId()
                 : null;
     }

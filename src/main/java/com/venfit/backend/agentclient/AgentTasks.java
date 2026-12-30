@@ -276,7 +276,8 @@ class AgentTasks {
                                         actor, payload)
                                     SELECT tenant_id, start_kind, 'resume:' || task_run_id::text, task, 'PENDING',
                                         chat_message_id, purchase_request_id, purchase_request_line_id, mail_message_id,
-                                        actor, (COALESCE(payload, '{}'::jsonb) - 'resume') || jsonb_build_object('resumedFrom', task_run_id::text)
+                                        actor, (COALESCE(payload, '{}'::jsonb) - 'resume' - 'elapsedSeconds') ||
+                                            jsonb_build_object('resumedFrom', task_run_id::text)
                                     FROM venfit.task_run
                                     WHERE tenant_id = ? AND task_run_id = ?
                                     ON CONFLICT (tenant_id, event_id, task) DO NOTHING

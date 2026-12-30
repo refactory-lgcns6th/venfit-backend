@@ -2,16 +2,23 @@ package com.venfit.backend.agentclient;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 
 import com.venfit.backend.agentclient.ModelUsage.Entry;
 import com.venfit.backend.agentclient.ModelUsage.Status;
+import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
@@ -24,6 +31,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.web.client.HttpClientErrorException;
 
 /** T-24, T-33, U-112. 한도 값은 시험용으로 정한 임의의 값이다. */
 class ModelUsageTests extends RfqApiTest {
@@ -37,6 +48,8 @@ class ModelUsageTests extends RfqApiTest {
             """;
 
     @Autowired ModelUsage usage;
+    @Autowired Access access;
+    @Autowired PlatformTransactionManager transactions;
 
     @BeforeEach
     void ready() {
@@ -80,6 +93,66 @@ class ModelUsageTests extends RfqApiTest {
     void recommendationTimeDoesNotStopOtherTasks() {
         limits(LIMITS.replace("\"recommendationTimeSec\": 900", "\"recommendationTimeSec\": 0"));
         reserve(run("RFQ_DRAFT"), "sonnet", "0.10");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void keepsRecommendationTimeAcrossResume(boolean restart) {
+        ToolRun original = run("VENDOR_RECOMMEND");
+        var agent = mock(AgentRuns.class);
+        var tasks = new AgentTasks(access, jdbc, transactions, json, agent, "VENDOR_RECOMMEND");
+        String linePath = "/api/v1/purchase-request-lines/" + LINE;
+
+        assertThat(write(linePath + "/hold", key(), Map.of("reason", "규격 확인")).status())
+                .isEqualTo(200);
+        jdbc.sql(
+                        """
+                        UPDATE venfit.task_run
+                        SET started_at = ended_at - interval '120 seconds',
+                            payload = jsonb_build_object('evalRunId', (SELECT eval_run_id FROM venfit.eval_run))
+                        WHERE task_run_id = ?
+                        """)
+                .param(original.taskRunId())
+                .update();
+        assertThat(usage.budget(original, null, null).remaining().timeSec()).isEqualTo(780);
+
+        assertThat(write(linePath + "/resume", key(), Map.of("reason", "확인함")).status())
+                .isEqualTo(200);
+        assertThat(state(original)).isEqualTo("PENDING/-");
+        assertThat(usage.budget(original, null, null).remaining().timeSec()).isEqualTo(780);
+
+        ToolRun active = original;
+        if (restart) {
+            doThrow(
+                            HttpClientErrorException.create(
+                                    HttpStatus.CONFLICT,
+                                    "Conflict",
+                                    HttpHeaders.EMPTY,
+                                    "{\"code\":\"NOT_RESUMABLE\"}".getBytes(StandardCharsets.UTF_8),
+                                    StandardCharsets.UTF_8))
+                    .when(agent)
+                    .start(eq(original.taskRunId()), any(), any(), any(), any(), eq(true), any());
+            tasks.startNext();
+            UUID next =
+                    jdbc.sql("SELECT task_run_id FROM venfit.task_run WHERE event_id = ?")
+                            .param("resume:" + original.taskRunId())
+                            .query(UUID.class)
+                            .single();
+            active = new ToolRun(next, original.task(), original.actor());
+            assertThat(state(original)).isEqualTo("STOPPED/BUYER_HOLD");
+            assertThat(state(active)).isEqualTo("PENDING/-");
+            assertThat(usage.budget(active, null, null).remaining().timeSec()).isEqualTo(780);
+        }
+
+        tasks.startNext();
+        assertThat(state(active)).isEqualTo("RUNNING/-");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET started_at = now() - interval '800 seconds' WHERE task_run_id = ?")
+                .param(active.taskRunId())
+                .update();
+
+        assertThat(refused(active, "sonnet", "0.10")).isEqualTo(ErrorCode.USAGE_LIMIT_REACHED);
+        assertThat(state(active)).isEqualTo("STOPPED/TIME_LIMIT");
     }
 
     @Test

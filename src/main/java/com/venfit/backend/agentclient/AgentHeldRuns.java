@@ -54,7 +54,13 @@ class AgentHeldRuns implements HeldRuns {
     public void resume(UUID purchaseRequestId, UUID purchaseRequestLineId) {
         jdbc.sql(
                         """
-                        UPDATE venfit.task_run SET status = 'PENDING', payload = payload || '{"resume": true}', attempt_count = 0,
+                        UPDATE venfit.task_run SET status = 'PENDING',
+                            payload = COALESCE(payload, '{}'::jsonb) || '{"resume": true}' ||
+                                CASE WHEN started_at IS NOT NULL THEN jsonb_build_object(
+                                    'elapsedSeconds', COALESCE((payload ->> 'elapsedSeconds')::double precision, 0) +
+                                        GREATEST(0, extract(epoch FROM COALESCE(ended_at, now()) - started_at)))
+                                ELSE '{}'::jsonb END,
+                            attempt_count = 0,
                             stop_reason = NULL, started_at = NULL, ended_at = NULL, updated_at = now()
                         WHERE task_run_id IN (SELECT t.task_run_id \
                         """

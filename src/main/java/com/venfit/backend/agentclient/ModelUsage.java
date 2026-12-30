@@ -596,9 +596,13 @@ class ModelUsage {
         }
         return jdbc.sql(
                         """
-                        SELECT COALESCE(sum(extract(epoch FROM CASE WHEN t.status = 'RUNNING' THEN now() ELSE COALESCE(t.ended_at, t.updated_at) END - t.started_at)), 0)::bigint
+                        SELECT COALESCE(sum(
+                            COALESCE((t.payload ->> 'elapsedSeconds')::double precision, 0) +
+                            CASE WHEN t.started_at IS NOT NULL
+                                THEN GREATEST(0, extract(epoch FROM COALESCE(t.ended_at, now()) - t.started_at))
+                                ELSE 0 END), 0)::bigint
                         FROM venfit.task_run t
-                        WHERE t.tenant_id = :tenant AND t.task IN (:tasks) AND t.started_at IS NOT NULL
+                        WHERE t.tenant_id = :tenant AND t.task IN (:tasks)
                           AND (t.purchase_request_id = :request
                                OR t.purchase_request_line_id IN (SELECT l.purchase_request_line_id FROM venfit.purchase_request_line l WHERE l.purchase_request_id = :request))
                         """)

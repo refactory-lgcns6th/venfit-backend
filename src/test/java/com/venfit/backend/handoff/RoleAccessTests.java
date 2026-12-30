@@ -74,6 +74,7 @@ class RoleAccessTests extends TenantIsolationTests {
     private static final Set<String> BUYER_ONLY =
             Set.of(
                     "GET /api/v1/approvals",
+                    "GET /api/v1/briefing",
                     "GET /api/v1/comparisons/{quoteComparisonId}",
                     "POST /api/v1/comparisons/{quoteComparisonId}/fallback-review/acknowledge",
                     "POST /api/v1/draft-versions/{draftVersionId}/fallback-review/acknowledge",

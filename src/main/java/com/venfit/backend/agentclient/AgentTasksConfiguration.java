@@ -24,8 +24,9 @@ class AgentTasksConfiguration {
             PlatformTransactionManager transactions,
             JsonMapper json,
             @Value("${AGENT_API_URL}") String agentUrl,
-            @Value("${AGENT_API_TOKEN_FILE}") Path agentToken) {
+            @Value("${AGENT_API_TOKEN_FILE}") Path agentToken,
+            @Value("${venfit.agent.run-tasks:}") String runTasks) {
         return new AgentTasks(
-                access, jdbc, transactions, json, new AgentRuns(agentUrl, agentToken));
+                access, jdbc, transactions, json, new AgentRuns(agentUrl, agentToken), runTasks);
     }
 }

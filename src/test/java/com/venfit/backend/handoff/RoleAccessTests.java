@@ -49,6 +49,9 @@ class RoleAccessTests extends TenantIsolationTests {
                             "DELETE /api/v1/purchase-requests/{purchaseRequestId}/lines/{purchaseRequestLineId}",
                             Set.of(Role.REQUESTER)),
                     entry(
+                            "POST /api/v1/purchase-requests/{purchaseRequestId}/cancel",
+                            Set.of(Role.REQUESTER)),
+                    entry(
                             "POST /api/v1/purchase-requests/{purchaseRequestId}/submit",
                             Set.of(Role.REQUESTER)),
                     entry(

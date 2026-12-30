@@ -382,6 +382,53 @@ class AgentTasksTests extends RfqApiTest {
                 .isEqualTo(expected);
     }
 
+    /** E-03. 추천이 끝난 품목행마다 담당자에게 한 번만 알리고, 결과를 문구로 구분한다. */
+    @ParameterizedTest
+    @CsvSource({
+        "DONE, true, 업체 추천이 끝났습니다.",
+        "DONE, false, 업체 추천이 끝났지만 추천할 업체가 없습니다.",
+        "FAILED, false, 업체 추천에 실패했습니다.",
+        "STOPPED, false, 업체 추천이 중단됐습니다."
+    })
+    void notifiesTheBuyerOnceWhenRecommendationEnds(
+            RunFinishes.Status status, boolean recommended, String message) {
+        jdbc.sql("DELETE FROM venfit.notification").update();
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P20101'").update();
+        jdbc.sql("UPDATE venfit.purchase_request_line SET recommended_at = NULL").update();
+        if (!recommended) {
+            jdbc.sql("UPDATE venfit.eval_candidate SET status = 'EXCLUDED', rank = NULL").update();
+        }
+        UUID run = recommendation();
+        jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING'").update();
+        var finishes = new RunFinishes(jdbc, access);
+        finishes.finish(run, status, "TOKEN_LIMIT");
+        finishes.finish(run, status, "TOKEN_LIMIT");
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT recipient_emp_no || ' ' || kind || ' ' || (target_ref -> 'purchaseRequestLineIds' ->> 0) || ' ' || message FROM venfit.notification")
+                                .query(String.class)
+                                .list())
+                .containsExactly("P20101 RECOMMEND_DONE " + LINE + " " + message);
+        int done = status == RunFinishes.Status.DONE ? 1 : 0;
+        assertThat(count("work_record WHERE kind = 'RECOMMEND_DONE'")).isEqualTo(done);
+        assertThat(count("purchase_request_line WHERE recommended_at IS NOT NULL")).isEqualTo(done);
+    }
+
+    /** 알림을 받을 담당자가 없거나 품목행이 끝났어도 기록은 남는다. */
+    @Test
+    void recordsTheRecommendationEvenWithoutANotification() {
+        jdbc.sql("DELETE FROM venfit.notification").update();
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = NULL").update();
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED'")
+                .update();
+        UUID run = recommendation();
+        jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING'").update();
+        new RunFinishes(jdbc, access).finish(run, RunFinishes.Status.DONE, null);
+        assertThat(count("work_record WHERE kind = 'RECOMMEND_DONE'")).isEqualTo(1);
+        assertThat(count("notification")).isZero();
+    }
+
     /** 에이전트가 202보다 먼저 T-34를 부를 수 있다. */
     @Test
     void keepsARunThatFinishedBeforeTheAnswer() {

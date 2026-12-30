@@ -294,6 +294,62 @@ class ModelUsageTests extends RfqApiTest {
         assertThat(read(path()).data().path("stopped").asBoolean()).isFalse();
     }
 
+    /** 한도 초과로 QUOTE_EXTRACT가 멈추면 REVIEWING 견적도 추출 실패로 바꿔 같은 PDF를 다시 읽을 수 있게 한다. */
+    @Test
+    void stoppingQuoteExtractMarksTheQuoteFailed() {
+        limits(LIMITS.replace("\"calls\": 10", "\"calls\": 0"));
+        UUID[] ids =
+                jdbc.sql(
+                                """
+                                WITH r AS (
+                                    INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, created_by, status)
+                                    SELECT tenant_id, purchase_request_line_id, 'STANDARD', '{}'::jsonb, now() + interval '5 days', 'P20101', 'OPEN'
+                                    FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid RETURNING tenant_id, rfq_id
+                                ), v AS (
+                                    INSERT INTO venfit.rfq_vendor (tenant_id, rfq_id, vendor_id, selected_by, selected_at, recipient, status, reply_deadline, sent_at)
+                                    SELECT tenant_id, rfq_id, 1014, 'P20101', now(), 'sales@v14.example', 'REPLY_WAIT', now() + interval '5 days', now()
+                                    FROM r RETURNING tenant_id, rfq_vendor_id
+                                ), m AS (
+                                    INSERT INTO venfit.mail_message (tenant_id, direction, mailbox_id, message_id, rfq_vendor_id, sender, subject, received_at, process_status, reply_type, is_late)
+                                    SELECT tenant_id, 'IN', 'IC', gen_random_uuid()::text, rfq_vendor_id, 'sales@v14.example', '견적서', now(), 'LINKED', 'QUOTE', false
+                                    FROM v RETURNING tenant_id, rfq_vendor_id, mail_message_id
+                                ), pdf AS (
+                                    INSERT INTO venfit.raw_doc (tenant_id, document_key, storage_ref, sha256, captured_at)
+                                    SELECT tenant_id, 'quote-pdf-' || gen_random_uuid(), 'quote.pdf', repeat('a', 64), now() FROM m RETURNING tenant_id, raw_doc_id
+                                ), md AS (
+                                    INSERT INTO venfit.raw_doc (tenant_id, document_key, storage_ref, sha256, captured_at)
+                                    SELECT tenant_id, 'quote-md-' || gen_random_uuid(), 'quote.md', repeat('b', 64), now() FROM m RETURNING raw_doc_id
+                                ), q AS (
+                                    INSERT INTO venfit.quote (tenant_id, rfq_vendor_id, version_no, relation, mail_message_id, raw_doc_id, md_raw_doc_id, convert_status, source_locations, field_status, status, is_latest)
+                                    SELECT m.tenant_id, m.rfq_vendor_id, 1, 'ORIGINAL', m.mail_message_id, pdf.raw_doc_id, md.raw_doc_id, 'CONVERTED', '{}'::jsonb, '{}'::jsonb, 'REVIEWING', false
+                                    FROM m, pdf, md RETURNING quote_id, raw_doc_id
+                                )
+                                SELECT quote_id, raw_doc_id FROM q
+                                """)
+                        .param(LINE)
+                        .query((rs, i) ->
+                                new UUID[] {
+                                    rs.getObject("quote_id", UUID.class),
+                                    rs.getObject("raw_doc_id", UUID.class)
+                                })
+                        .single();
+        ToolRun extract = run("QUOTE_EXTRACT");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET payload = jsonb_build_object('quoteId', ?::text, 'rawDocId', ?::text) WHERE task_run_id = ?")
+                .params(ids[0], ids[1], extract.taskRunId())
+                .update();
+
+        assertThat(refused(extract, "sonnet", "0.10")).isEqualTo(ErrorCode.USAGE_LIMIT_REACHED);
+        assertThat(state(extract)).isEqualTo("STOPPED/MODEL_CALL_LIMIT");
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT status || '/' || convert_status FROM venfit.quote WHERE quote_id = ?")
+                                .param(ids[0])
+                                .query(String.class)
+                                .single())
+                .isEqualTo("EXTRACT_FAILED/CONVERTED");
+    }
+
     private void done(ToolRun run) {
         jdbc.sql(
                         "UPDATE venfit.task_run SET status = 'DONE', ended_at = now() WHERE task_run_id = ?")

@@ -171,6 +171,19 @@ class RunFinishes {
                         """)
                 .param(taskRunId)
                 .update();
+        // 한도 등으로 멈춘 견적 추출이 REVIEWING으로 남으면 같은 PDF를 다시 읽지 못한다
+        jdbc.sql(
+                        """
+                        UPDATE venfit.quote q SET status = 'EXTRACT_FAILED',
+                            convert_status = CASE WHEN q.md_raw_doc_id IS NULL THEN 'FAILED' ELSE q.convert_status END,
+                            updated_at = clock_timestamp()
+                        FROM venfit.task_run t
+                        WHERE t.task_run_id = ? AND t.task = 'QUOTE_EXTRACT' AND t.status IN ('FAILED', 'STOPPED')
+                          AND q.tenant_id = t.tenant_id AND q.quote_id = (t.payload ->> 'quoteId')::uuid
+                          AND q.raw_doc_id = (t.payload ->> 'rawDocId')::uuid AND q.status = 'REVIEWING'
+                        """)
+                .param(taskRunId)
+                .update();
     }
 
     private static ApiException invalid(String field) {

@@ -5,6 +5,7 @@ import static java.util.Map.entry;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.RequestTrace;
 import com.venfit.backend.common.ToolCallers;
 import com.venfit.backend.common.ToolCallers.Agent;
 import com.venfit.backend.common.ToolRun;
@@ -17,6 +18,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -24,8 +26,8 @@ import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 /**
- * 도구를 부른 실행이 진행 중인지, 품목행과 작업에 맞는 에이전트인지, 시작한 직원에게 지금 권한이 있는지(자동 작업이면 그 작업에 허용된 도구인지) 확인한다.
- * shortcut: 지금 도구는 모두 구매 담당자의 품목행을 다룬다. 요청자용이나 품목행이 없는 도구를 더할 때 ToolCallers에 역할과 범위를 더한다.
+ * 도구를 부른 실행이 진행 중인지, 품목행과 작업에 맞는 에이전트인지, 시작한 직원에게 지금 권한이 있는지(자동 작업이면 그 작업에 허용된 도구인지) 확인한다. 요청자 도구와
+ * lineOptional인 도구는 대상 없이도 부를 수 있지만, 헤더로 왔거나 실행에 연결된 대상은 모두 확인한다.
  */
 @Component
 class ToolGuard implements HandlerInterceptor {
@@ -79,20 +81,38 @@ class ToolGuard implements HandlerInterceptor {
         if (!(handler instanceof HandlerMethod method)) {
             return true; // 없는 주소라 404로 끝난다
         }
+        ToolCallers callers = method.getMethodAnnotation(ToolCallers.class);
+        boolean requester = callers != null && callers.role() == Role.REQUESTER;
         UUID runId = id(request, "X-Run-Id");
-        UUID lineId = id(request, "X-Pr-Line-Id");
+        boolean lineOptional = requester || callers != null && callers.lineOptional();
+        UUID lineId =
+                lineOptional ? optionalId(request, "X-Pr-Line-Id") : id(request, "X-Pr-Line-Id");
+        UUID requestId = requester ? optionalId(request, "X-Pr-Id") : null;
         Run run =
                 jdbc.sql(
-                                "SELECT start_kind, task, actor, status, purchase_request_line_id AS line_id, purchase_request_id AS request_id FROM venfit.task_run WHERE task_run_id = ? AND tenant_id = ?")
+                                """
+                                SELECT t.start_kind, t.task, t.actor, t.status, t.purchase_request_line_id AS line_id, t.purchase_request_id AS request_id, c.channel, t.trace_id
+                                FROM venfit.task_run t
+                                LEFT JOIN venfit.chat_message m ON m.chat_message_id = t.chat_message_id
+                                LEFT JOIN venfit.conversation c ON c.conversation_id = m.conversation_id AND c.tenant_id = t.tenant_id AND c.emp_no = t.actor
+                                WHERE t.task_run_id = ? AND t.tenant_id = ?\
+                                """)
                         .params(runId, tenantId)
                         .query(Run.class)
                         .optional()
                         .orElseThrow(ToolGuard::notFound);
-        ToolCallers callers = method.getMethodAnnotation(ToolCallers.class);
+        // 헤더를 빼도 실행에 연결된 대상은 확인한다
+        if (lineOptional && lineId == null) {
+            lineId = run.lineId();
+        }
+        if (requester) {
+            requestId = requestId == null ? run.requestId() : requestId;
+        }
         if (!"RUNNING".equals(run.status()) && (callers == null || !callers.endedRuns())) {
             throw notAllowed("진행 중인 실행이 아닙니다.");
         }
-        if (run.lineId() != null && !run.lineId().equals(lineId)) {
+        if (run.lineId() != null && !run.lineId().equals(lineId)
+                || requester && run.requestId() != null && !run.requestId().equals(requestId)) {
             throw notFound();
         }
         String agent = request.getHeader("X-Agent-Id");
@@ -105,6 +125,10 @@ class ToolGuard implements HandlerInterceptor {
                 .noneMatch(a -> a.name().toLowerCase(Locale.ROOT).equals(agent))) {
             throw notAllowed("이 작업을 맡은 에이전트가 아닙니다.");
         }
+        // 두 역할을 모두 가진 직원도 다른 역할의 채팅에서는 쓸 수 없다
+        if (lineOptional && !callers.role().name().equals(run.channel())) {
+            throw notAllowed((requester ? "요청자" : "구매 담당자") + " 채팅에서만 쓸 수 있는 도구입니다.");
+        }
         if (SYSTEM.equals(run.actor())) {
             // 직원이 시작한 실행은 사번이 SYSTEM이어도 자동 작업이 되지 않는다
             if (!AUTOMATIC.contains(run.startKind())
@@ -115,29 +139,50 @@ class ToolGuard implements HandlerInterceptor {
                 throw notFound();
             }
         } else if (run.actor() == null
-                || !logins.roles(run.actor()).contains(Role.BUYER)
-                || !owns(run, lineId)) {
+                || !logins.roles(run.actor()).contains(callers.role())
+                || !owns(
+                        run,
+                        requester ? requestId : run.requestId(),
+                        lineId,
+                        requester,
+                        lineOptional)) {
             throw notFound();
+        }
+        if (run.traceId() != null && !run.traceId().isBlank()) {
+            MDC.put(RequestTrace.KEY, run.traceId());
+            response.setHeader(RequestTrace.HEADER, run.traceId());
         }
         request.setAttribute(ToolRun.NAME, new ToolRun(runId, run.task(), run.actor()));
         return true;
     }
 
-    private boolean owns(Run run, UUID lineId) {
+    private boolean owns(
+            Run run, UUID requestId, UUID lineId, boolean requester, boolean lineOptional) {
+        if (requestId == null && lineId == null) {
+            return lineOptional; // 아직 대상이 없는 채팅
+        }
         return jdbc.sql(
                         """
                         SELECT EXISTS (
-                            SELECT 1 FROM venfit.purchase_request_line l
-                            JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
-                            WHERE l.purchase_request_line_id = :line AND l.tenant_id = :tenant AND p.buyer_emp_no = :actor
-                              AND p.purchase_request_id = COALESCE(:request::uuid, p.purchase_request_id))\
+                            SELECT 1 FROM venfit.purchase_request p
+                            LEFT JOIN venfit.purchase_request_line l
+                                ON l.purchase_request_id = p.purchase_request_id AND l.tenant_id = p.tenant_id AND l.purchase_request_line_id = :line::uuid
+                            WHERE p.tenant_id = :tenant
+                              AND CASE WHEN :requester THEN p.requester_emp_no ELSE p.buyer_emp_no END = :actor
+                              AND p.purchase_request_id = COALESCE(:request::uuid, l.purchase_request_id)
+                              AND (:line::uuid IS NULL OR l.purchase_request_line_id IS NOT NULL))\
                         """)
                 .param("line", lineId)
                 .param("tenant", tenantId)
+                .param("requester", requester)
                 .param("actor", run.actor())
-                .param("request", run.requestId())
+                .param("request", requestId)
                 .query(Boolean.class)
                 .single();
+    }
+
+    private static UUID optionalId(HttpServletRequest request, String name) {
+        return request.getHeader(name) == null ? null : id(request, name);
     }
 
     private static UUID id(HttpServletRequest request, String name) {
@@ -164,5 +209,7 @@ class ToolGuard implements HandlerInterceptor {
             String actor,
             String status,
             UUID lineId,
-            UUID requestId) {}
+            UUID requestId,
+            String channel,
+            String traceId) {}
 }

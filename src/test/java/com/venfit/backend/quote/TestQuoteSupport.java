@@ -3,6 +3,7 @@ package com.venfit.backend.quote;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -14,11 +15,13 @@ import org.springframework.context.annotation.Primary;
 public class TestQuoteSupport {
 
     public static final Map<UUID, String> MAIL_BODIES = new ConcurrentHashMap<>();
-    public static volatile QuoteExtractor overrideExtractor;
+    public static volatile BiFunction<String, String, QuoteExtractor.Extracted> overrideExtractor;
+    public static volatile QuoteExtractor overrideRequestExtractor;
 
     public static void reset() {
         MAIL_BODIES.clear();
         overrideExtractor = null;
+        overrideRequestExtractor = null;
     }
 
     @Bean
@@ -28,13 +31,19 @@ public class TestQuoteSupport {
     }
 
     @Bean
+    @Primary
     QuoteExtractor testQuoteExtractor() {
-        return (mailBody, markdown) -> {
-            QuoteExtractor custom = overrideExtractor;
-            if (custom != null) {
-                return custom.extract(mailBody, markdown);
+        return (request, traceId) -> {
+            QuoteExtractor requestCustom = overrideRequestExtractor;
+            if (requestCustom != null) {
+                return requestCustom.extract(request, traceId);
             }
-            return new QuoteExtractor.Extracted(parse(mailBody, "mail"), parse(markdown, "pdf"));
+            BiFunction<String, String, QuoteExtractor.Extracted> custom = overrideExtractor;
+            if (custom != null) {
+                return custom.apply(request.mailBody(), request.markdown());
+            }
+            return new QuoteExtractor.Extracted(
+                    parse(request.mailBody(), "mail"), parse(request.markdown(), "pdf"));
         };
     }
 

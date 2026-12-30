@@ -1,5 +1,6 @@
 package com.venfit.backend.agentclient;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
 import java.io.BufferedReader;
@@ -42,8 +43,16 @@ public class AgentChat {
         this.tokenFile = tokenFile;
     }
 
+    /** 연결된 초안이 없으면 뒤의 둘은 null이고 본문에서 빠진다. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Turn(
-            UUID taskRunId, UUID conversationId, UUID turnId, String channel, String text) {}
+            UUID taskRunId,
+            UUID conversationId,
+            UUID turnId,
+            String channel,
+            String text,
+            UUID purchaseRequestId,
+            Integer draftVersionNo) {}
 
     public record Event(String type, String data) {}
 

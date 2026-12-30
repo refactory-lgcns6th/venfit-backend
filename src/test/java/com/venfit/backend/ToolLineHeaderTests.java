@@ -25,7 +25,9 @@ class ToolLineHeaderTests {
         "POST, quotes/{id}/extract",
         "POST, purchase-request-lines/{id}/comparisons",
         "GET, purchase-request-lines/{id}/comparisons",
+        "GET, purchase-request-lines/{id}/recommendation",
         "POST, rfq-vendors/{id}/negotiation-targets",
+        "POST, legal/search",
         "POST, mail-drafts/{id}/legal-reviews",
         "POST, purchase-request-lines/{id}/final-reviews",
         "POST, purchase-request-lines/{id}/erp-transfer-drafts",
@@ -33,7 +35,9 @@ class ToolLineHeaderTests {
         "GET, rfq-vendors/{id}/rfq",
         "GET, mail-drafts/{id}",
         "GET, rfq-vendors/{id}/negotiation-targets",
-        "GET, erp/suppliers/{id}/transactions"
+        "GET, purchase-request-lines/{id}/work-records",
+        "GET, erp/suppliers/{id}/transactions",
+        "PUT, eval-runs/{id}/vendors/1014"
     })
     void lineHeaderIsRequired(String method, String path) throws Exception {
         mvc.perform(

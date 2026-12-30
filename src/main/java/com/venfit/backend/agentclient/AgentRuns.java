@@ -12,7 +12,7 @@ import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 
-/** R-02. 호출할 때마다 마운트된 서비스 계정 토큰을 다시 읽는다. */
+/** R-02, R-03. 호출할 때마다 마운트된 서비스 계정 토큰을 다시 읽는다. */
 class AgentRuns {
 
     private final RestClient client;
@@ -31,7 +31,27 @@ class AgentRuns {
         this.tokenFile = tokenFile;
     }
 
-    void start(UUID taskRunId, String task, UUID requestId, UUID lineId, JsonNode input) {
+    /** traceId는 32자리 16진수다. 같은 실행을 다시 보낼 때도 같은 값을 쓴다. */
+    void start(
+            UUID taskRunId,
+            String task,
+            UUID requestId,
+            UUID lineId,
+            JsonNode input,
+            boolean resume,
+            String traceId) {
+        accepted(
+                taskRunId,
+                "/agent/v1/runs",
+                new Start(taskRunId, task, requestId, lineId, input, resume),
+                traceId);
+    }
+
+    void stop(UUID taskRunId, String reason) {
+        accepted(taskRunId, "/agent/v1/runs/" + taskRunId + "/stop", new Stop(reason), null);
+    }
+
+    private void accepted(UUID taskRunId, String path, Object body, String traceId) {
         String token;
         try {
             token = Files.readString(tokenFile).strip();
@@ -43,10 +63,15 @@ class AgentRuns {
         }
         var response =
                 client.post()
-                        .uri("/agent/v1/runs")
-                        .headers(headers -> headers.setBearerAuth(token))
+                        .uri(path)
+                        .headers(headers -> {
+                            headers.setBearerAuth(token);
+                            if (traceId != null) {
+                                headers.set("X-Trace-Id", traceId);
+                            }
+                        })
                         .contentType(MediaType.APPLICATION_JSON)
-                        .body(new Start(taskRunId, task, requestId, lineId, input, false))
+                        .body(body)
                         .retrieve()
                         .toEntity(Accepted.class);
         if (response.getStatusCode() != HttpStatus.ACCEPTED
@@ -63,6 +88,8 @@ class AgentRuns {
             UUID purchaseRequestLineId,
             JsonNode input,
             boolean resume) {}
+
+    private record Stop(String reason) {}
 
     private record Accepted(UUID taskRunId) {}
 }

@@ -85,7 +85,7 @@ public class FakeAdapter {
 
     volatile boolean losePrRequest;
     volatile boolean prLookupDown;
-    volatile boolean losePrResponse;
+    public volatile boolean losePrResponse;
     volatile boolean partialPrLookup;
     volatile boolean rejectPr;
     volatile boolean refusePrToken;
@@ -94,6 +94,9 @@ public class FakeAdapter {
     volatile String failRaw;
     volatile boolean inboxDown;
     volatile String submissionsJson;
+
+    /** 오류 응답의 message */
+    volatile String errorMessage;
 
     /** 다른 사업장의 메일이라 ERP가 보여 주지 않는 것. "사번/메일 번호" */
     final Set<String> hidden = ConcurrentHashMap.newKeySet();
@@ -162,6 +165,7 @@ public class FakeAdapter {
         failRaw = null;
         inboxDown = false;
         submissionsJson = "{\"results\":[]}";
+        errorMessage = "거절";
         hidden.clear();
         forbidden.clear();
         duringRaw = null;
@@ -197,7 +201,7 @@ public class FakeAdapter {
         if (path.equals("/erp/v1/items")) {
             data(
                     ex,
-                    "{\"result\":\"FOUND\",\"items\":[{\"itemCode\":\"MAT-100110\",\"orderUnit\":\""
+                    "{\"result\":\"SINGLE\",\"items\":[{\"itemCode\":\"MAT-100110\",\"orderUnit\":\""
                             + orderUnit
                             + "\"}]}");
         } else if (last.equals("transactions")) {
@@ -296,6 +300,13 @@ public class FakeAdapter {
                                 last,
                                 "{\"lineNo\":\"00001\",\"deleted\":true}",
                                 "{\"ready\":false,\"reason\":\"DELETED\"}");
+                case "ONLY_SECOND_DELETED" ->
+                        pr(
+                                ex,
+                                last,
+                                "{\"lineNo\":\"00002\",\"deleted\":true}",
+                                "{\"ready\":false,\"reason\":\"DELETED\"}");
+                case "NOT_FOUND" -> error(ex, 404, "NOT_FOUND");
                 case "OTHER_PR" -> pr(ex, "0010009999", LINES, "{\"ready\":true}");
                 case "NO_LINE" -> pr(ex, last, "", "{\"ready\":true}");
                 case "VDF_MIXED" ->
@@ -530,11 +541,11 @@ public class FakeAdapter {
                 ("{\"data\":" + json + "}").getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void error(HttpExchange ex, int status, String code) throws IOException {
+    private void error(HttpExchange ex, int status, String code) throws IOException {
         error(ex, status, code, "");
     }
 
-    private static void error(HttpExchange ex, int status, String code, String details)
+    private void error(HttpExchange ex, int status, String code, String details)
             throws IOException {
         reply(
                 ex,
@@ -542,7 +553,9 @@ public class FakeAdapter {
                 "application/json",
                 ("{\"error\":{\"code\":\""
                                 + code
-                                + "\",\"message\":\"거절\",\"details\":["
+                                + "\",\"message\":\""
+                                + errorMessage
+                                + "\",\"details\":["
                                 + details
                                 + "],\"traceId\":\"\"}}")
                         .getBytes(StandardCharsets.UTF_8));

@@ -50,6 +50,7 @@ class SecurityConfig {
             Idp idp,
             LoginRequests requests,
             LoginSessions sessions,
+            LiveLogins logins,
             Cookies cookies,
             CsrfTokenRepository csrf,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errors)
@@ -73,7 +74,7 @@ class SecurityConfig {
                                 .csrfTokenRepository(csrf)
                                 .requireCsrfProtectionMatcher(SecurityConfig::needsCsrf))
                 .addFilterBefore(new NetworkFilter(properties, errors), CsrfFilter.class)
-                .addFilterBefore(new SessionFilter(sessions, idp, errors), CsrfFilter.class)
+                .addFilterBefore(new SessionFilter(sessions, logins, errors), CsrfFilter.class)
                 .oauth2Login(o ->
                         o.authorizationEndpoint(e ->
                                         e.authorizationRequestResolver(new StartedByController())

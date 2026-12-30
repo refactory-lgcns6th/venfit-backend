@@ -8,6 +8,8 @@ import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Tasks;
 import com.venfit.backend.common.Tasks.TaskCommand;
+import com.venfit.backend.purchase.PrDrafts;
+import com.venfit.backend.purchase.PrDrafts.Draft;
 import com.venfit.backend.rfq.RfqLines;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -28,13 +30,14 @@ import tools.jackson.databind.json.JsonMapper;
 class ChatTurns {
 
     // shortcut: 명세의 기본 보존 기간이다, app_config의 retention 형식이 정해지면 거기서 읽는다
-    private static final int RETENTION_DAYS = 90;
+    static final int RETENTION_DAYS = 90;
 
     private static final TypeReference<List<AgentChat.Event>> EVENTS = new TypeReference<>() {};
 
     private final Access access;
     private final JdbcClient jdbc;
     private final Tasks tasks;
+    private final PrDrafts drafts;
     private final JsonMapper json;
     private final Duration turnTimeout;
 
@@ -42,11 +45,13 @@ class ChatTurns {
             Access access,
             JdbcClient jdbc,
             Tasks tasks,
+            PrDrafts drafts,
             JsonMapper json,
             @Value("${venfit.chat.turn-timeout}") Duration turnTimeout) {
         this.access = access;
         this.jdbc = jdbc;
         this.tasks = tasks;
+        this.drafts = drafts;
         this.json = json;
         this.turnTimeout = turnTimeout;
     }
@@ -55,7 +60,7 @@ class ChatTurns {
         REQUESTER(Role.REQUESTER),
         BUYER(Role.BUYER);
 
-        private final Role role;
+        final Role role;
 
         Channel(Role role) {
             this.role = role;
@@ -65,8 +70,8 @@ class ChatTurns {
     /** 보존 기간은 마지막 메시지부터 센다. expiresAt은 메시지를 보내지 않았을 때의 만료 시각이고, 보낼 때마다 늦춰진다. */
     record Session(UUID conversationId, Channel channel, Instant expiresAt) {}
 
-    /** attempt가 0이면 이 요청이 시작한 실행이 아니다. */
-    record Turn(UUID turnId, UUID taskRunId, String channel, int attempt) {
+    /** attempt가 0이면 이 요청이 시작한 실행이 아니다. draft는 요청자 채팅에만 있다. */
+    record Turn(UUID turnId, UUID taskRunId, String channel, int attempt, Draft draft) {
 
         boolean mine() {
             return attempt > 0;
@@ -75,6 +80,9 @@ class ChatTurns {
 
     /** 끝난 답변. events는 message.delta와 시작·종료를 뺀 나머지다. */
     record Answer(String text, List<AgentChat.Event> events) {}
+
+    /** 동의를 물은 턴. event는 scope.consent.required의 내용이다. */
+    record ConsentAsked(UUID purchaseRequestId, String event) {}
 
     private record Conversation(String channel, String status, boolean expired) {}
 
@@ -144,7 +152,7 @@ class ChatTurns {
         if (run != null
                 && ("DONE".equals(run.status())
                         || "RUNNING".equals(run.status()) && !run.overdue())) {
-            return new Turn(turnId, run.taskRunId(), conversation.channel(), 0);
+            return new Turn(turnId, run.taskRunId(), conversation.channel(), 0, null);
         }
         if (!"OPEN".equals(conversation.status())) {
             throw new ApiException(ErrorCode.SESSION_READ_ONLY, "끝난 대화입니다. 새 대화를 시작해 주세요.");
@@ -163,7 +171,11 @@ class ChatTurns {
                         "UPDATE venfit.conversation SET last_turn_at = now(), updated_at = now() WHERE conversation_id = ?")
                 .param(conversationId)
                 .update();
-        return new Turn(turnId, taskRunId, conversation.channel(), attempt);
+        Draft draft =
+                Channel.REQUESTER.name().equals(conversation.channel())
+                        ? drafts.open(conversationId, taskRunId, user.empNo())
+                        : null;
+        return new Turn(turnId, taskRunId, conversation.channel(), attempt, draft);
     }
 
     private UUID create(UUID conversationId, UUID turnId, String text, String empNo) {
@@ -232,6 +244,44 @@ class ChatTurns {
                 })
                 .optional()
                 .orElse(null);
+    }
+
+    /** 본인의 요청 대화에서 용역 제외 동의를 물은 턴을 찾는다. */
+    ConsentAsked consentAsked(UUID conversationId, UUID turnId) {
+        record Asked(UUID purchaseRequestId, String uiPayload, boolean expired) {}
+        CurrentUser user = access.currentUser();
+        if (!user.roles().contains(Role.REQUESTER)) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "구매 요청자만 할 수 있습니다.");
+        }
+        Asked asked =
+                jdbc.sql(
+                                """
+                                SELECT t.purchase_request_id, m.ui_payload::text AS ui_payload,
+                                       COALESCE(c.last_turn_at, c.created_at) <= now() - make_interval(days => ?) AS expired
+                                FROM venfit.conversation c
+                                JOIN venfit.chat_message m ON m.conversation_id = c.conversation_id AND m.role = 'ASSISTANT' AND m.ui_payload IS NOT NULL
+                                JOIN venfit.task_run t ON t.tenant_id = c.tenant_id AND t.event_id = m.turn_id::text AND t.task = 'CHAT' AND t.purchase_request_id IS NOT NULL
+                                WHERE c.conversation_id = ? AND c.tenant_id = ? AND c.emp_no = ? AND c.channel = 'REQUESTER' AND m.turn_id = ?\
+                                """)
+                        .params(
+                                RETENTION_DAYS,
+                                conversationId,
+                                access.tenantId(),
+                                user.empNo(),
+                                turnId)
+                        .query(Asked.class)
+                        .optional()
+                        .orElseThrow(RfqLines::notFound);
+        String event =
+                json.readValue(asked.uiPayload(), EVENTS).stream()
+                        .filter(e -> "scope.consent.required".equals(e.type()))
+                        .map(AgentChat.Event::data)
+                        .findFirst()
+                        .orElseThrow(RfqLines::notFound);
+        if (asked.expired()) {
+            throw new ApiException(ErrorCode.RETENTION_EXPIRED, "보존 기간이 지난 대화입니다. 새 대화를 시작해 주세요.");
+        }
+        return new ConsentAsked(asked.purchaseRequestId(), event);
     }
 
     private UUID message(

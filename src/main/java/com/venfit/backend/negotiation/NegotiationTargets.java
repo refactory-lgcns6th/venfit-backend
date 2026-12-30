@@ -6,6 +6,7 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Tasks;
 import com.venfit.backend.common.Tasks.TaskCommand;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.negotiation.NegotiationSupport.Vendor;
 import com.venfit.backend.negotiation.TargetRanges.Basis;
 import com.venfit.backend.quote.QuoteComparisons;
@@ -286,13 +287,13 @@ class NegotiationTargets {
     }
 
     /** T-18. 금액은 서버가 계산한 범위 안에서만, 근거는 서버가 계산한 것만 받는다. */
-    Saved propose(UUID headerLineId, UUID rfqVendorId, Proposal request) {
+    Saved propose(ToolRun run, UUID headerLineId, UUID rfqVendorId, Proposal request) {
         Vendor vendor = support.vendor(rfqVendorId);
         UUID lineId = vendor.purchaseRequestLineId();
         RfqLines.requireSameLine(headerLineId, lineId);
         requireValues(
                 request.targetAmount(), request.targetDeliveryDate(), request.targetLeadDays());
-        BigDecimal pastPrice = ranges.pastPrice(vendor);
+        BigDecimal pastPrice = ranges.pastPrice(run, vendor);
         return tx.execute(status -> {
             lines.requireMailable(lines.lock(lineId), "NEGOTIATION_MAIL", rfqVendorId);
             if (!support.vendor(rfqVendorId).negotiating()) {

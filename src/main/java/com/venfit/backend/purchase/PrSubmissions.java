@@ -152,10 +152,12 @@ class PrSubmissions {
             String specs,
             BigDecimal qty,
             String unit,
-            LocalDate desiredDate) {
+            LocalDate desiredDate,
+            boolean incomplete) {
 
         boolean ready() {
             return "READY".equals(state)
+                    && !incomplete
                     && present(itemCode)
                     && present(name)
                     && present(specs)
@@ -292,7 +294,9 @@ class PrSubmissions {
             throw new ApiException(ErrorCode.ALREADY_REGISTERED, "이미 등록된 구매요청입니다.");
         }
         List<Line> lines = lines(id, true);
-        if (version != request.version() || !submittable(request) || !authorized) {
+        // 답변을 기다리는 초안은 버전이 아니라 등록 정보가 모자란 것이다
+        boolean waiting = "ANSWER_WAIT".equals(request.status());
+        if (version != request.version() || !waiting && (!submittable(request) || !authorized)) {
             throw new ApiException(
                     ErrorCode.VERSION_MISMATCH,
                     "최신 구매요청 초안을 다시 확인해 주세요.",
@@ -303,7 +307,7 @@ class PrSubmissions {
                         .filter(line -> !line.ready())
                         .map(line -> line.id().toString())
                         .toList();
-        if (lines.isEmpty() || !missing.isEmpty()) {
+        if (waiting || lines.isEmpty() || !missing.isEmpty()) {
             throw new ApiException(ErrorCode.MISSING_REQUIRED, "품목행의 필수 등록 정보를 확인해 주세요.", missing);
         }
         boolean keyUsed =
@@ -368,7 +372,7 @@ class PrSubmissions {
         return tx.execute(status -> {
             Request snapshot = owned(id, requester, true);
             if (buyer != null) {
-                fillBuyer(snapshot, buyer);
+                fillBuyer(jdbc, access.tenantId(), id, buyer);
             }
             Check check = check(snapshot);
             var registered =
@@ -392,19 +396,18 @@ class PrSubmissions {
         });
     }
 
-    /** 등록할 때 알지 못한 담당 구매자만 채운다. 등록 이벤트가 이미 처리됐을 수 있어 빠진 품목별 대화도 만든다. */
-    private void fillBuyer(Request request, String buyer) {
+    /** 등록할 때 알지 못한 담당 구매자만 채운다. 등록 이벤트가 이미 처리됐을 수 있어 빠진 품목별 대화와 알림도 만든다. 트랜잭션에서 부른다. */
+    static void fillBuyer(JdbcClient jdbc, UUID tenant, UUID purchaseRequestId, String buyer) {
         int filled =
                 jdbc.sql(
                                 """
                                 UPDATE venfit.purchase_request SET buyer_emp_no = ?, updated_at = now()
                                 WHERE tenant_id = ? AND purchase_request_id = ? AND status = 'REGISTERED' AND buyer_emp_no IS NULL
                                 """)
-                        .params(buyer, access.tenantId(), request.purchaseRequestId())
+                        .params(buyer, tenant, purchaseRequestId)
                         .update();
         if (filled == 1) {
-            PrRegisteredWorkflow.openBuyerConversations(
-                    jdbc, access.tenantId(), request.purchaseRequestId());
+            PrRegisteredWorkflow.openBuyerConversations(jdbc, tenant, purchaseRequestId);
         }
     }
 
@@ -486,7 +489,7 @@ class PrSubmissions {
         }
     }
 
-    private static String buyer(PrDetail detail, String prNo) {
+    static String buyer(PrDetail detail, String prNo) {
         return detail != null
                         && detail.prNo() != null
                         && detail.prNo().equals(prNo)
@@ -666,8 +669,9 @@ class PrSubmissions {
         return jdbc.sql(
                         """
                         SELECT purchase_request_line_id AS id, line_no AS number, line_status AS state, erp_item_code AS item_code,
-                            item_name AS name, specs::text, erp_qty AS qty, erp_uom AS unit, requested_delivery_date AS desired_date
-                        FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? ORDER BY line_no
+                            item_name AS name, specs::text, erp_qty AS qty, erp_uom AS unit, requested_delivery_date AS desired_date,
+                            COALESCE(cardinality(missing_fields), 0) + COALESCE(cardinality(reconfirm_fields), 0) > 0 AS incomplete
+                        FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? AND closed_at IS NULL ORDER BY line_no
                         """
                                 + (lock ? " FOR UPDATE" : ""))
                 .params(access.tenantId(), id)
@@ -678,7 +682,7 @@ class PrSubmissions {
     private String requester() {
         var user = access.currentUser();
         if (!user.roles().contains(Role.REQUESTER)) {
-            throw RfqLines.notFound();
+            throw new ApiException(ErrorCode.FORBIDDEN, "구매 요청자만 할 수 있습니다.");
         }
         return user.empNo();
     }

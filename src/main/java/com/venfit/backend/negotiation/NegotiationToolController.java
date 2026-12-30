@@ -3,6 +3,7 @@ package com.venfit.backend.negotiation;
 import com.venfit.backend.common.Data;
 import com.venfit.backend.common.ToolCallers;
 import com.venfit.backend.common.ToolCallers.Agent;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.negotiation.LegalReviews.ReviewSave;
 import com.venfit.backend.negotiation.LegalReviews.ReviewSaved;
 import com.venfit.backend.negotiation.NegotiationTargets.Proposal;
@@ -14,6 +15,7 @@ import java.util.UUID;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -42,20 +44,22 @@ class NegotiationToolController {
     @ToolCallers(Agent.NEGOTIATION)
     @PostMapping("/rfq-vendors/{rfqVendorId}/negotiation-target-range")
     Data<Range> range(
+            @RequestAttribute(ToolRun.NAME) ToolRun run,
             @RequestHeader(LINE) UUID lineId,
             @PathVariable UUID rfqVendorId,
             @Valid @RequestBody RangeRequest request) {
-        return new Data<>(ranges.range(lineId, rfqVendorId, request.quoteComparisonId()));
+        return new Data<>(ranges.range(run, lineId, rfqVendorId, request.quoteComparisonId()));
     }
 
     /** T-18 */
     @ToolCallers(Agent.NEGOTIATION)
     @PostMapping("/rfq-vendors/{rfqVendorId}/negotiation-targets")
     Data<Saved> propose(
+            @RequestAttribute(ToolRun.NAME) ToolRun run,
             @RequestHeader(LINE) UUID lineId,
             @PathVariable UUID rfqVendorId,
             @Valid @RequestBody Proposal request) {
-        return new Data<>(targets.propose(lineId, rfqVendorId, request));
+        return new Data<>(targets.propose(run, lineId, rfqVendorId, request));
     }
 
     /** T-37 */

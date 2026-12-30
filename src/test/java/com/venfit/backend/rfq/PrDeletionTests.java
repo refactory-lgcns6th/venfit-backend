@@ -1,8 +1,11 @@
 package com.venfit.backend.rfq;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
+import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.purchase.PrDeletions;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -13,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** E-02. ERP에서 삭제된 품목행의 업무 종료 */
 class PrDeletionTests extends RfqApiTest {
@@ -20,6 +24,7 @@ class PrDeletionTests extends RfqApiTest {
     private static final String OTHER = "10000000-0000-4000-8000-000000000012";
 
     @Autowired PrDeletions deletions;
+    @Autowired TransactionTemplate tx;
 
     /** 첫 품목행: 유니진공(1014)에 보냈고 한결세라믹(1001)은 초안만 있다. */
     List<String> vendors;
@@ -115,11 +120,20 @@ class PrDeletionTests extends RfqApiTest {
         assertThat(ADAPTER.sends()).isEmpty();
     }
 
-    @Test
-    void lastDeletedLineEndsTheWholeRequest() {
+    /** 먼저 닫힌 품목행은 ERP 응답에 남아 있을 수도, 빠질 수도 있다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"ALL_DELETED", "ONLY_SECOND_DELETED"})
+    void lastDeletedLineEndsTheWholeRequest(String answer) {
+        // 등록 전 초안에서 지운 행은 ERP에 없다
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, line_status, closed_at, closed_reason)
+                        SELECT tenant_id, purchase_request_id, 9, 'x', 'NEEDS_ANSWER', now(), 'LINE_DELETED' FROM venfit.purchase_request\
+                        """)
+                .update();
         ADAPTER.pr = "DELETED";
         deletions.run();
-        ADAPTER.pr = "ALL_DELETED";
+        ADAPTER.pr = answer;
         deletions.run();
         deletions.run();
         assertThat(line(LINE)).isEqualTo("LINE_DELETED");
@@ -142,7 +156,16 @@ class PrDeletionTests extends RfqApiTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"DOWN", "FORBIDDEN", "NO_LINE", "CLOSED", "NO_CONDITION", "APPROVED"})
+    @ValueSource(
+            strings = {
+                "DOWN",
+                "FORBIDDEN",
+                "NOT_FOUND",
+                "NO_LINE",
+                "CLOSED",
+                "NO_CONDITION",
+                "APPROVED"
+            })
     void anythingButAnExplicitDeletionClosesNothing(String answer) {
         ADAPTER.pr = answer;
         deletions.run();
@@ -165,6 +188,18 @@ class PrDeletionTests extends RfqApiTest {
         assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("SUCCEEDED");
         assertThat(vendor(vendors.get(1))).isEqualTo("ENDED");
         assertThat(draftStatus(unsent)).isEqualTo("DONE");
+    }
+
+    /** 승인한 뒤 아직 나가지 않은 메일은 그사이 ERP에서 삭제되면 보내지 않는다. */
+    @Test
+    void queuedSendIsNotResumedAfterTheErpDeletion() {
+        ADAPTER.send = "QUEUED";
+        ADAPTER.result = "QUEUED";
+        String execution = approve(unsent, key()).data().path("executionId").asString();
+        ADAPTER.pr = "DELETED";
+        ADAPTER.send = "SENT";
+        assertThat(reconcile(execution).data().path("status").asString()).isEqualTo("UNKNOWN");
+        assertThat(ADAPTER.sends()).hasSize(1);
     }
 
     /** 삭제된 뒤 발송 실패로 정해진 초안은 다시 승인을 기다리지 않는다. */
@@ -268,6 +303,103 @@ class PrDeletionTests extends RfqApiTest {
                                 "work_record WHERE target_type = 'PURCHASE_REQUEST_LINE' AND to_status = 'PR_DELETED'"))
                 .isEqualTo(2);
         assertThat(openApprovals()).isZero();
+    }
+
+    /** 담당 구매자를 모르거나 조회하지 못한 차례에는 비워 두고, 알게 된 차례에 한 번만 채운다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"UNKNOWN", "DOWN", "OTHER_PR"})
+    void fillsTheMissingBuyerOnceItIsKnown(String first) {
+        withoutBuyer();
+        ADAPTER.pr = "UNKNOWN".equals(first) ? "APPROVED" : first;
+        ADAPTER.buyerEmpNo = "UNKNOWN".equals(first) ? null : "P20101";
+        deletions.run();
+        deletions.run();
+        assertBuyer(null, 0, 0);
+
+        ADAPTER.pr = "APPROVED";
+        ADAPTER.buyerEmpNo = "P20101";
+        ADAPTER.calls.clear();
+        deletions.run();
+        assertThat(ADAPTER.calls).hasSize(1);
+        deletions.run();
+        assertBuyer("P20101", 2, 1);
+    }
+
+    @Test
+    void deletedRequestGetsNoBuyer() {
+        withoutBuyer();
+        ADAPTER.pr = "ALL_DELETED";
+        deletions.run();
+        ADAPTER.pr = "APPROVED";
+        deletions.run();
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("DELETED");
+        assertBuyer(null, 0, 0);
+    }
+
+    /** 일부만 삭제됐으면 남은 품목행만 담당 구매자에게 알린다. */
+    @Test
+    void buyerIsToldOnlyAboutTheRemainingLine() {
+        withoutBuyer();
+        ADAPTER.pr = "DELETED";
+        deletions.run();
+        assertThat(line(LINE)).isEqualTo("LINE_DELETED");
+        assertBuyer("P20101", 1, 1);
+        assertThat(value("SELECT target_ref ->> 'purchaseRequestLineIds' FROM venfit.notification"))
+                .isEqualTo("[\"" + OTHER + "\"]");
+    }
+
+    @Test
+    void keepsTheBuyerAlreadyAssigned() {
+        ADAPTER.pr = "APPROVED";
+        ADAPTER.buyerEmpNo = "P20102";
+        deletions.run();
+        assertBuyer("P20101", 0, 0);
+    }
+
+    /** 구매요청 행을 잡아 두고 둘 다 기다리는 것을 확인한 뒤 놓는다. */
+    @Test
+    void checkAndRequesterFillTheBuyerTogetherOnce() {
+        withoutBuyer();
+        ADAPTER.pr = "APPROVED";
+        login("M20101", Role.REQUESTER);
+        var calls =
+                tx.execute(status -> {
+                    jdbc.sql("SELECT 1 FROM venfit.purchase_request FOR UPDATE")
+                            .query(Integer.class)
+                            .list();
+                    var started =
+                            List.of(
+                                    CompletableFuture.runAsync(deletions::run),
+                                    CompletableFuture.runAsync(() ->
+                                            assertThat(
+                                                            read("/api/v1/purchase-requests/10000000-0000-4000-8000-000000000001/submission")
+                                                                    .status())
+                                                    .isEqualTo(200)));
+                    await().pollInSameThread()
+                            .atMost(Duration.ofSeconds(20))
+                            .until(() ->
+                                    count(
+                                                    "purchase_request, pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                                            == 2);
+                    return started;
+                });
+        calls.forEach(CompletableFuture::join);
+        assertBuyer("P20101", 2, 1);
+    }
+
+    private void withoutBuyer() {
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = NULL").update();
+    }
+
+    private void assertBuyer(String buyer, int conversations, int notifications) {
+        assertThat(count("purchase_request WHERE buyer_emp_no IS NOT NULL"))
+                .isEqualTo(buyer == null ? 0 : 1);
+        if (buyer != null) {
+            assertThat(value("SELECT buyer_emp_no FROM venfit.purchase_request")).isEqualTo(buyer);
+        }
+        assertThat(count("conversation WHERE channel = 'BUYER'")).isEqualTo(conversations);
+        assertThat(count("notification WHERE kind = 'NEW_PR'")).isEqualTo(notifications);
+        assertThat(count("notification")).isEqualTo(notifications);
     }
 
     private void transfer(String status, String effect) {

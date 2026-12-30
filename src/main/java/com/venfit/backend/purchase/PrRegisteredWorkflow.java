@@ -174,11 +174,13 @@ class PrRegisteredWorkflow {
                         .query(Request.class)
                         .optional()
                         .orElseThrow();
+        // 등록 전 초안에서 지운 행은 ERP에 보낸 적이 없어 이벤트에도 없다
         List<Line> lines =
                 jdbc.sql(
                                 """
                                 SELECT purchase_request_line_id AS id, erp_line_ref, closed_at IS NOT NULL AS closed
-                                FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? ORDER BY line_no
+                                FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ?
+                                  AND (closed_at IS NULL OR erp_line_ref IS NOT NULL) ORDER BY line_no
                                 """)
                         .params(tenant, payload.purchaseRequestId())
                         .query(Line.class)
@@ -199,7 +201,7 @@ class PrRegisteredWorkflow {
         openBuyerConversations(jdbc, tenant, payload.purchaseRequestId());
     }
 
-    /** 담당 구매자의 품목별 대화 중 빠진 것만 만든다. 구매요청 행을 잠근 트랜잭션에서 부른다. */
+    /** 담당 구매자의 품목별 대화와 신규 구매요청 알림 중 빠진 것만 만든다. 구매요청 행을 잠근 트랜잭션에서 부른다. */
     static void openBuyerConversations(JdbcClient jdbc, UUID tenant, UUID purchaseRequestId) {
         jdbc.sql(
                         """
@@ -210,6 +212,21 @@ class PrRegisteredWorkflow {
                         WHERE p.tenant_id = ? AND p.purchase_request_id = ? AND p.buyer_emp_no IS NOT NULL AND p.deleted_at IS NULL
                           AND l.closed_at IS NULL AND l.erp_line_ref IS NOT NULL
                         ORDER BY l.line_no ON CONFLICT DO NOTHING
+                        """)
+                .params(tenant, purchaseRequestId)
+                .update();
+        // 등록 이벤트를 다시 받거나 담당 구매자를 나중에 채워도 한 건이 되도록 사건 번호를 구매요청으로 만든다.
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.notification (tenant_id, recipient_emp_no, kind, purchase_request_id, target_ref, message, status, event_id)
+                        SELECT p.tenant_id, p.buyer_emp_no, 'NEW_PR', p.purchase_request_id,
+                            jsonb_build_object('purchaseRequestLineIds', jsonb_agg(l.purchase_request_line_id ORDER BY l.line_no)),
+                            '새 구매요청이 등록됐습니다.', 'PENDING', 'NEW_PR/' || p.purchase_request_id
+                        FROM venfit.purchase_request p JOIN venfit.purchase_request_line l
+                          ON l.tenant_id = p.tenant_id AND l.purchase_request_id = p.purchase_request_id
+                        WHERE p.tenant_id = ? AND p.purchase_request_id = ? AND p.buyer_emp_no IS NOT NULL AND p.deleted_at IS NULL
+                          AND l.closed_at IS NULL
+                        GROUP BY p.purchase_request_id ON CONFLICT DO NOTHING
                         """)
                 .params(tenant, purchaseRequestId)
                 .update();

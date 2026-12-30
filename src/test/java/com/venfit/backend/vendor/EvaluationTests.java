@@ -1207,7 +1207,6 @@ class EvaluationTests extends RfqApiTest {
                 "1014, metaCodes=, metaCodes",
                 "1014, metaCodes=cert&productModelRef=1, productModelRef",
                 "1014, metaCodes=cert&productModelRef=, productModelRef",
-                "1014, metaCodes=cert&productModelRef=product:99999999999999999999, productModelRef",
                 "1014, metaCodes=cert&siteRef=site:1, siteRef",
                 "7299, metaCodes=cert, -"
             })
@@ -1217,6 +1216,57 @@ class EvaluationTests extends RfqApiTest {
         if (field != null) {
             assertThat(reply.body().at("/error/details/0").asString()).isEqualTo(field);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "listing_item, 1000000000000000000",
+        "listing_item, 9223372036854775807",
+        "product, 1000000000000000000",
+        "product, 9223372036854775807"
+    })
+    void bigintRefsCanBeUsedForMetaAndEvaluation(String kind, String id) {
+        String model = kind + ":" + id;
+        observe("모델", model, id);
+        var reply =
+                read(
+                        "/tools/v1/vendors/1014/meta?metaCodes=cert&productModelRef="
+                                + model
+                                + "&siteRef="
+                                + id);
+        assertThat(reply.status()).isEqualTo(200);
+        var values = reply.data().path("values");
+        assertThat(values.size()).isEqualTo(1);
+        var item = values.get(0);
+        assertThat(item.path("productModelRef").asString()).isEqualTo(model);
+        assertThat(item.path("siteRef").asString()).isEqualTo(id);
+
+        appliesTo = Map.of("productModelRef", model, "siteRef", id);
+        assertThat(saveJudgment("MET", item.at("/evidenceRefs/0/id").asString()).status())
+                .isEqualTo(200);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"9223372036854775808", "10000000000000000000"})
+    void refsOutsideBigintAreInputErrors(String id) {
+        var refs = Map.of("productModelRef", "listing_item:" + id, "siteRef", id);
+        for (var ref : refs.entrySet()) {
+            var meta =
+                    read(
+                            "/tools/v1/vendors/1014/meta?metaCodes=cert&"
+                                    + ref.getKey()
+                                    + "="
+                                    + ref.getValue());
+            assertThat(meta.status()).isEqualTo(400);
+            assertThat(meta.code()).isEqualTo("INVALID_QUERY");
+            assertThat(meta.body().at("/error/details/0").asString()).isEqualTo(ref.getKey());
+
+            appliesTo = Map.of(ref.getKey(), ref.getValue());
+            var evaluation = saveJudgment("MET", "900000001");
+            assertThat(evaluation.status()).isEqualTo(422);
+            assertThat(evaluation.code()).isEqualTo("VALIDATION_FAILED");
+        }
+        assertThat(count("eval_candidate")).isZero();
     }
 
     /** T-09가 준 참조와 근거를 그대로 T-13에 넣는다. 범위를 모르는 값은 미확인 판정에만 받는다. */

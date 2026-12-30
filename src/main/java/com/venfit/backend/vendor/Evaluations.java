@@ -435,7 +435,7 @@ class Evaluations {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isString() || !value.asString().matches(format)) {
+        if (!value.isString() || !VendorFacts.validRef(value.asString(), format)) {
             throw invalid("judgments.appliesTo");
         }
         return value.asString();

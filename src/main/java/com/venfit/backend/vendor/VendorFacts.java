@@ -17,10 +17,21 @@ import tools.jackson.databind.json.JsonMapper;
 @Service
 class VendorFacts {
 
-    /** bigint를 넘지 않게 18자리까지만 받는다. */
-    static final String MODEL_REF = "(product|listing_item):[0-9]{1,18}";
+    static final String MODEL_REF = "(product|listing_item):[0-9]+";
 
-    static final String SITE_REF = "[0-9]{1,18}";
+    static final String SITE_REF = "[0-9]+";
+
+    static boolean validRef(String ref, String format) {
+        if (!ref.matches(format)) {
+            return false;
+        }
+        try {
+            Long.parseLong(ref, ref.indexOf(':') + 1, ref.length(), 10);
+            return true;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
 
     /**
      * 업체의 자료마다 한 행인 scoped까지의 WITH 절. 값은 vendor, line, tenant, given(평가한 등록번호, 정하지 못했으면 null)이다.
@@ -153,10 +164,10 @@ class VendorFacts {
                 || metaCodes.stream().anyMatch(String::isBlank)) {
             throw invalid("metaCodes");
         }
-        if (model != null && !model.matches(MODEL_REF)) {
+        if (model != null && !validRef(model, MODEL_REF)) {
             throw invalid("productModelRef");
         }
-        if (site != null && !site.matches(SITE_REF)) {
+        if (site != null && !validRef(site, SITE_REF)) {
             throw invalid("siteRef");
         }
         if (!jdbc.sql("SELECT EXISTS (SELECT 1 FROM common_mirror.vendor WHERE vendor_id = ?)")

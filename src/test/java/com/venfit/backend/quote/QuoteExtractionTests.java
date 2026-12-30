@@ -105,7 +105,14 @@ class QuoteExtractionTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"합계: 210,000원", "합계: 210천원", "합계: 1,500 USD", "비고: 금액은 메일 참고"})
+    @ValueSource(
+            strings = {
+                "합계: 210,000원",
+                "합계: 210천원",
+                "합계: 1,500 USD",
+                "합계: 196,000 GBP",
+                "비고: 금액은 메일 참고"
+            })
     void bodyAmountDoesNotReplaceAnUnconfirmedPdfAmount(String inPdf) {
         var setup =
                 QuoteFixtures.insertRfqAndThreeVendors(
@@ -134,6 +141,15 @@ class QuoteExtractionTests {
     @ValueSource(
             strings = {
                 "합계: 1,500 USD",
+                "합계: 1,500 GBP",
+                "합계: 1,500 (GBP)",
+                "합계: chf1,500",
+                "합계: 1,500 TRY",
+                "합계: £1,500",
+                "합계: 1,500파운드",
+                "합계: 1,500\n통화: GBP",
+                "합계: 1,500\nCurrency: CAD",
+                "합계: 1,500\n금액 단위: AUD",
                 "합계: 196천원",
                 "합계: 0원",
                 "합계: 196,000.50원",
@@ -159,6 +175,10 @@ class QuoteExtractionTests {
             strings = {
                 "합계: 196,000원",
                 "합계: 196,000",
+                "합계: 196,000\n품번: TOP 196000\n규격: CUP-10\n조건: CIF\n비고: TRY ALL",
+                "합계: 196,000\nUnit: CUP",
+                "합계: 196,000원 (중량: 196,000파운드(lb))",
+                "합계: 196,000 KRW\n통화: KRW",
                 "합계: 196,000원\n해외 송금은 USD 계좌",
                 "단가: 98,000원\n합계: 196,000원 (부가세 별도)"
             })

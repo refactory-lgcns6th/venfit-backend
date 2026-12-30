@@ -21,6 +21,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Currency;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,6 +33,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
@@ -55,6 +57,29 @@ public class Quotes {
     private static final Pattern FOREIGN_CURRENCY =
             Pattern.compile(
                     "(?i)(?<![A-Z])(?:USD|EUR|JPY|CNY)(?![A-Z])|[$€¥]|\\d\\s*(?:달러|유로|엔|위안)");
+    private static final String FOREIGN_CURRENCY_CODE =
+            Currency.getAvailableCurrencies().stream()
+                    .map(Currency::getCurrencyCode)
+                    .filter(code -> !"KRW".equals(code))
+                    .collect(Collectors.joining("|", "(?:", ")"));
+    private static final String FOREIGN_CURRENCY_TOKEN =
+            "(?<![a-z0-9_-])"
+                    + FOREIGN_CURRENCY_CODE
+                    + "(?![a-z0-9_-])|£|파운드(?!\\h*\\(\\h*lbs?\\b)";
+    private static final Pattern FOREIGN_AMOUNT_PREFIX =
+            Pattern.compile("(?i)(?:" + FOREIGN_CURRENCY_TOKEN + ")\\h*$");
+    private static final Pattern FOREIGN_AMOUNT_SUFFIX =
+            Pattern.compile(
+                    "(?i)\\h*(?:(?:"
+                            + FOREIGN_CURRENCY_TOKEN
+                            + ")|\\(\\h*"
+                            + FOREIGN_CURRENCY_CODE
+                            + "\\h*\\))");
+    private static final Pattern FOREIGN_CURRENCY_DECLARATION =
+            Pattern.compile(
+                    "(?im)(?:^\\h*|\\(\\h*)(?:통화|currency|금액\\h*단위|(?:amount|price)\\h+unit)\\h*[:：]\\h*(?:"
+                            + FOREIGN_CURRENCY_TOKEN
+                            + ")");
     private static final Pattern WON_UNIT =
             Pattern.compile("(?:단위\\s*[:：]?|\\()\\s*(?:천|만|백만|억)\\s*원");
     private static final Pattern SCALED = Pattern.compile("\\s*(?:[천백만억]|[KkMm](?![A-Za-z]))");
@@ -2973,7 +2998,10 @@ public class Quotes {
 
     /** 원문에서 그 금액이 적힌 줄을 보고 원화 금액인지 확인한다. 외화, 천원·만원 단위, 0원, 단가만 적힌 줄은 받지 않는다. */
     private static boolean isWon(String name, BigDecimal value, Field field, String source) {
-        if (value == null || value.signum() <= 0 || WON_UNIT.matcher(source).find()) {
+        if (value == null
+                || value.signum() <= 0
+                || WON_UNIT.matcher(source).find()
+                || FOREIGN_CURRENCY_DECLARATION.matcher(source).find()) {
             return false;
         }
         boolean isFinal = "finalAmount".equals(name);
@@ -2998,10 +3026,14 @@ public class Quotes {
                 if (found == null || found.compareTo(value) != 0) {
                     continue;
                 }
-                if (SCALED.matcher(line.substring(m.end())).lookingAt()) {
+                String before = line.substring(0, m.start());
+                String after = line.substring(m.end());
+                if (FOREIGN_AMOUNT_PREFIX.matcher(before).find()
+                        || FOREIGN_AMOUNT_SUFFIX.matcher(after).lookingAt()
+                        || SCALED.matcher(after).lookingAt()) {
                     return false;
                 }
-                if (labelledAsUnitPrice(line.substring(0, m.start()))) {
+                if (labelledAsUnitPrice(before)) {
                     unitPrice = true;
                 } else {
                     other = true;

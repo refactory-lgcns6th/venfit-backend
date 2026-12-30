@@ -74,7 +74,7 @@
 ## 구매요청 등록 이벤트와 추천 시작
 
 - `PR_EVENTS_QUEUE_URL`에 `pr-events` 큐 URL을 설정하면 구매요청 등록 이벤트를 발행하고 받아 추천 작업을 등록한다. SQS는 AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
-- `AGENT_RUNS_ENABLED=true`면 등록된 작업(추천, 메일 초안, 견적 비교, 협상, 법률 검토)을 에이전트(R-02)에 넘긴다. 큐 URL이 없어도 켤 수 있다. 에이전트 주소는 `AGENT_API_URL`(`/agent/v1` 없이 주소만), 마운트된 서비스 계정 토큰 경로는 `AGENT_API_TOKEN_FILE`로 넣는다. 에이전트가 R-02를 받기 전에 켜면 작업이 실패로 끝난다. 끝났다는 알림은 도구 API T-34로 받는다.
+- `AGENT_RUNS_ENABLED=true`면 등록된 작업(추천, 메일 초안, 견적 비교, 협상, 법률 검토)을 에이전트(R-02)에 넘긴다. 큐 URL이 없어도 켤 수 있다. `AGENT_RUN_TASKS`에 작업 이름을 쉼표로 적어 넘길 작업만 고를 수 있고(예: `QUOTE_COMPARE`), 비워 두면 모두 넘긴다. 목록에 없는 작업은 `PENDING`으로 남고, 모르는 이름이 있으면 앱이 뜨지 않는다. 에이전트 주소는 `AGENT_API_URL`(`/agent/v1` 없이 주소만), 마운트된 서비스 계정 토큰 경로는 `AGENT_API_TOKEN_FILE`로 넣는다. 에이전트가 R-02를 받기 전에 켜면 작업이 실패로 끝난다. 끝났다는 알림은 도구 API T-34로 받는다.
 - `PHOENIX_TRACE_URL`은 Phoenix에서 실행 하나를 여는 주소의 앞부분이다. 업무 실행 상세(U-111)가 뒤에 `trace_id`를 붙여 `traceUrl`로 준다. 비우면 `traceUrl`만 빠진다.
 - 품목행별 추천 실행을 DB에 저장한 뒤 큐 메시지를 확인 처리한다. R-02 응답을 잃으면 같은 `taskRunId`로 시작을 다시 요청한다. 400·403·404·409·422는 바로, 그 밖의 실패는 5분 간격으로 5회 시도한 뒤 실행과 추천을 `FAILED`로 끝낸다.
 - 큐의 DLQ, 최대 수신 횟수 5회, DLQ 운영 알림은 인프라에서 설정한다. 이 처리기가 담당하지 않는 이벤트는 큐에 남긴다.
@@ -128,6 +128,7 @@
 |---|---|
 | `AGENT_API_URL` | 에이전트 주소(`/agent/v1` 없이). 없으면 앱은 뜨고 채팅만 503이다. `AGENT_RUNS_ENABLED=true`면 없을 때 앱이 뜨지 않는다 |
 | `AGENT_API_TOKEN_FILE` | 마운트된 서비스 계정 토큰 경로. 부를 때마다 다시 읽는다 |
+| `AGENT_RUN_TASKS` | `AGENT_RUNS_ENABLED=true`일 때 넘길 작업 이름(쉼표 구분, 예: `QUOTE_COMPARE`). 비우면 모든 작업을 넘기고, 모르는 이름이 있으면 앱이 뜨지 않는다 |
 
 - `bootTestRun`에서는 `AGENT_API_URL`이 없으면 시험 코드의 `MockAgent`가 답한다. 운영 이미지에는 들어가지 않는다.
 - 같은 `clientMessageId`를 다시 받으면 저장한 답변을 보낸다. 실패한 실행만 같은 `taskRunId`로 다시 시작한다.

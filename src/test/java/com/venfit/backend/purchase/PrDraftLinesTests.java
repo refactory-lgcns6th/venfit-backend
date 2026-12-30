@@ -399,6 +399,27 @@ class PrDraftLinesTests extends RfqApiTest {
                 .isEqualTo("null");
     }
 
+    @Test
+    void keepsLiteralNulEscapeInItemName() {
+        String text = "bolt\\u0000A";
+        changed(1, json.writeValueAsString(Map.of("itemName", text)));
+        var line = read(PR + "/draft").data().path("lines").get(0);
+        assertThat(line.path("itemName").asString()).isEqualTo(text);
+    }
+
+    @Test
+    void keepsLiteralNulEscapeInSpecNameAndValue() {
+        String text = "size\\u0000A";
+        var specs = Map.of("specList", List.of(Map.of("specName", text, "value", text)));
+        changed(1, json.writeValueAsString(Map.of("specs", specs)));
+        var line = read(PR + "/draft").data().path("lines").get(0);
+        assertThat(line.at("/specs/specList").valueStream().toList())
+                .anySatisfy(spec -> {
+                    assertThat(spec.path("specName").asString()).isEqualTo(text);
+                    assertThat(spec.path("value").asString()).isEqualTo(text);
+                });
+    }
+
     @ParameterizedTest
     @ValueSource(
             strings = {

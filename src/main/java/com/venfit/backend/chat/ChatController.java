@@ -5,6 +5,7 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.Data;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Page;
+import com.venfit.backend.purchase.ScopeConsents;
 import com.venfit.backend.rfq.RfqLines;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -32,18 +33,27 @@ class ChatController {
     private final ChatTurns turns;
     private final ChatStreams streams;
     private final ChatHistory history;
+    private final ScopeConsents consents;
     private final Access access;
 
-    ChatController(ChatTurns turns, ChatStreams streams, ChatHistory history, Access access) {
+    ChatController(
+            ChatTurns turns,
+            ChatStreams streams,
+            ChatHistory history,
+            ScopeConsents consents,
+            Access access) {
         this.turns = turns;
         this.streams = streams;
         this.history = history;
+        this.consents = consents;
         this.access = access;
     }
 
     record Open(@NotNull ChatTurns.Channel channel) {}
 
     record Message(@NotBlank String clientMessageId, @NotBlank String text) {}
+
+    record Consent(@NotNull UUID turnId, @NotNull ScopeConsents.Consent consent) {}
 
     /** U-001 */
     @PostMapping
@@ -94,5 +104,18 @@ class ChatController {
         response.setHeader("Cache-Control", "no-store");
         response.setHeader("X-Accel-Buffering", "no");
         streams.answer(conversationId, key, message.text(), response.getOutputStream());
+    }
+
+    /** U-015. 품목은 요청으로 받지 않고 그 턴에 저장된 것만 쓴다. */
+    @PostMapping("/{conversationId}/scope-consent")
+    Data<ScopeConsents.Result> consent(
+            @PathVariable UUID conversationId, @Valid @RequestBody Consent request) {
+        var asked = turns.consentAsked(conversationId, request.turnId());
+        return new Data<>(
+                consents.answer(
+                        asked.purchaseRequestId(),
+                        request.turnId(),
+                        request.consent(),
+                        asked.event()));
     }
 }

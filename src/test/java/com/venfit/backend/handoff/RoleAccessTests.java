@@ -34,6 +34,9 @@ class RoleAccessTests extends TenantIsolationTests {
                     entry(
                             "GET /api/v1/chat/sessions/{conversationId}",
                             Set.of(Role.REQUESTER, Role.BUYER)),
+                    entry(
+                            "POST /api/v1/chat/sessions/{conversationId}/scope-consent",
+                            Set.of(Role.REQUESTER)),
                     entry(SEARCH, Set.of(Role.REQUESTER, Role.BUYER)),
                     entry("GET /api/v1/purchase-requests", Set.of(Role.REQUESTER, Role.BUYER)),
                     entry(
@@ -74,6 +77,7 @@ class RoleAccessTests extends TenantIsolationTests {
     private static final Set<String> BUYER_ONLY =
             Set.of(
                     "GET /api/v1/approvals",
+                    "GET /api/v1/briefing",
                     "GET /api/v1/comparisons/{quoteComparisonId}",
                     "POST /api/v1/comparisons/{quoteComparisonId}/fallback-review/acknowledge",
                     "POST /api/v1/draft-versions/{draftVersionId}/fallback-review/acknowledge",
@@ -100,6 +104,8 @@ class RoleAccessTests extends TenantIsolationTests {
                     "GET /api/v1/notifications",
                     NOTIFICATION_STREAM,
                     "POST /api/v1/notifications/{notificationId}/read",
+                    "POST /api/v1/purchase-request-lines/{lineId}/hold",
+                    "POST /api/v1/purchase-request-lines/{lineId}/resume",
                     "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}",
                     "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons",
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons",
@@ -116,6 +122,8 @@ class RoleAccessTests extends TenantIsolationTests {
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/rfq-target-choices",
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/rfqs",
                     "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/vendors/{vendorId}/trade-history",
+                    "POST /api/v1/purchase-requests/{requestId}/hold",
+                    "POST /api/v1/purchase-requests/{requestId}/resume",
                     "GET /api/v1/quotes/{quoteId}",
                     "PATCH /api/v1/quotes/{quoteId}/fields",
                     "POST /api/v1/quotes/{quoteId}/late-decision",
@@ -220,6 +228,7 @@ class RoleAccessTests extends TenantIsolationTests {
                         replies.put(api + " " + role, callAsOwner(api, method));
                     }
                 });
+        ownConversation("P20101", "BUYER"); // callAsOwner가 역할에 맞춰 바꾼 것을 되돌린다
         assertThat(replies)
                 .hasSizeGreaterThan(200)
                 .allSatisfy((api, reply) -> {

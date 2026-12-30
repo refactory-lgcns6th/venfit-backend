@@ -2,6 +2,7 @@ package com.venfit.backend.purchase;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.backend.common.Access;
+import com.venfit.backend.common.NulChars;
 import com.venfit.backend.purchase.PrDrafts.SaveLine;
 import com.venfit.backend.rfq.RfqLines;
 import jakarta.validation.Valid;
@@ -145,7 +146,9 @@ public class ScopeConsents {
             throw RfqLines.notFound();
         }
         // PostgreSQL은 NUL 글자를 받지 못한다
-        if (asked == null || event.contains("\\u0000") || !validator.validate(asked).isEmpty()) {
+        if (asked == null
+                || NulChars.in(json.readTree(event))
+                || !validator.validate(asked).isEmpty()) {
             throw RfqLines.notFound();
         }
         return asked;

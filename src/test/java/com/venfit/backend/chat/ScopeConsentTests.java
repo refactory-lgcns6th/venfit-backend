@@ -241,6 +241,25 @@ class ScopeConsentTests {
         assertThat(lines(turn)).isEmpty();
     }
 
+    @Test
+    void aBackslashFollowedByU0000IsOrdinaryText() {
+        Turn turn =
+                ask(
+                        open(),
+                        "{\"includedLines\":[{\"rawText\":\"씰\\\\u0000\"}],\"excludedServices\":[\"교체\\\\u0000\"]}");
+
+        assertThat(consent(turn, "AGREED").status()).isEqualTo(200);
+
+        assertThat(lines(turn)).singleElement().asString().startsWith("1 씰\\u0000|");
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT excluded_scope #>> '{0,excludedServices,0}' FROM venfit.purchase_request WHERE purchase_request_id = ?::uuid")
+                                .param(turn.draft())
+                                .query(String.class)
+                                .single())
+                .isEqualTo("교체\\u0000");
+    }
+
     @ParameterizedTest
     @ValueSource(
             strings = {

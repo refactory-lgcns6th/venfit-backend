@@ -3,6 +3,7 @@ package com.venfit.backend.vendor;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.NulChars;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqLines;
 import java.time.OffsetDateTime;
@@ -330,7 +331,7 @@ class Evaluations {
             scope(j.appliesTo());
         }
         // PostgreSQL의 글자와 jsonb에는 NUL을 넣을 수 없다
-        if (json.writeValueAsString(e).contains("\\u0000")) {
+        if (NulChars.in(json.valueToTree(e))) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "입력값을 확인해 주세요.");
         }
     }

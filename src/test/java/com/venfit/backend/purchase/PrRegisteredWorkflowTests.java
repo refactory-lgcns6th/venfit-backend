@@ -410,6 +410,16 @@ class PrRegisteredWorkflowTests extends RfqApiTest {
                             .data()
                             .path("runs")
                             .path(0);
+            var shownCriteria = shown.path("criteria").valueStream().toList();
+            assertThat(shownCriteria)
+                    .filteredOn(c -> "SPEC_1".equals(c.path("criterionKey").asString()))
+                    .singleElement()
+                    .satisfies(c ->
+                            assertThat(c.path("metaCode").asString()).isEqualTo("product_spec"));
+            assertThat(shownCriteria)
+                    .filteredOn(c -> "BASE".equals(c.path("criterionSource").asString()))
+                    .hasSize(3)
+                    .allSatisfy(c -> assertThat(c.has("metaCode")).isFalse());
             var criteria = new HashMap<String, String>();
             shown.path("criteria")
                     .forEach(c ->

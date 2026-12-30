@@ -590,11 +590,12 @@ class ToolAccessTests {
                 .containsExactly(evalRun.toString());
         assertThat(body(recommendation(run, "recommendation", LINE, "?evalRunId=" + evalRun)))
                 .isEqualTo(response);
-        String key =
-                JsonPath.<List<String>>read(
-                                response,
-                                "$.data.runs[0].criteria[?(@.isRequired == true)].criterionKey")
-                        .getFirst();
+        var criteria = json.readTree(response).at("/data/runs/0/criteria");
+        assertThat(criteria.get(0).path("criterionSource").asString()).isEqualTo("BASE");
+        assertThat(criteria.get(0).has("metaCode")).isFalse();
+        var spec = criteria.get(1);
+        assertThat(spec.path("metaCode").asString()).isEqualTo("product_spec");
+        String key = spec.path("criterionKey").asString();
         assertThat(key).isEqualTo("SPEC_1");
         mvc.perform(
                         onToolPort(

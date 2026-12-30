@@ -94,6 +94,10 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 "{'turnId':'{turnId}','consent':'AGREED'}");
         BODIES.put(
                 "/api/v1/purchase-requests/{purchaseRequestId}/submit", "{'confirmedVersionNo':1}");
+        for (String action : List.of("hold", "resume")) {
+            BODIES.put("/api/v1/purchase-request-lines/{lineId}/" + action, "{'reason':'시험'}");
+            BODIES.put("/api/v1/purchase-requests/{requestId}/" + action, "{'reason':'시험'}");
+        }
         BODIES.put(UOM_PREVIEW, "{'itemCode':'MAT-100110'}");
         BODIES.put(line + "/erp-transfer-drafts", "{'rfqVendorIds':['{rfqVendorId}']}");
         BODIES.put(
@@ -203,6 +207,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         "quoteComparisonId", s.comparisonId().toString(),
                         "finalReviewId", s.finalReviewId().toString()));
         ids.putAll(Map.of("vendorId", "1014", "businessRegNo", "0000001014", "index", "0"));
+        ids.put("lineId", ids.get("purchaseRequestLineId"));
+        ids.put("requestId", ids.get("purchaseRequestId"));
         String mail = waitingDraft("RFQ_MAIL", "rfq_vendor_id", "rfqVendorId");
         ids.put("mailDraftId", mail);
         ids.put("waitingDraftId", waitingDraft("NOTICE_MAIL", "rfq_vendor_id", "rfqVendorId"));

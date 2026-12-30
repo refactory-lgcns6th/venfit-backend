@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -93,6 +94,7 @@ class AgentTasksTests extends RfqApiTest {
                         requestId(),
                         UUID.fromString(LINE),
                         json.readTree(input),
+                        false,
                         value("SELECT trace_id FROM venfit.task_run"));
         assertThat(count("task_run WHERE status = 'RUNNING' AND started_at IS NOT NULL"))
                 .isEqualTo(1);
@@ -106,7 +108,8 @@ class AgentTasksTests extends RfqApiTest {
         select(1001);
         request(1001L);
         agentTasks.startNext();
-        verify(agent).start(any(), eq("RFQ_DRAFT"), eq(requestId()), any(), any(), any());
+        verify(agent)
+                .start(any(), eq("RFQ_DRAFT"), eq(requestId()), any(), any(), eq(false), any());
         assertThat(count("task_run WHERE status = 'FAILED'")).isZero();
     }
 
@@ -133,8 +136,17 @@ class AgentTasksTests extends RfqApiTest {
         selected.startNext();
         selected.startNext();
 
-        verify(agent).start(eq(quoteCompare), eq("QUOTE_COMPARE"), any(), any(), any(), any());
-        verify(agent).start(eq(legalReview), eq("LEGAL_REVIEW"), any(), any(), any(), any());
+        verify(agent)
+                .start(
+                        eq(quoteCompare),
+                        eq("QUOTE_COMPARE"),
+                        any(),
+                        any(),
+                        any(),
+                        eq(false),
+                        any());
+        verify(agent)
+                .start(eq(legalReview), eq("LEGAL_REVIEW"), any(), any(), any(), eq(false), any());
         verifyNoMoreInteractions(agent);
         assertThat(
                         count(
@@ -143,7 +155,7 @@ class AgentTasksTests extends RfqApiTest {
 
         // 목록에 없던 작업은 나중에 목록에 넣으면 그때 넘어간다
         tasksFor(agent, "RFQ_DRAFT").startNext();
-        verify(agent).start(any(), eq("RFQ_DRAFT"), any(), any(), any(), any());
+        verify(agent).start(any(), eq("RFQ_DRAFT"), any(), any(), any(), eq(false), any());
     }
 
     @ParameterizedTest
@@ -156,8 +168,8 @@ class AgentTasksTests extends RfqApiTest {
         all.startNext();
         all.startNext();
 
-        verify(agent).start(any(), eq("RFQ_DRAFT"), any(), any(), any(), any());
-        verify(agent).start(any(), eq("QUOTE_COMPARE"), any(), any(), any(), any());
+        verify(agent).start(any(), eq("RFQ_DRAFT"), any(), any(), any(), eq(false), any());
+        verify(agent).start(any(), eq("QUOTE_COMPARE"), any(), any(), any(), eq(false), any());
     }
 
     @ParameterizedTest
@@ -261,7 +273,7 @@ class AgentTasksTests extends RfqApiTest {
                             return null;
                         })
                 .when(agent)
-                .start(any(), any(), any(), any(), any(), any());
+                .start(any(), any(), any(), any(), any(), anyBoolean(), any());
         var first = CompletableFuture.runAsync(agentTasks::startNext);
         assertThat(calling.await(10, TimeUnit.SECONDS)).isTrue();
         var other = mock(AgentRuns.class);
@@ -269,7 +281,7 @@ class AgentTasksTests extends RfqApiTest {
         release.countDown();
         first.get(10, TimeUnit.SECONDS);
         verifyNoMoreInteractions(other);
-        verify(agent, times(1)).start(any(), any(), any(), any(), any(), any());
+        verify(agent, times(1)).start(any(), any(), any(), any(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -286,7 +298,7 @@ class AgentTasksTests extends RfqApiTest {
 
         record("RESUME", LINE);
         agentTasks.startNext();
-        verify(agent, times(1)).start(any(), any(), any(), any(), any(), any());
+        verify(agent, times(1)).start(any(), any(), any(), any(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -298,7 +310,8 @@ class AgentTasksTests extends RfqApiTest {
         record("HOLD", LINE);
         agentTasks.startNext();
         agentTasks.startNext();
-        verify(agent, times(1)).start(any(), eq("NOTICE_DRAFT"), any(), any(), any(), any());
+        verify(agent, times(1))
+                .start(any(), eq("NOTICE_DRAFT"), any(), any(), any(), eq(false), any());
         verifyNoMoreInteractions(agent);
     }
 
@@ -308,12 +321,12 @@ class AgentTasksTests extends RfqApiTest {
         recommendation();
         doThrow(new HttpClientErrorException(HttpStatus.valueOf(status)))
                 .when(agent)
-                .start(any(), any(), any(), any(), any(), any());
+                .start(any(), any(), any(), any(), any(), anyBoolean(), any());
         agentTasks.startNext();
         assertStartFailed();
         expireStart();
         agentTasks.startNext();
-        verify(agent, times(1)).start(any(), any(), any(), any(), any(), any());
+        verify(agent, times(1)).start(any(), any(), any(), any(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -326,16 +339,16 @@ class AgentTasksTests extends RfqApiTest {
                         new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE),
                         new ResourceAccessException("시간 초과"))
                 .when(agent)
-                .start(any(), any(), any(), any(), any(), any());
+                .start(any(), any(), any(), any(), any(), anyBoolean(), any());
         for (int i = 1; i <= 5; i++) {
             assertThat(count("task_run WHERE status = 'FAILED'")).isZero();
             agentTasks.startNext();
-            verify(agent, times(i)).start(any(), any(), any(), any(), any(), any());
+            verify(agent, times(i)).start(any(), any(), any(), any(), any(), anyBoolean(), any());
             expireStart();
         }
         assertStartFailed();
         agentTasks.startNext();
-        verify(agent, times(5)).start(any(), any(), any(), any(), any(), any());
+        verify(agent, times(5)).start(any(), any(), any(), any(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -362,7 +375,7 @@ class AgentTasksTests extends RfqApiTest {
         enqueue("REMINDER_DRAFT", "{\"rfqVendorIds\":[\"" + vendor + "\"]}");
         doThrow(new HttpClientErrorException(HttpStatus.UNPROCESSABLE_CONTENT))
                 .when(agent)
-                .start(any(), any(), any(), any(), any(), any());
+                .start(any(), any(), any(), any(), any(), anyBoolean(), any());
         agentTasks.startNext();
         assertThat(value("SELECT status FROM venfit.draft WHERE kind = 'REMINDER_MAIL'"))
                 .isEqualTo(expected);
@@ -379,7 +392,7 @@ class AgentTasksTests extends RfqApiTest {
                             return null;
                         })
                 .when(agent)
-                .start(any(), any(), any(), any(), any(), any());
+                .start(any(), any(), any(), any(), any(), anyBoolean(), any());
         agentTasks.startNext();
         assertThat(count("task_run WHERE status = 'DONE' AND ended_at IS NOT NULL")).isEqualTo(1);
     }
@@ -394,7 +407,7 @@ class AgentTasksTests extends RfqApiTest {
         UUID failed = enqueue("QUOTE_COMPARE", "{\"quoteId\":\"b\"}");
         doThrow(new HttpClientErrorException(HttpStatus.BAD_REQUEST))
                 .when(agent)
-                .start(any(), any(), any(), any(), any(), any());
+                .start(any(), any(), any(), any(), any(), anyBoolean(), any());
         agentTasks.startNext();
         assertThat(output.getAll())
                 .doesNotContain("에이전트 작업 시작 task=QUOTE_COMPARE task_run_id=" + failed);

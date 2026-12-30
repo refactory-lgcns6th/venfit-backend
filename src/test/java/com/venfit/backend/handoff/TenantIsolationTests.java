@@ -560,17 +560,18 @@ abstract class TenantIsolationTests extends RfqApiTest {
 
     /** 목록에서 자료를 알아보는 값. */
     Map<String, String> listed() {
-        return Map.of(
-                "GET /api/v1/admin/signal-permission", ids.get("consentBy"),
-                "GET /api/v1/approvals", ids.get("waitingDraftId"),
-                "GET /api/v1/chat/sessions", ids.get("conversationId"),
-                "GET /api/v1/erp-code-mappings", ids.get("tenantCodeMapId"),
-                "GET /api/v1/executions", ids.get("executionId"),
-                "GET /api/v1/notifications", ids.get("notificationId"),
-                "GET /api/v1/ops/runs", ids.get("taskRunId"),
-                "GET /api/v1/purchase-requests", ids.get("purchaseRequestId"),
-                "GET /api/v1/received-messages", ids.get("mailMessageId"),
-                "GET /tools/v1/sessions", ids.get("conversationId"));
+        return Map.ofEntries(
+                Map.entry("GET /api/v1/admin/signal-permission", ids.get("consentBy")),
+                Map.entry("GET /api/v1/approvals", ids.get("waitingDraftId")),
+                Map.entry("GET /api/v1/briefing", ids.get("purchaseRequestId")),
+                Map.entry("GET /api/v1/chat/sessions", ids.get("conversationId")),
+                Map.entry("GET /api/v1/erp-code-mappings", ids.get("tenantCodeMapId")),
+                Map.entry("GET /api/v1/executions", ids.get("executionId")),
+                Map.entry("GET /api/v1/notifications", ids.get("notificationId")),
+                Map.entry("GET /api/v1/ops/runs", ids.get("taskRunId")),
+                Map.entry("GET /api/v1/purchase-requests", ids.get("purchaseRequestId")),
+                Map.entry("GET /api/v1/received-messages", ids.get("mailMessageId")),
+                Map.entry("GET /tools/v1/sessions", ids.get("conversationId")));
     }
 
     @TestPropertySource(properties = "venfit.tenant-id=00000000-0000-4000-8000-0000000000c2")

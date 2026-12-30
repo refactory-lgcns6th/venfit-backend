@@ -45,6 +45,9 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
 @TestPropertySource(properties = "AGENT_API_URL=") // .env의 실제 에이전트를 부르지 않는다
 abstract class TenantIsolationTests extends RfqApiTest {
 
+    private static final String UOM_PREVIEW =
+            "/tools/v1/purchase-request-lines/{purchaseRequestLineId}/uom-conversion";
+
     /** ID를 받지 않는 쓰기. 여기 없는 쓰기는 모두 다른 고객사의 ID로 부른다. */
     private static final Set<String> NO_ID =
             Set.of(
@@ -74,6 +77,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 "{'clientMessageId':'{key}','text':'안녕'}");
         BODIES.put(
                 "/api/v1/purchase-requests/{purchaseRequestId}/submit", "{'confirmedVersionNo':1}");
+        BODIES.put(UOM_PREVIEW, "{'itemCode':'MAT-100110'}");
         BODIES.put(line + "/erp-transfer-drafts", "{'rfqVendorIds':['{rfqVendorId}']}");
         BODIES.put(
                 line + "/erp-transfers",
@@ -344,8 +348,10 @@ abstract class TenantIsolationTests extends RfqApiTest {
 
     Reply callApi(HttpMethod method, String api, String query, UnaryOperator<String> body) {
         // 요청자의 API는 요청자 본인의 것만 준다
+        boolean uomPreview = api.equals(UOM_PREVIEW);
         boolean requester =
-                api.contains("/chat/")
+                uomPreview
+                        || api.contains("/chat/")
                         || api.equals("/tools/v1/sessions")
                         || api.endsWith("/submit")
                         || api.endsWith("/submission");
@@ -357,7 +363,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         .header("Idempotency-Key", key)
                         .header("If-Match", "h")
                         .header("X-Pr-Line-Id", LINE)
-                        .header("X-Agent-Id", requester ? "requester" : "buyer")
+                        .header(
+                                "X-Agent-Id",
+                                uomPreview ? "intake" : requester ? "requester" : "buyer")
                         .requestAttr(
                                 ToolRun.NAME,
                                 new ToolRun(UUID.fromString(ids.get("taskRunId")), "CHAT", actor))

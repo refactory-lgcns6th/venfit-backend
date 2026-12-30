@@ -742,15 +742,22 @@ public class TransferDrafts {
                 .list();
     }
 
-    /** 담당자가 뺀 업체를 빼고 모두 접수된 견적이 확인이 끝난 최신 유효 견적인지. */
+    /**
+     * 담당자가 뺀 업체를 빼고 모두 접수된 견적이 확인이 끝난 최신 유효 견적인지. 새 견적을 유지(U-066)하기로 했으면 그 견적은 상태와 관계없이 확인이 끝난 것으로
+     * 본다.
+     */
     static boolean settled(JdbcClient jdbc, List<ReceiptState> receipts, Set<UUID> buyerExcluded) {
         return jdbc.sql(
                         """
                         SELECT NOT EXISTS (SELECT 1 FROM venfit.handoff_receipt r JOIN venfit.rfq_vendor rv ON rv.rfq_vendor_id = r.rfq_vendor_id
+                            JOIN venfit.rfq f ON f.rfq_id = rv.rfq_id
                             WHERE r.handoff_receipt_id = ANY(?) AND NOT EXISTS (
-                            SELECT 1 FROM venfit.quote q WHERE q.quote_id = rv.latest_quote_id AND q.quote_id = r.quote_id AND q.is_latest AND q.status = 'VALID' AND\
+                            SELECT 1 FROM venfit.quote q WHERE q.quote_id = rv.latest_quote_id AND q.is_latest AND q.status = 'VALID' AND (q.quote_id = r.quote_id OR\
                         """
-                                + QuoteComparisons.LATEST_SETTLED
+                                + PostHandoffQuotes.kept("q", "f.purchase_request_line_id")
+                                + ") AND"
+                                + QuoteComparisons.latestSettled(
+                                        PostHandoffQuotes.kept("n", "f.purchase_request_line_id"))
                                 + "))")
                 .param(
                         receipts.stream()
@@ -1011,9 +1018,10 @@ public class TransferDrafts {
             String expectedHash,
             Map<UUID, String> buyerExcluded) {
         PatchDraftRow draft = loadPatchableDraft(draftId, tenantId, buyerEmpNo, false);
+        LineInfo line = support.findLine(draft.lineId(), buyerEmpNo);
+        requireOpen(line);
         verifyPatchable(draft, expectedHash);
 
-        LineInfo line = support.findLine(draft.lineId(), buyerEmpNo);
         Map<String, Object> ctx = support.parseMap(draft.contextJson());
         Set<UUID> scopeIds = parseScopeVendorIds(ctx);
 
@@ -1112,6 +1120,13 @@ public class TransferDrafts {
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "전송 묶음을 찾을 수 없습니다."));
     }
 
+    /** 보류는 U-131에서 막으므로 여기서는 수정을 허용한다. */
+    private static void requireOpen(LineInfo line) {
+        if (Handoffs.blockedBy(line) == ErrorCode.LINE_CLOSED) {
+            throw new ApiException(ErrorCode.LINE_CLOSED, "삭제되거나 종료된 품목행입니다.");
+        }
+    }
+
     private void verifyPatchable(PatchDraftRow draft, String expectedHash) {
         if ("DONE".equals(draft.status()) || "CLOSED".equals(draft.status())) {
             throw new ApiException(ErrorCode.ALREADY_COMPLETED, "이미 완료된 전송 묶음입니다.");
@@ -1156,7 +1171,7 @@ public class TransferDrafts {
             List<Map<String, Object>> excludedJson,
             Collection<ReceiptSummary> filledReceipts,
             Collection<ReceiptSummary> lastReceived) {
-        support.lockLine(line.lineId(), buyerEmpNo);
+        requireOpen(support.lockLine(line.lineId(), buyerEmpNo));
         PatchDraftRow draft = loadPatchableDraft(draftId, tenantId, buyerEmpNo, true);
         if (draft.currentVersionNo() != readVersionNo
                 || !Objects.equals(draft.status(), readStatus)) {

@@ -100,14 +100,38 @@ public class Documents {
         }
     }
 
+    /** 권한을 보지 않으므로 백엔드 작업에서만 쓴다. */
+    public byte[] content(UUID rawDocId) {
+        return files.read(storageRef(rawDocId));
+    }
+
+    /** 원본 PDF의 Markdown 변환본. 다시 변환해 내용이 달라져도 앞 견적판의 변환본을 덮어쓰지 않게 이름에 내용의 해시를 붙인다. */
+    public UUID addMarkdown(UUID rawDocId, String markdown) {
+        byte[] content = markdown.getBytes(StandardCharsets.UTF_8);
+        String hash = Hashes.sha256(content);
+        String key = storageRef(rawDocId) + "-md-" + hash;
+        files.save(key, content);
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.raw_doc (tenant_id, document_key, storage_ref, sha256, captured_at) VALUES (?, ?, ?, ?, now())
+                        ON CONFLICT (tenant_id, document_key) DO UPDATE SET sha256 = excluded.sha256 RETURNING raw_doc_id\
+                        """)
+                .params(access.tenantId(), key, key, hash)
+                .query(UUID.class)
+                .single();
+    }
+
+    private String storageRef(UUID rawDocId) {
+        return jdbc.sql(
+                        "SELECT storage_ref FROM venfit.raw_doc WHERE raw_doc_id = ? AND tenant_id = ?")
+                .params(rawDocId, access.tenantId())
+                .query(String.class)
+                .optional()
+                .orElseThrow(RfqLines::notFound);
+    }
+
     private ResponseEntity<byte[]> download(UUID rawDocId, String name, String type) {
-        String key =
-                jdbc.sql(
-                                "SELECT storage_ref FROM venfit.raw_doc WHERE raw_doc_id = ? AND tenant_id = ?")
-                        .params(rawDocId, access.tenantId())
-                        .query(String.class)
-                        .optional()
-                        .orElseThrow(RfqLines::notFound);
+        String key = storageRef(rawDocId);
         String disposition =
                 ContentDisposition.attachment()
                         .filename(name, StandardCharsets.UTF_8)

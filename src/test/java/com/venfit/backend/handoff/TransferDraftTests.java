@@ -536,6 +536,55 @@ class TransferDraftTests {
                 .andExpect(status().isForbidden());
     }
 
+    /** ERP를 부르는 사이에 닫힌 행도 막는다. 보류는 수정을 허용하고 U-131에서 막는다. */
+    @Test
+    void u129RefusesClosedOrDeletedLineWithoutNewVersionButAllowsHold() {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var req =
+                new TransferDrafts.PatchDraftRequest(
+                        List.of(new TransferDrafts.BuyerExclusion(setup.rv01(), "거래 조건 재검토")));
+        String close = "UPDATE venfit.purchase_request_line SET closed_at = now()";
+
+        for (String[] change :
+                List.of(
+                        new String[] {
+                            close, "UPDATE venfit.purchase_request_line SET closed_at = NULL"
+                        },
+                        new String[] {
+                            "UPDATE venfit.purchase_request SET deleted_at = now()",
+                            "UPDATE venfit.purchase_request SET deleted_at = NULL"
+                        })) {
+            jdbc.sql(change[0]).update();
+            assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("LINE_CLOSED");
+            jdbc.sql(change[1]).update();
+        }
+        // ERP 삭제를 반영할 때처럼 묶음도 함께 닫는다. 읽는 사이에 닫힌 경우와 이미 닫힌 경우 모두 LINE_CLOSED가 먼저다
+        onSupplierLookup =
+                () -> {
+                    jdbc.sql(close).update();
+                    jdbc.sql("UPDATE venfit.draft SET status = 'CLOSED'").update();
+                };
+        assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("LINE_CLOSED");
+        assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("LINE_CLOSED");
+        assertThat(versions(v1.draftId())).isOne();
+
+        jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = NULL").update();
+        jdbc.sql("UPDATE venfit.draft SET status = 'APPROVAL_WAIT'").update();
+        jdbc.sql(HandoffTests.HOLD_LINE).update();
+        assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("OK");
+        assertThat(versions(v1.draftId())).isEqualTo(2);
+    }
+
+    private int versions(UUID draftId) {
+        return jdbc.sql("SELECT count(*) FROM venfit.draft_version WHERE draft_id = ?")
+                .param(draftId)
+                .query(Integer.class)
+                .single();
+    }
+
     private String patchOrCode(UUID draftId, String ifMatch, TransferDrafts.PatchDraftRequest req) {
         try {
             transferDrafts.patchForBuyer(draftId, ifMatch, req);

@@ -877,7 +877,7 @@ class MailSends {
                 mail = null;
             }
         }
-        return commit(send, key, hash, request, buyer, status, mail, lookup);
+        return commit(send, key, hash, request, buyer, status, mail, lookup, entered);
     }
 
     private static Resolve checked(Resolve input) {
@@ -953,7 +953,8 @@ class MailSends {
             String buyer,
             ExecutionStatus status,
             MailResult mail,
-            String lookup) {
+            String lookup,
+            String entered) {
         return tx.execute(t -> {
             lines.serialize("MAIL_RESOLVE/" + key);
             replies.lockMailbox();
@@ -965,7 +966,12 @@ class MailSends {
             requireUnknown(owned(before.executionId()));
             if (status == ExecutionStatus.SUCCEEDED
                     && usedElsewhere(mail.messageId(), before.executionId())) {
-                throw invalid("다른 메일에 이미 쓰인 메일 번호입니다.", "messageId");
+                throw new ApiException(
+                        ErrorCode.VALIDATION_FAILED,
+                        "다른 메일에 이미 쓰인 메일 번호입니다.",
+                        entered != null && entered.equals(mail.messageId())
+                                ? List.of("messageId")
+                                : List.of());
             }
             settle(
                     before.executionId(),

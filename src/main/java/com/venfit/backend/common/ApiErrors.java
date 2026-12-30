@@ -2,6 +2,7 @@ package com.venfit.backend.common;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.slf4j.MDC;
 import org.springframework.http.MediaType;
@@ -13,6 +14,8 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.exc.UnrecognizedPropertyException;
 
 @RestControllerAdvice
 class ApiErrors {
@@ -67,7 +70,21 @@ class ApiErrors {
 
     @ExceptionHandler
     ResponseEntity<Object> unreadable(HttpMessageNotReadableException e) {
-        return api(new ApiException(ErrorCode.VALIDATION_FAILED, "요청 본문을 읽을 수 없습니다."));
+        List<String> fields = List.of();
+        if (e.getCause() instanceof JacksonException binding
+                && !(binding instanceof UnrecognizedPropertyException)) {
+            fields =
+                    binding.getPath().reversed().stream()
+                            .filter(ref ->
+                                    !(ref.from() instanceof Map)
+                                            && !(ref.from() instanceof Class<?> type
+                                                    && Map.class.isAssignableFrom(type)))
+                            .map(ref -> ref.getPropertyName())
+                            .filter(Objects::nonNull)
+                            .limit(1)
+                            .toList();
+        }
+        return api(new ApiException(ErrorCode.VALIDATION_FAILED, "요청 본문을 읽을 수 없습니다.", fields));
     }
 
     /** 숫자나 UUID가 아닌 값. 주소에 있으면 없는 대상이고, 검색 조건이면 형식이 잘못된 것이다. */

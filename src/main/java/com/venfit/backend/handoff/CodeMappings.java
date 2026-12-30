@@ -195,7 +195,10 @@ public class CodeMappings {
                 return new ConfirmResponse(
                         row.id(), "CONFIRMED", row.confirmedBy(), row.confirmedAt());
             }
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "이미 다른 대상으로 확정된 대응은 변경할 수 없습니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED,
+                    "이미 다른 대상으로 확정된 대응은 변경할 수 없습니다.",
+                    List.of(isVendor ? "vendorId" : "termId"));
         }
         if (!"CANDIDATE".equals(row.status()) && !"NOT_FOUND".equals(row.status())) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "확정할 수 없는 대응 상태입니다.");

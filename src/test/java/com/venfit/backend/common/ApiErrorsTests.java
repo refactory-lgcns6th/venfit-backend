@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -72,6 +73,17 @@ class ApiErrorsTests {
         assertThat(body("{")).isEqualTo("[]");
     }
 
+    @Test
+    void unreadableBodyNamesTheLastRequestField() throws Exception {
+        assertThat(body("{\"versionNo\":2147483648}")).isEqualTo("[{\"field\":\"versionNo\"}]");
+        assertThat(body("{\"ids\":[\"bad-uuid\"]}")).isEqualTo("[{\"field\":\"ids\"}]");
+        assertThat(body("{\"links\":{\"private-key\":\"bad-uuid\"}}"))
+                .isEqualTo("[{\"field\":\"links\"}]");
+        assertThat(body("{\"lines\":[{\"specs\":[{\"specName\":{\"private\":\"value\"}}]}]}"))
+                .isEqualTo("[{\"field\":\"specName\"}]");
+        assertThat(body("17")).isEqualTo("[]");
+    }
+
     private String body(String content) throws Exception {
         return details(
                 post("/body")
@@ -85,7 +97,11 @@ class ApiErrorsTests {
         return new JsonMapper().readTree(body).path("error").path("details").toString();
     }
 
-    record Body(List<@NotNull @Valid Line> lines, List<@NotNull UUID> ids) {}
+    record Body(
+            List<@NotNull @Valid Line> lines,
+            List<@NotNull UUID> ids,
+            Integer versionNo,
+            Map<String, UUID> links) {}
 
     record Line(UUID purchaseRequestLineId, @NotBlank String name, List<@Valid Spec> specs)
             implements LineInput {}

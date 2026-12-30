@@ -31,6 +31,9 @@ class NegotiationTargetTests extends NegotiationApiTest {
         assertThat(blank.path("missingInputs").valueStream().map(n -> n.asString()))
                 .containsExactly("targetAmount", "targetDeliveryDate", "targetLeadDays");
         String v1 = blank.path("draftVersionId").asString();
+        var noEdits = edit(v1, Map.of());
+        assertThat(noEdits.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(noEdits.body().at("/error/details").toString()).isEqualTo("[]");
         var refused = approveTarget(v1, key());
         assertThat(refused.status()).isEqualTo(422);
         assertThat(refused.body().path("error").path("details").size()).isEqualTo(3);

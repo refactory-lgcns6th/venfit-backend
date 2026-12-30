@@ -9,6 +9,7 @@ import java.time.OffsetDateTime;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -208,7 +209,7 @@ class Evaluations {
         Map<String, Judgment> finals = finals(input.judgments());
         Exclusion exclusion = exclusion(evalRunId, input, business, finals);
         if (input.status() == Status.EXCLUDED && exclusion == null) {
-            throw invalid("제외할 사유를 확인하지 못했습니다.", "exclusionReason");
+            throw invalid("제외할 사유를 확인하지 못했습니다.", "status");
         }
         Status status = exclusion == null ? input.status() : Status.EXCLUDED;
         boolean recommended = status == Status.RECOMMENDABLE;
@@ -330,9 +331,29 @@ class Evaluations {
             scope(j.appliesTo());
         }
         // PostgreSQL의 글자와 jsonb에는 NUL을 넣을 수 없다
-        if (json.writeValueAsString(e).contains("\\u0000")) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "입력값을 확인해 주세요.");
+        String serialized = json.writeValueAsString(e);
+        if (serialized.contains("\\u0000")) {
+            JsonNode body = json.readTree(serialized);
+            Set<String> fields = new LinkedHashSet<>();
+            nulFields(body, fields, "itemMatch", "judgments");
+            nulFields(body.path("itemMatch"), fields);
+            for (JsonNode judgment : body.path("judgments")) {
+                nulFields(judgment, fields);
+            }
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "입력값을 확인해 주세요.", List.copyOf(fields));
         }
+    }
+
+    private static void nulFields(JsonNode node, Set<String> fields, String... nested) {
+        var skip = Set.of(nested);
+        node.properties()
+                .forEach(property -> {
+                    if (!skip.contains(property.getKey())
+                            && property.getValue().toString().contains("\\u0000")) {
+                        fields.add(property.getKey());
+                    }
+                });
     }
 
     /** 추천과 충족·미충족 판정에는 근거가 있어야 하고, 적은 근거는 모두 이 업체의 것이어야 한다. */

@@ -385,10 +385,7 @@ public class Quotes {
                     ErrorCode.VALIDATION_FAILED, "읽은 PDF가 지금 고른 견적서가 아닙니다.", List.of("rawDocId"));
         }
         if (source.selectionRequired()) {
-            throw new ApiException(
-                    ErrorCode.VALIDATION_FAILED,
-                    "PDF가 여러 개라 담당자가 견적서를 골라야 합니다.",
-                    List.of("rawDocId"));
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF가 여러 개라 담당자가 견적서를 골라야 합니다.");
         }
         if (readDocId == null && source.pdfs().size() > 1) {
             throw new ApiException(
@@ -430,7 +427,7 @@ public class Quotes {
             throw new ApiException(
                     ErrorCode.VALIDATION_FAILED,
                     "견적서 첨부를 아직 읽지 않아 값을 확정할 수 없습니다.",
-                    List.of("mdStorageRef"));
+                    source.mdRawDocId() == null ? List.of("mdStorageRef") : List.of());
         }
 
         String itemCode =
@@ -487,7 +484,15 @@ public class Quotes {
 
         rejectNulInExtracted(extracted);
         return tx.execute(txStatus ->
-                saveVerified(quoteId, tenantId, ctx, source, mailBody, markdown, extracted));
+                saveVerified(
+                        quoteId,
+                        tenantId,
+                        ctx,
+                        source,
+                        readDocId != null,
+                        mailBody,
+                        markdown,
+                        extracted));
     }
 
     /** U-070: 견적판 상세 조회. */
@@ -1119,8 +1124,7 @@ public class Quotes {
     /** 대체된 견적의 추출 작업이 다시 오면 앞 PDF의 값을 지금 값처럼 주지 않는다. */
     private void rejectReplaced(UUID quoteId) {
         if (!quoteId.equals(currentOf(quoteId))) {
-            throw new ApiException(
-                    ErrorCode.VALIDATION_FAILED, "PDF를 바꿔 새 견적으로 대체된 견적입니다.", List.of("rawDocId"));
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF를 바꿔 새 견적으로 대체된 견적입니다.");
         }
     }
 
@@ -2048,6 +2052,7 @@ public class Quotes {
             UUID tenantId,
             QuoteContext ctx,
             Source source,
+            boolean suppliedRawDocId,
             String mailBody,
             String markdown,
             Extracted extracted) {
@@ -2069,7 +2074,7 @@ public class Quotes {
             throw new ApiException(
                     ErrorCode.VALIDATION_FAILED,
                     "읽는 동안 담당자가 견적서 PDF를 바꿨습니다. 바뀐 PDF로 다시 추출해 주세요.",
-                    List.of("rawDocId"));
+                    suppliedRawDocId ? List.of("rawDocId") : List.of());
         }
         if (isExtracted(current.status())) {
             rejectReplaced(quoteId);

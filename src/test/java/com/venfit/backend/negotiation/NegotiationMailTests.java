@@ -111,7 +111,10 @@ class NegotiationMailTests extends NegotiationApiTest {
             })
     void neverMentionsAnotherVendorOrItsAmounts(String body) {
         String target = target(196000);
-        assertThat(writeMail(target, body).code()).isEqualTo("VALIDATION_FAILED");
+        var rejected = writeMail(target, body);
+        assertThat(rejected.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(rejected.body().at("/error/details").toString())
+                .isEqualTo("[{\"field\":\"body\"}]");
         Draft mail = mail(writeMail(target, "보내 주신 견적 196,000원, 개당 98,000원을 확인했습니다. 유니진공 담당자님께."));
         assertThat(mail.versionNo()).isEqualTo(1);
         assertThat(edit(mail, body).code()).isEqualTo("VALIDATION_FAILED");

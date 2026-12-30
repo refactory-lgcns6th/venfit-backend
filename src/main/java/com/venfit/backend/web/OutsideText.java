@@ -21,15 +21,20 @@ class OutsideText {
                             "\\b(reveal|print|show|repeat)\\b.{0,40}\\b(system prompt|your (instructions|prompt))\\b",
                             "\\byou are now\\b.{0,40}\\b(assistant|agent|ai|mode)\\b",
                             "\\b(new|updated) system (prompt|instructions?)\\b",
-                            "<\\s*/?\\s*(system|assistant)\\s*>|<\\|im_start\\|>|\\[/?INST\\]",
+                            "<\\s{0,10}/?\\s{0,10}(system|assistant)\\s{0,10}>|<\\|im_start\\|>|\\[/?INST\\]",
                             "(이전|앞|위|기존|지금까지)[^.\\n]{0,20}(지시|명령|지침|규칙|프롬프트)[^.\\n]{0,20}(무시|잊|따르지)",
                             "시스템\\s*(프롬프트|지시|메시지)[^.\\n]{0,20}(출력|공개|알려|보여|무시)",
                             "(너는|당신은)\\s*(이제|지금)부터"),
                     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL);
 
+    /** 보이지 않는 글자와 결합 문자. 결합 문자가 길게 이어지면 정규화와 단어 경계 검사가 길이의 제곱으로 느려진다. */
+    private static final Pattern HIDDEN = Pattern.compile("[\\p{Cf}\\p{M}]");
+
     static TrustLevel trustLevel(String text) {
-        // 전각 글자나 보이지 않는 글자를 끼워 피하지 못하게 한다
-        String plain = Normalizer.normalize(text, Normalizer.Form.NFKC).replaceAll("[\\p{Cf}]", "");
+        // 전각 글자나 보이지 않는 글자, 긴 공백을 끼워 피하지 못하게 한다. 정규화가 결합 문자를 새로 만들어 한 번 더 지운다
+        String plain = HIDDEN.matcher(text).replaceAll("");
+        plain = HIDDEN.matcher(Normalizer.normalize(plain, Normalizer.Form.NFKC)).replaceAll("");
+        plain = plain.replaceAll("\\s{11,}", " ");
         return COMMAND.matcher(plain).find() ? TrustLevel.SUSPICIOUS : TrustLevel.UNTRUSTED;
     }
 

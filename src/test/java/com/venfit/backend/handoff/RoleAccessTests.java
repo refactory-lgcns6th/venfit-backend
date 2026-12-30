@@ -315,16 +315,17 @@ class RoleAccessTests extends TenantIsolationTests {
         roles = Set.of(Role.REQUESTER, Role.BUYER);
         toolLine =
                 value(
-                        """
-                        WITH c AS (
-                            INSERT INTO venfit.conversation (tenant_id, emp_no, channel, status)
-                            SELECT tenant_id, 'P20102', channel, status FROM venfit.conversation RETURNING tenant_id, conversation_id),
-                        p AS (
-                            INSERT INTO venfit.purchase_request (tenant_id, conversation_id, requester_emp_no, buyer_emp_no, status, request_key)
-                            SELECT tenant_id, conversation_id, 'P20102', 'P20102', 'REGISTERED', 'other' FROM c RETURNING tenant_id, purchase_request_id)
-                        INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, item_name, line_status)
-                        SELECT tenant_id, purchase_request_id, 1, '다른 품목', '다른 품목', 'REGISTERED' FROM p RETURNING purchase_request_line_id
-                        """);
+                        fill(
+                                """
+                                WITH c AS (
+                                    INSERT INTO venfit.conversation (tenant_id, emp_no, channel, status)
+                                    SELECT tenant_id, 'P20102', channel, status FROM venfit.conversation WHERE conversation_id = '{conversationId}' RETURNING tenant_id, conversation_id),
+                                p AS (
+                                    INSERT INTO venfit.purchase_request (tenant_id, conversation_id, requester_emp_no, buyer_emp_no, status, request_key)
+                                    SELECT tenant_id, conversation_id, 'P20102', 'P20102', 'REGISTERED', 'other' FROM c RETURNING tenant_id, purchase_request_id)
+                                INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, item_name, line_status)
+                                SELECT tenant_id, purchase_request_id, 1, '다른 품목', '다른 품목', 'REGISTERED' FROM p RETURNING purchase_request_line_id
+                                """));
     }
 
     /** 요청자의 자료는 요청자가, 나머지는 담당자가 본인이다. 대화는 역할마다 따로 있어 역할에 맞춘다. */
@@ -341,8 +342,9 @@ class RoleAccessTests extends TenantIsolationTests {
     }
 
     private void ownConversation(String owner, String channel) {
-        jdbc.sql("UPDATE venfit.conversation SET emp_no = ?, channel = ?")
-                .params(owner, channel)
+        jdbc.sql(
+                        "UPDATE venfit.conversation SET emp_no = ?, channel = ? WHERE conversation_id = ?::uuid")
+                .params(owner, channel, ids.get("conversationId"))
                 .update();
     }
 

@@ -130,12 +130,11 @@ class QuoteExtractions {
         return jdbc.sql(
                         """
                         WITH next AS (
-                            SELECT t.task_run_id FROM venfit.task_run t
-                            JOIN venfit.purchase_request_line l USING (tenant_id, purchase_request_line_id)
-                            WHERE t.tenant_id = ? AND t.task = 'QUOTE_EXTRACT' AND l.closed_at IS NULL
-                              AND (t.status = 'PENDING' AND (t.attempt_count = 0 OR t.updated_at < now() - interval '5 minutes')
-                                   OR t.status = 'RUNNING' AND t.updated_at < now() - interval '15 minutes')
-                            ORDER BY t.updated_at, t.task_run_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
+                            SELECT task_run_id FROM venfit.task_run
+                            WHERE tenant_id = ? AND task = 'QUOTE_EXTRACT'
+                              AND (status = 'PENDING' AND (attempt_count = 0 OR updated_at < now() - interval '5 minutes')
+                                   OR status = 'RUNNING' AND updated_at < now() - interval '15 minutes')
+                            ORDER BY updated_at, task_run_id LIMIT 1 FOR UPDATE SKIP LOCKED
                         )
                         UPDATE venfit.task_run t SET status = 'RUNNING', attempt_count = attempt_count + 1,
                             started_at = COALESCE(started_at, now()),
@@ -169,6 +168,7 @@ class QuoteExtractions {
         if (!target.waiting()) {
             return null; // 같은 PDF를 앞 작업이나 앞 시도가 이미 읽었다
         }
+        support.requireNotClosed(task.lineId());
         if (task.attemptCount() > MAX_ATTEMPTS) {
             return "ATTEMPTS_EXHAUSTED"; // 마지막 시도 중 프로세스가 끝나 결과를 남기지 못했다
         }

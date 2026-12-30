@@ -36,6 +36,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -48,6 +49,7 @@ import org.springframework.boot.web.server.servlet.context.ServletWebServerAppli
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.jdbc.Sql;
@@ -55,6 +57,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import tools.jackson.databind.json.JsonMapper;
 
 /** 도구 API의 실제 확인. 쿠버네티스와 로그인 서버만 가짜다. */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
@@ -93,6 +96,8 @@ class ToolAccessTests {
 
     static volatile String erpToken;
 
+    static volatile String erpTrace;
+
     @Autowired MockMvc mvc;
 
     @Autowired JdbcClient jdbc;
@@ -102,6 +107,8 @@ class ToolAccessTests {
     @Autowired Idp idp;
 
     @Autowired ServletWebServerApplicationContext server;
+
+    @Autowired JsonMapper json;
 
     @Autowired
     @Qualifier("requestMappingHandlerMapping")
@@ -129,6 +136,7 @@ class ToolAccessTests {
                 x -> {
                     erpQuery = x.getRequestURI().getQuery();
                     erpToken = x.getRequestHeaders().getFirst("X-ERP-Access-Token");
+                    erpTrace = x.getRequestHeaders().getFirst("X-Trace-Id");
                     byte[] body = erpAnswer.getBytes(StandardCharsets.UTF_8);
                     x.getResponseHeaders().add("Content-Type", "application/json");
                     x.sendResponseHeaders(erpStatus, body.length);
@@ -156,6 +164,7 @@ class ToolAccessTests {
         login();
         erp(200, "{\"data\":{\"result\":\"NONE\",\"items\":[]}}");
         erpQuery = null;
+        erpTrace = null;
     }
 
     @Test
@@ -875,6 +884,111 @@ class ToolAccessTests {
         refused(sessions(requester, "buyer", ""), 403, "ACTION_NOT_ALLOWED");
     }
 
+    @Test
+    void toolResponsesUseRunTraceIdOnlyAfterPassingAllChecks() throws Exception {
+        String runTrace = "abcdef0123456789abcdef0123456789";
+        String forged = "11111111111111111111111111111111";
+        requesterLogin("REQUESTER");
+        UUID run = chat("REQUESTER", null, null);
+        jdbc.sql("UPDATE venfit.task_run SET trace_id = ? WHERE task_run_id = ?")
+                .params(runTrace, run)
+                .update();
+
+        // 모든 검사를 통과하면 성공 응답 헤더와 ERP 호출 헤더에 실행의 trace_id를 쓴다
+        var ok =
+                items(run, "X-Trace-Id", forged)
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse();
+        assertThat(ok.getHeaders("X-Trace-Id")).containsExactly(runTrace);
+        assertThat(erpTrace).isEqualTo(runTrace);
+        assertThat(MDC.get("trace_id")).isNull();
+
+        // 검사를 통과한 뒤 도구 안에서 오류가 나도 실행의 trace_id를 헤더와 오류 본문에 쓴다
+        var toolError =
+                mvc.perform(
+                                sessionTool(run, "requester", "?from=yesterday")
+                                        .header("X-Trace-Id", forged))
+                        .andExpect(status().isBadRequest())
+                        .andReturn()
+                        .getResponse();
+        assertThat(toolError.getHeaders("X-Trace-Id")).containsExactly(runTrace);
+        assertThat(JsonPath.<String>read(toolError.getContentAsString(), "$.error.traceId"))
+                .isEqualTo(runTrace);
+        assertThat(MDC.get("trace_id")).isNull();
+
+        // 실행의 trace_id가 비어 있으면 새로 만든 번호를 그대로 쓴다
+        for (String empty : List.of("", "   ")) {
+            jdbc.sql("UPDATE venfit.task_run SET trace_id = ? WHERE task_run_id = ?")
+                    .params(empty.isEmpty() ? null : empty, run)
+                    .update();
+            var fallback =
+                    items(run, "X-Trace-Id", forged)
+                            .andExpect(status().isOk())
+                            .andReturn()
+                            .getResponse();
+            assertThat(fallback.getHeaders("X-Trace-Id"))
+                    .singleElement()
+                    .asString()
+                    .matches("[0-9a-f]{32}")
+                    .isNotEqualTo(forged);
+            assertThat(erpTrace).isEqualTo(fallback.getHeader("X-Trace-Id"));
+            assertThat(MDC.get("trace_id")).isNull();
+        }
+
+        // 인증이나 실행 검사에서 거절하면 실행의 trace_id와 바깥 헤더를 쓰지 않는다
+        jdbc.sql("UPDATE venfit.task_run SET trace_id = ? WHERE task_run_id = ?")
+                .params(runTrace, run)
+                .update();
+        var badAgent =
+                mvc.perform(
+                                itemTool(run, "buyer")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Trace-Id", forged))
+                        .andExpect(status().isForbidden())
+                        .andReturn()
+                        .getResponse();
+        assertRefusedTrace(badAgent, runTrace, forged);
+
+        var badCaller =
+                mvc.perform(
+                                itemTool(run, "intake")
+                                        .header("Authorization", "")
+                                        .header("X-Trace-Id", forged))
+                        .andExpect(status().isForbidden())
+                        .andReturn()
+                        .getResponse();
+        assertRefusedTrace(badCaller, runTrace, forged);
+
+        // 다른 직원의 실행으로 거절한 경우에도 그 실행의 번호를 알려 주지 않는다
+        IDP.reset();
+        login();
+        UUID buyerRun = run("RUNNING", "P20101", LINE);
+        jdbc.sql("UPDATE venfit.task_run SET trace_id = ? WHERE task_run_id = ?")
+                .params(runTrace, buyerRun)
+                .update();
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P99999'").update();
+        var otherEmployee =
+                mvc.perform(
+                                tool(buyerRun)
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Trace-Id", forged))
+                        .andExpect(status().isNotFound())
+                        .andReturn()
+                        .getResponse();
+        assertRefusedTrace(otherEmployee, runTrace, forged);
+    }
+
+    private static void assertRefusedTrace(
+            MockHttpServletResponse response, String runTrace, String forged) throws Exception {
+        String header = response.getHeader("X-Trace-Id");
+        assertThat(response.getHeaders("X-Trace-Id")).singleElement();
+        assertThat(header).matches("[0-9a-f]{32}").isNotEqualTo(runTrace).isNotEqualTo(forged);
+        assertThat(JsonPath.<String>read(response.getContentAsString(), "$.error.traceId"))
+                .isEqualTo(header);
+        assertThat(MDC.get("trace_id")).isNull();
+    }
+
     private ResultActions sessions(UUID run, String agent, String query) throws Exception {
         return mvc.perform(sessionTool(run, agent, query));
     }
@@ -885,6 +999,425 @@ class ToolAccessTests {
                         .header("Authorization", "Bearer agent-token")
                         .header("X-Run-Id", run)
                         .header("X-Agent-Id", agent));
+    }
+
+    /** T-05. 요청자 조회·검색, 후보 0·1·다건과 20건 상한, 타 직원·타 고객사·담당 요청·초안 제외. */
+    @Test
+    void requesterChecksOwnStatusAndSearchesRegisteredRequests() throws Exception {
+        requesterLogin("REQUESTER", "BUYER");
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind)
+                        SELECT tenant_id, purchase_request_id, purchase_request_line_id, 'RECOMMEND_DONE', 'SYSTEM'
+                        FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid
+                        """)
+                .param(LINE)
+                .update();
+
+        UUID direct = chat("REQUESTER", REQUEST, null);
+        var directTree =
+                json.readTree(body(mvc.perform(requesterStatusTool(direct, REQUEST, REQUEST, ""))));
+        assertThat(directTree.path("data").propertyNames()).containsExactly("status");
+        var directStatus = directTree.path("data").path("status");
+        assertThat(directStatus.propertyNames())
+                .containsExactlyInAnyOrder(
+                        "purchaseRequestId", "erpPrNo", "stage", "lines", "asOf");
+        assertThat(directStatus.path("purchaseRequestId").asString()).isEqualTo(REQUEST);
+        assertThat(directStatus.path("erpPrNo").asString()).isEqualTo("0010001046");
+        assertThat(directStatus.path("stage").asString()).isEqualTo("RECOMMEND");
+        assertThat(directStatus.path("asOf").asString()).endsWith("Z");
+        assertThat(directStatus.path("lines").path(0).propertyNames())
+                .containsExactlyInAnyOrder(
+                        "lineNo",
+                        "itemName",
+                        "specs",
+                        "requestedQty",
+                        "requestedUom",
+                        "erpQty",
+                        "erpUom",
+                        "conversionEvidence",
+                        "requestedDeliveryDate",
+                        "stage",
+                        "onHold");
+        // 빈 문자열 조건은 없는 것으로 본다
+        mvc.perform(
+                        requesterStatusTool(direct, REQUEST, REQUEST, "")
+                                .param("erpPrNo", "")
+                                .param("itemName", "  "))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status.purchaseRequestId").value(REQUEST))
+                .andExpect(jsonPath("$.data.candidates").doesNotExist());
+        for (String field : List.of("erpPrNo", "itemName")) {
+            rejected(
+                    mvc.perform(
+                            requesterStatusTool(direct, REQUEST, REQUEST, "")
+                                    .queryParam(field, "검색\0값")),
+                    400,
+                    "INVALID_QUERY");
+        }
+
+        // 초안이 연결된 채팅: 조건 없으면 초안 상태, 조건 있으면 본인 등록 요청만 검색한다
+        UUID draft = otherRequest();
+        insertStatusLine(draft, 1, "글라스 리프트 핀");
+        UUID confirmWait =
+                insertStatusRequest(
+                        "00000000-0000-4000-8000-0000000000c1",
+                        "M20101",
+                        null,
+                        "CONFIRM_WAIT",
+                        null,
+                        "2026-12-01T00:00:00Z");
+        insertStatusLine(confirmWait, 1, "글라스 리프트 핀");
+        // 같은 품목명의 다른 직원 요청, 본인에게 담당 배정된 요청, 다른 고객사 요청은 후보와 건수에 섞이지 않는다
+        UUID otherEmp =
+                insertStatusRequest(
+                        "00000000-0000-4000-8000-0000000000c1",
+                        "M99999",
+                        "P20101",
+                        "REGISTERED",
+                        "PR-OTHER-EMP",
+                        "2026-12-02T00:00:00Z");
+        insertStatusLine(otherEmp, 1, "글라스 리프트 핀");
+        UUID assignedAsBuyer =
+                insertStatusRequest(
+                        "00000000-0000-4000-8000-0000000000c1",
+                        "M99999",
+                        "M20101",
+                        "REGISTERED",
+                        "PR-AS-BUYER",
+                        "2026-12-03T00:00:00Z");
+        insertStatusLine(assignedAsBuyer, 1, "글라스 리프트 핀");
+        UUID otherTenant =
+                insertStatusRequest(
+                        "00000000-0000-4000-8000-0000000000c2",
+                        "M20101",
+                        "P20101",
+                        "REGISTERED",
+                        "PR-OTHER-TENANT",
+                        "2026-12-04T00:00:00Z");
+        insertStatusLine(otherTenant, 1, "글라스 리프트 핀");
+
+        UUID draftRun = chat("REQUESTER", draft.toString(), null);
+        mvc.perform(requesterStatusTool(draftRun, draft.toString(), draft.toString(), ""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status.purchaseRequestId").value(draft.toString()))
+                .andExpect(jsonPath("$.data.status.erpPrNo").isEmpty())
+                .andExpect(jsonPath("$.data.status.stage").isEmpty())
+                .andExpect(jsonPath("$.data.candidates").doesNotExist());
+
+        // 본인 등록 건만 1건 맞으면 candidates 대신 status를 바로 돌려준다
+        mvc.perform(
+                        requesterStatusTool(
+                                draftRun, draft.toString(), draft.toString(), "?itemName=글라스"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status.purchaseRequestId").value(REQUEST))
+                .andExpect(jsonPath("$.data.status.erpPrNo").value("0010001046"))
+                .andExpect(jsonPath("$.data.candidates").doesNotExist());
+
+        // erpPrNo와 itemName이 모두 오면 둘 다 맞는 것만 찾는다
+        mvc.perform(
+                        requesterStatusTool(
+                                draftRun,
+                                draft.toString(),
+                                draft.toString(),
+                                "?erpPrNo=0010001046&itemName=글라스"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status.purchaseRequestId").value(REQUEST));
+        var none =
+                json.readTree(
+                        body(
+                                mvc.perform(
+                                        requesterStatusTool(
+                                                draftRun,
+                                                draft.toString(),
+                                                draft.toString(),
+                                                "?erpPrNo=0010001046&itemName=없는품목"))));
+        assertThat(none.path("data").propertyNames()).containsExactly("candidates");
+        assertThat(none.path("data").path("candidates")).isEmpty();
+
+        // 삭제된 등록 요청도 검색된다
+        UUID deleted =
+                insertStatusRequest(
+                        "00000000-0000-4000-8000-0000000000c1",
+                        "M20101",
+                        "P20101",
+                        "DELETED",
+                        "PR-DEL-01",
+                        "2026-12-05T00:00:00Z");
+        UUID deletedLine = insertStatusLine(deleted, 1, "삭제품목");
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = '2026-12-28T00:00:00Z', closed_reason = 'PR_DELETED' WHERE purchase_request_line_id = ?")
+                .param(deletedLine)
+                .update();
+        mvc.perform(
+                        requesterStatusTool(
+                                draftRun, draft.toString(), draft.toString(), "?erpPrNo=PR-DEL-01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status.purchaseRequestId").value(deleted.toString()))
+                .andExpect(jsonPath("$.data.status.lines[0].closedReason").value("PR_DELETED"))
+                .andExpect(
+                        jsonPath("$.data.status.lines[0].closedAt").value("2026-12-28T00:00:00Z"));
+
+        // 후보가 여러 건이면 최근 순으로 목록 기본 건수(20건)까지 돌려준다
+        for (int i = 1; i <= 25; i++) {
+            UUID pr =
+                    insertStatusRequest(
+                            "00000000-0000-4000-8000-0000000000c1",
+                            "M20101",
+                            "P20101",
+                            "REGISTERED",
+                            "PR-VALVE-" + String.format("%02d", i),
+                            "2026-12-" + String.format("%02d", i) + "T00:00:00Z");
+            insertStatusLine(pr, 1, "벨브");
+            if (i == 25) {
+                insertStatusLine(pr, 2, "개스킷");
+            }
+        }
+        var many =
+                json.readTree(
+                        body(
+                                mvc.perform(
+                                        requesterStatusTool(
+                                                draftRun,
+                                                draft.toString(),
+                                                draft.toString(),
+                                                "?itemName=벨브"))));
+        assertThat(many.path("data").propertyNames()).containsExactly("candidates");
+        var candidates = many.path("data").path("candidates");
+        assertThat(candidates.size()).isEqualTo(20);
+        assertThat(candidates.path(0).propertyNames())
+                .containsExactlyInAnyOrder("purchaseRequestId", "erpPrNo", "itemNames");
+        assertThat(candidates.path(0).path("erpPrNo").asString()).isEqualTo("PR-VALVE-25");
+        assertThat(candidates.path(0).path("itemNames").toString()).isEqualTo("[\"벨브\",\"개스킷\"]");
+        assertThat(candidates.path(19).path("erpPrNo").asString()).isEqualTo("PR-VALVE-06");
+    }
+
+    /** T-05. 헤더·경로 대조, 담당자 품목별 채팅 제한, 허용하지 않은 에이전트 거절. */
+    @Test
+    void statusToolEnforcesScopeHeadersAndAgents() throws Exception {
+        requesterLogin("REQUESTER", "BUYER");
+        UUID secondReq = otherRequest();
+        UUID reqRun = chat("REQUESTER", REQUEST, null);
+        // X-Pr-Id 누락은 422, 경로 불일치와 타인·타 고객사 대상은 404
+        rejected(
+                mvc.perform(
+                        onToolPort(
+                                get("/tools/v1/purchase-requests/" + REQUEST + "/status")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", reqRun)
+                                        .header("X-Agent-Id", "requester"))),
+                422,
+                "VALIDATION_FAILED");
+        rejected(
+                mvc.perform(requesterStatusTool(reqRun, REQUEST, secondReq.toString(), "")),
+                404,
+                "NOT_FOUND");
+        refused(
+                mvc.perform(
+                        requesterStatusTool(
+                                reqRun, secondReq.toString(), secondReq.toString(), "")),
+                404,
+                "NOT_FOUND");
+        UUID otherEmp =
+                insertStatusRequest(
+                        "00000000-0000-4000-8000-0000000000c1",
+                        "M99999",
+                        "P20101",
+                        "REGISTERED",
+                        "PR-EMP-99",
+                        "2026-12-01T00:00:00Z");
+        UUID otherTenant =
+                insertStatusRequest(
+                        "00000000-0000-4000-8000-0000000000c2",
+                        "M20101",
+                        "P20101",
+                        "REGISTERED",
+                        "PR-TEN-99",
+                        "2026-12-01T00:00:00Z");
+        UUID freeReq = chat("REQUESTER", null, null);
+        refused(
+                mvc.perform(
+                        requesterStatusTool(freeReq, otherEmp.toString(), otherEmp.toString(), "")),
+                404,
+                "NOT_FOUND");
+        refused(
+                mvc.perform(
+                        requesterStatusTool(
+                                freeReq, otherTenant.toString(), otherTenant.toString(), "")),
+                404,
+                "NOT_FOUND");
+        // 구매 담당자 채팅에서는 요청자 에이전트로 부를 수 없다
+        UUID buyerChatNoLine = chat("BUYER", null, null);
+        refused(
+                mvc.perform(requesterStatusTool(buyerChatNoLine, REQUEST, REQUEST, "")),
+                403,
+                "ACTION_NOT_ALLOWED");
+        // 역할이 없으면 404
+        requesterLogin("BUYER");
+        refused(mvc.perform(requesterStatusTool(reqRun, REQUEST, REQUEST, "")), 404, "NOT_FOUND");
+
+        // 구매 담당자: 품목별 채팅에서만 쓰고, 경로가 품목행의 구매요청이 아니면 404, 검색 조건은 400
+        jdbc.sql("DELETE FROM venfit_auth.login_session").update();
+        IDP.reset();
+        login();
+        UUID buyerRun = chat("BUYER", null, LINE, "P20101");
+        var buyerTree =
+                json.readTree(
+                        body(mvc.perform(buyerStatusTool(buyerRun, "buyer", LINE, REQUEST, ""))));
+        assertThat(buyerTree.path("data").propertyNames()).containsExactly("status");
+        assertThat(buyerTree.path("data").path("status").propertyNames())
+                .containsExactlyInAnyOrder(
+                        "purchaseRequestId", "erpPrNo", "stage", "lines", "asOf");
+        assertThat(buyerTree.path("data").path("status").path("purchaseRequestId").asString())
+                .isEqualTo(REQUEST);
+        mvc.perform(
+                        buyerStatusTool(buyerRun, "buyer", LINE, REQUEST, "")
+                                .param("erpPrNo", "")
+                                .param("itemName", " "))
+                .andExpect(status().isOk());
+        for (String query :
+                List.of("?erpPrNo=0010001046", "?itemName=핀", "?erpPrNo=0010001046&itemName=핀")) {
+            rejected(
+                    mvc.perform(buyerStatusTool(buyerRun, "buyer", LINE, REQUEST, query)),
+                    400,
+                    "INVALID_QUERY");
+        }
+        // 같은 담당자가 맡은 다른 구매요청이라도 X-Pr-Line-Id의 구매요청이 아니면 404
+        rejected(
+                mvc.perform(buyerStatusTool(buyerRun, "buyer", LINE, otherEmp.toString(), "")),
+                404,
+                "NOT_FOUND");
+        rejected(
+                mvc.perform(buyerStatusTool(buyerRun, "buyer", LINE, otherTenant.toString(), "")),
+                404,
+                "NOT_FOUND");
+        UUID otherRequestLine = insertStatusLine(otherEmp, 1, "다른 요청 품목");
+        rejected(
+                mvc.perform(
+                        buyerStatusTool(
+                                buyerRun,
+                                "buyer",
+                                otherRequestLine.toString(),
+                                otherEmp.toString(),
+                                "")),
+                404,
+                "NOT_FOUND");
+        UUID sameRequestLine = insertStatusLine(UUID.fromString(REQUEST), 2, "같은 요청의 다른 품목");
+        rejected(
+                mvc.perform(
+                        buyerStatusTool(
+                                buyerRun, "buyer", sameRequestLine.toString(), REQUEST, "")),
+                404,
+                "NOT_FOUND");
+        UUID generalBuyerRun = chat("BUYER", null, null, "P20101");
+        rejected(
+                mvc.perform(buyerStatusTool(generalBuyerRun, "buyer", LINE, REQUEST, "")),
+                404,
+                "NOT_FOUND");
+        rejected(
+                mvc.perform(
+                        buyerStatusTool(
+                                chat("REQUESTER", REQUEST, null, "P20101"),
+                                "buyer",
+                                LINE,
+                                REQUEST,
+                                "")),
+                404,
+                "NOT_FOUND");
+        // 품목행 헤더는 필수다
+        refused(
+                mvc.perform(
+                        onToolPort(
+                                get("/tools/v1/purchase-requests/" + REQUEST + "/status")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", generalBuyerRun)
+                                        .header("X-Agent-Id", "buyer"))),
+                422,
+                "VALIDATION_FAILED");
+        // 허용하지 않은 에이전트와 자동 작업·종료 실행은 거절된다
+        for (String agent :
+                List.of(
+                        "intake",
+                        "recommendation",
+                        "metadata",
+                        "quotation",
+                        "negotiation",
+                        "handoff",
+                        "event",
+                        "REQUESTER",
+                        "BUYER",
+                        "")) {
+            refused(
+                    mvc.perform(buyerStatusTool(buyerRun, agent, LINE, REQUEST, "")),
+                    403,
+                    "ACTION_NOT_ALLOWED");
+        }
+        refused(
+                mvc.perform(
+                        buyerStatusTool(
+                                run("RUNNING", "SYSTEM", LINE, "SCHEDULE", "QUOTE_COMPARE"),
+                                "buyer",
+                                LINE,
+                                REQUEST,
+                                "")),
+                403,
+                "ACTION_NOT_ALLOWED");
+        refused(
+                mvc.perform(
+                        buyerStatusTool(run("DONE", "P20101", LINE), "buyer", LINE, REQUEST, "")),
+                403,
+                "ACTION_NOT_ALLOWED");
+    }
+
+    private MockHttpServletRequestBuilder requesterStatusTool(
+            UUID run, String headerPrId, String pathPrId, String query) {
+        return onToolPort(
+                get("/tools/v1/purchase-requests/" + pathPrId + "/status" + query)
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", "requester")
+                        .header("X-Pr-Id", headerPrId));
+    }
+
+    private MockHttpServletRequestBuilder buyerStatusTool(
+            UUID run, String agent, String lineId, String pathPrId, String query) {
+        return onToolPort(
+                get("/tools/v1/purchase-requests/" + pathPrId + "/status" + query)
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", agent)
+                        .header("X-Pr-Line-Id", lineId));
+    }
+
+    private UUID insertStatusRequest(
+            String tenantId,
+            String requester,
+            String buyer,
+            String status,
+            String erpPrNo,
+            String createdAt) {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request (tenant_id, conversation_id, requester_emp_no, buyer_emp_no, status, request_key, erp_pr_no, created_at)
+                        VALUES (?::uuid, '10000000-0000-4000-8000-0000000000f1'::uuid, ?, ?, ?, ?, ?, ?::timestamptz)
+                        RETURNING purchase_request_id
+                        """)
+                .params(tenantId, requester, buyer, status, erpPrNo, erpPrNo, createdAt)
+                .query(UUID.class)
+                .single();
+    }
+
+    private UUID insertStatusLine(UUID purchaseRequestId, int lineNo, String itemName) {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, item_name, line_status)
+                        SELECT tenant_id, purchase_request_id, ?, ?, ?, 'REGISTERED'
+                        FROM venfit.purchase_request WHERE purchase_request_id = ?
+                        RETURNING purchase_request_line_id
+                        """)
+                .params(lineNo, itemName, itemName, purchaseRequestId)
+                .query(UUID.class)
+                .single();
     }
 
     private static void erp(int status, String answer) {
@@ -901,12 +1434,17 @@ class ToolAccessTests {
 
     /** 채팅 서비스가 만드는 것과 같은 모양의 실행. */
     private UUID chat(String channel, String request, String line) {
-        UUID run = run("RUNNING", "M20101", line);
+        return chat(channel, request, line, "M20101");
+    }
+
+    private UUID chat(String channel, String request, String line, String actor) {
+        boolean buyer = "BUYER".equals(channel);
+        UUID run = run("RUNNING", actor, buyer ? null : line);
         jdbc.sql(
                         """
                         WITH c AS (
-                          INSERT INTO venfit.conversation (tenant_id, emp_no, channel, status)
-                          SELECT tenant_id, actor, :channel, 'OPEN' FROM venfit.task_run WHERE task_run_id = :run
+                          INSERT INTO venfit.conversation (tenant_id, emp_no, channel, purchase_request_line_id, session_key, status)
+                          SELECT tenant_id, actor, :channel, :line::uuid, :line::text, 'OPEN' FROM venfit.task_run WHERE task_run_id = :run
                           RETURNING conversation_id, tenant_id),
                         m AS (
                           INSERT INTO venfit.chat_message (tenant_id, conversation_id, turn_id, role, content)
@@ -916,6 +1454,7 @@ class ToolAccessTests {
                         WHERE task_run_id = :run
                         """)
                 .param("channel", channel)
+                .param("line", buyer ? line : null)
                 .param("request", request)
                 .param("run", run)
                 .update();

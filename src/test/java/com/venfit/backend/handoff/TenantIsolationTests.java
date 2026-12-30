@@ -282,6 +282,21 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         fill(
                                 "UPDATE venfit.task_run SET purchase_request_id = '{purchaseRequestId}', mail_message_id = '{mailMessageId}', chat_message_id = '{chatMessageId}' WHERE task_run_id = '{taskRunId}'"))
                 .update();
+        String buyerConversation =
+                insert(
+                        "conversation (tenant_id, emp_no, channel, purchase_request_line_id, session_key, status)",
+                        "'P20101', 'BUYER', '{purchaseRequestLineId}', 'status-tool-test', 'OPEN'");
+        String buyerMessage =
+                insert(
+                        "chat_message (tenant_id, conversation_id, turn_id, role, content)",
+                        "'" + buyerConversation + "', gen_random_uuid(), 'USER', '상태 조회'");
+        ids.put(
+                "buyerChatRunId",
+                insert(
+                        "task_run (tenant_id, start_kind, event_id, task, status, chat_message_id, actor)",
+                        "'CHAT_TURN', 'status', 'CHAT', 'RUNNING', '"
+                                + buyerMessage
+                                + "', 'P20101'"));
     }
 
     private String waitingDraft(String kind, String column, String id) {
@@ -366,6 +381,10 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         || api.equals("/tools/v1/sessions")
                         || api.endsWith("/submit")
                         || api.endsWith("/submission");
+        String runKey =
+                api.equals("/tools/v1/purchase-requests/{purchaseRequestId}/status")
+                        ? "buyerChatRunId"
+                        : "taskRunId";
         String agent = loginFor(requester);
         String key = key();
         return call(
@@ -377,7 +396,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         .requestAttr(
                                 ToolRun.NAME,
                                 new ToolRun(
-                                        UUID.fromString(ids.get("taskRunId")),
+                                        UUID.fromString(ids.get(runKey)),
                                         "CHAT",
                                         TempCommon.user.empNo()))
                         .contentType("application/json")
@@ -387,6 +406,21 @@ abstract class TenantIsolationTests extends RfqApiTest {
                                                 BODIES.getOrDefault(api, "{}")
                                                         .replace('\'', '"')
                                                         .replace("{key}", key)))));
+    }
+
+    Reply requesterStatus(String query) {
+        return call(
+                MockMvcRequestBuilders.get(
+                                "/tools/v1/purchase-requests/"
+                                        + ids.get("purchaseRequestId")
+                                        + "/status"
+                                        + query)
+                        .header("X-Pr-Id", ids.get("purchaseRequestId"))
+                        .header("X-Agent-Id", "requester")
+                        .requestAttr(
+                                ToolRun.NAME,
+                                new ToolRun(
+                                        UUID.fromString(ids.get("taskRunId")), "CHAT", "M20101")));
     }
 
     /**
@@ -515,6 +549,13 @@ abstract class TenantIsolationTests extends RfqApiTest {
             assertThat(read("/api/v1/operations/" + ids.get("taskRunId")).status()).isEqualTo(404);
         }
 
+        /** T-05는 요청자용·담당자용 두 메서드가 같은 주소를 쓴다. 담당자용은 callWithIds가 보고, 요청자용은 여기서 본다. */
+        @Test
+        void statusToolHidesOtherTenantForRequester() {
+            assertThat(requesterStatus("").status()).isEqualTo(404);
+            assertThat(requesterStatus("?erpPrNo=0010001046").status()).isEqualTo(404);
+        }
+
         /** 업체는 공통 자료지만 거래처 코드는 고객사의 것이다. */
         @Test
         void vendorHidesOtherTenantsCode() {
@@ -560,6 +601,12 @@ abstract class TenantIsolationTests extends RfqApiTest {
             assertThat(read("/api/v1/operations/" + ids.get("executionId")).status())
                     .isEqualTo(200);
             assertThat(read("/api/v1/operations/" + ids.get("taskRunId")).status()).isEqualTo(200);
+        }
+
+        @Test
+        void statusToolShowsOwnRowForRequester() {
+            assertThat(requesterStatus("").status()).isEqualTo(200);
+            assertThat(requesterStatus("?erpPrNo=0010001046").status()).isEqualTo(200);
         }
 
         @Test

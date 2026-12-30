@@ -1,6 +1,7 @@
 package com.venfit.backend.agentclient;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -28,12 +29,16 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -43,6 +48,7 @@ import org.springframework.web.client.ResourceAccessException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+@ExtendWith(OutputCaptureExtension.class)
 class AgentTasksTests extends RfqApiTest {
 
     @Autowired Access access;
@@ -111,6 +117,47 @@ class AgentTasksTests extends RfqApiTest {
         agentTasks.startNext();
         verifyNoMoreInteractions(agent);
         assertThat(count("task_run WHERE status = 'PENDING'")).isEqualTo(2);
+    }
+
+    @Test
+    void startsOnlyConfiguredTasksAndLeavesOthersPending() {
+        enqueue("RFQ_DRAFT", "{\"rfqId\":\"a\",\"rfqVendorIds\":[\"b\"]}");
+        UUID quoteCompare = enqueue("QUOTE_COMPARE", "{\"quoteId\":\"a\"}");
+        UUID legalReview =
+                enqueue(
+                        "LEGAL_REVIEW",
+                        "{\"draftId\":\"a\",\"versionNo\":1,\"payloadHash\":\"b\"}");
+        AgentTasks selected = tasksFor(agent, " QUOTE_COMPARE , LEGAL_REVIEW ");
+
+        selected.startNext();
+        selected.startNext();
+        selected.startNext();
+
+        verify(agent).start(eq(quoteCompare), eq("QUOTE_COMPARE"), any(), any(), any(), any());
+        verify(agent).start(eq(legalReview), eq("LEGAL_REVIEW"), any(), any(), any(), any());
+        verifyNoMoreInteractions(agent);
+        assertThat(
+                        count(
+                                "task_run WHERE task = 'RFQ_DRAFT' AND status = 'PENDING' AND attempt_count = 0"))
+                .isEqualTo(1);
+
+        // 목록에 없던 작업은 나중에 목록에 넣으면 그때 넘어간다
+        tasksFor(agent, "RFQ_DRAFT").startNext();
+        verify(agent).start(any(), eq("RFQ_DRAFT"), any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   "})
+    void startsAllTasksWhenConfiguredTasksAreBlank(String configured) {
+        enqueue("RFQ_DRAFT", "{\"rfqId\":\"a\",\"rfqVendorIds\":[\"b\"]}");
+        enqueue("QUOTE_COMPARE", "{\"quoteId\":\"a\"}");
+        AgentTasks all = tasksFor(agent, configured);
+
+        all.startNext();
+        all.startNext();
+
+        verify(agent).start(any(), eq("RFQ_DRAFT"), any(), any(), any(), any());
+        verify(agent).start(any(), eq("QUOTE_COMPARE"), any(), any(), any(), any());
     }
 
     @ParameterizedTest
@@ -338,6 +385,23 @@ class AgentTasksTests extends RfqApiTest {
     }
 
     @Test
+    void logsStartedTaskAndRunIdOnlyOnSuccess(CapturedOutput output) {
+        UUID run = enqueue("QUOTE_COMPARE", "{\"quoteId\":\"a\"}");
+        agentTasks.startNext();
+        assertThat(output.getAll()).contains("에이전트 작업 시작 task=QUOTE_COMPARE task_run_id=" + run);
+        assertThat(MDC.get("trace_id")).isNull();
+
+        UUID failed = enqueue("QUOTE_COMPARE", "{\"quoteId\":\"b\"}");
+        doThrow(new HttpClientErrorException(HttpStatus.BAD_REQUEST))
+                .when(agent)
+                .start(any(), any(), any(), any(), any(), any());
+        agentTasks.startNext();
+        assertThat(output.getAll())
+                .doesNotContain("에이전트 작업 시작 task=QUOTE_COMPARE task_run_id=" + failed);
+        assertThat(MDC.get("trace_id")).isNull();
+    }
+
+    @Test
     void runsOnlyWhenTurnedOnAndWithoutTheQueue() {
         enqueue("QUOTE_COMPARE", "{\"quoteId\":\"a\"}");
         var context =
@@ -360,10 +424,32 @@ class AgentTasksTests extends RfqApiTest {
                                     assertThat(count("task_run WHERE attempt_count = 1"))
                                             .isEqualTo(1));
                 });
+        context.withPropertyValues(
+                        "venfit.agent.runs-enabled=true",
+                        "venfit.agent.run-tasks=QUOTE_COMPARE, UNKNOWN_TASK")
+                .run(c -> {
+                    assertThat(c).hasFailed();
+                    assertThat(c.getStartupFailure())
+                            .rootCause()
+                            .isInstanceOf(IllegalArgumentException.class)
+                            .hasMessageContaining("UNKNOWN_TASK");
+                });
+    }
+
+    /** 빈 이름은 오타로 본다. 모두 허용하면 빼려던 작업까지 넘어간다. */
+    @ParameterizedTest
+    @ValueSource(strings = {",", " , , ", "QUOTE_COMPARE,"})
+    void refusesAnEmptyTaskName(String configured) {
+        assertThatThrownBy(() -> tasksFor(agent, configured))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private AgentTasks tasksFor(AgentRuns runs) {
-        return new AgentTasks(access, jdbc, transactions, json, runs);
+        return tasksFor(runs, "");
+    }
+
+    private AgentTasks tasksFor(AgentRuns runs, String runTasks) {
+        return new AgentTasks(access, jdbc, transactions, json, runs, runTasks);
     }
 
     /** 품목행이 속한 구매요청 */

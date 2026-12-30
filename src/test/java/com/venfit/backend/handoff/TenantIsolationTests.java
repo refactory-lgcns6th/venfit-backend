@@ -90,6 +90,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 "/api/v1/chat/sessions/{conversationId}/messages",
                 "{'clientMessageId':'{key}','text':'안녕'}");
         BODIES.put(
+                "/api/v1/chat/sessions/{conversationId}/scope-consent",
+                "{'turnId':'{turnId}','consent':'AGREED'}");
+        BODIES.put(
                 "/api/v1/purchase-requests/{purchaseRequestId}/submit", "{'confirmedVersionNo':1}");
         BODIES.put(UOM_PREVIEW, "{'itemCode':'MAT-100110'}");
         BODIES.put(line + "/erp-transfer-drafts", "{'rfqVendorIds':['{rfqVendorId}']}");
@@ -309,6 +312,16 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         fill(
                                 "UPDATE venfit.task_run SET purchase_request_id = '{purchaseRequestId}', mail_message_id = '{mailMessageId}', chat_message_id = '{chatMessageId}' WHERE task_run_id = '{taskRunId}'"))
                 .update();
+        // 동의(U-015)는 답변에 저장된 이벤트와 실행에 연결된 초안으로 찾는다
+        insert(
+                "chat_message (tenant_id, conversation_id, turn_id, role, content, ui_payload)",
+                """
+                '{conversationId}', '{turnId}', 'ASSISTANT', '시험', jsonb_build_array(jsonb_build_object('type', 'scope.consent.required',
+                  'data', '{"includedLines":[{"rawText":"시험"}],"excludedServices":["시험"]}'))\
+                """);
+        insert(
+                "task_run (tenant_id, start_kind, event_id, task, status, purchase_request_id, actor)",
+                "'CHAT_TURN', '{turnId}', 'CHAT', 'DONE', '{purchaseRequestId}', 'M20101'");
         String buyerConversation =
                 insert(
                         "conversation (tenant_id, emp_no, channel, purchase_request_line_id, session_key, status)",

@@ -124,6 +124,16 @@ class PurchaseRequestsController {
         return new Data<>(recommendations.read(purchaseRequestLineId, evalRunId));
     }
 
+    /** U-044 */
+    @PostMapping("/purchase-request-lines/{purchaseRequestLineId}/recommendation/rerun")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    Data<Recommendations.RerunStarted> rerun(
+            @PathVariable UUID purchaseRequestLineId,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody Recommendations.Rerun request) {
+        return new Data<>(recommendations.rerun(purchaseRequestLineId, RfqLines.key(key), request));
+    }
+
     /** U-141 */
     @PostMapping("/eval-runs/{evalRunId}/fallback-review/acknowledge")
     Data<Recommendations.FallbackAcked> acknowledgeFallback(@PathVariable UUID evalRunId) {

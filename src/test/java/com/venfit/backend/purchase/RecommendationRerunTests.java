@@ -1,0 +1,229 @@
+package com.venfit.backend.purchase;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.rfq.RfqApiTest;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+
+/** 추가 조건 재추천(U-044)과 조건 문구·모호함 조회(U-040). */
+class RecommendationRerunTests extends RfqApiTest {
+
+    private static final String SEEDED = "10000000-0000-4000-8000-000000000021";
+    private static final String PATH = "/api/v1/purchase-request-lines/" + LINE + "/recommendation";
+    private static final String RERUN = PATH + "/rerun";
+
+    @BeforeEach
+    void firstCriteria() {
+        jdbc.sql("UPDATE venfit.eval_run SET criteria = ?::jsonb")
+                .param(
+                        """
+                        [{"key": "SPEC_1", "source": "PR_EXTRA", "meta_code": "product_spec", "importance": "REQUIRED",
+                          "value": {"specName": "구경", "unit": "mm", "value": 30}},
+                         {"key": "STABILITY", "source": "BASE", "text": "기업 안정성", "importance": "REFERENCE"}]
+                        """)
+                .update();
+    }
+
+    @Test
+    void addsAndRemovesConditionsOfTheLastRunThatProducedAResult() {
+        jdbc.sql("UPDATE venfit.purchase_request_line SET meta_agent_calls = 1").update();
+        var first = write(RERUN, key(), add(" 당일 출고 ", true));
+        assertThat(first.status()).isEqualTo(202);
+        assertThat(first.data().path("metadataCallsRemaining").asInt()).isEqualTo(2);
+        String run = first.data().path("evalRunId").asString();
+        assertThat(
+                        value(
+                                "SELECT concat_ws('/', trigger, status, parent_run_id) FROM venfit.eval_run WHERE eval_run_id = '"
+                                        + run
+                                        + "'"))
+                .isEqualTo("ADDED_CONDITION/CANDIDATE_LOOKUP/" + SEEDED);
+        assertThat(
+                        value(
+                                "SELECT concat_ws('/', start_kind, task, status, actor, payload ->> 'evalRunId') FROM venfit.task_run WHERE task_run_id = '"
+                                        + first.data().path("taskRunId").asString()
+                                        + "'"))
+                .isEqualTo("USER_ACTION/RECOMMEND_RERUN/PENDING/P20101/" + run);
+        JsonNode added = criterion(run, "당일 출고");
+        assertThat(added.path("criterionSource").asString()).isEqualTo("BUYER_ADDED");
+        assertThat(added.path("isRequired").asBoolean()).isTrue();
+        assertThat(added.has("metaCode")).isFalse();
+        assertThat(texts(run)).containsExactlyInAnyOrder("구경 30 mm", "기업 안정성", "당일 출고");
+
+        finish(run, "DONE", "NONE");
+        // 빼기만 해도 되고, 지정하지 않은 조건은 남는다
+        var second = write(RERUN, key(), remove(added.path("criterionKey").asString()));
+        assertThat(second.status()).isEqualTo(202);
+        assertThat(texts(second.data().path("evalRunId").asString()))
+                .containsExactlyInAnyOrder("구경 30 mm", "기업 안정성");
+    }
+
+    /** 실패했거나 진행 중인 실행에서 더한 조건은 이어받지 않는다. */
+    @ParameterizedTest
+    @CsvSource({"FAILED,", "STOPPED,", "DONE, LOOKUP_FAILED", "RANKING,"})
+    void startsFromTheFirstCriteriaWhenNoRunProducedAResult(String status, String result) {
+        finish(SEEDED, "FAILED", null);
+        String run = rerun(add("당일 출고", false));
+        finish(run, status, result);
+        assertThat(texts(rerun(add("국내 생산", false))))
+                .containsExactlyInAnyOrder("구경 30 mm", "기업 안정성", "국내 생산");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"conditions\":[]}",
+                "{\"conditions\":[],\"removeCriterionKeys\":[]}",
+                "{\"removeCriterionKeys\":[\"SPEC_1\"]}",
+                "{\"conditions\":[],\"removeCriterionKeys\":[\"SPEC_1\"]}",
+                "{\"conditions\":[],\"removeCriterionKeys\":[\"STABILITY\"]}",
+                "{\"conditions\":[],\"removeCriterionKeys\":[\"없는 키\"]}",
+                "{\"conditions\":[null]}",
+                "{\"conditions\":[{\"text\":\" \",\"isRequired\":true}]}",
+                "{\"conditions\":[{\"text\":\"당일 출고\"}]}"
+            })
+    void refusesWhatChangesNothingOrIsNotTheBuyers(String body) {
+        var refused = write(RERUN, key(), json.readTree(body));
+        assertThat(refused.status()).isEqualTo(422);
+        assertThat(refused.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(count("eval_run")).isEqualTo(1);
+        assertThat(count("task_run WHERE task = 'RECOMMEND_RERUN'")).isZero();
+    }
+
+    @Test
+    void textIsUpTo200Characters() {
+        assertThat(write(RERUN, key(), add("가".repeat(201), true)).status()).isEqualTo(422);
+        assertThat(write(RERUN, key(), add("가".repeat(200), true)).status()).isEqualTo(202);
+    }
+
+    @Test
+    void theSameKeyStartsOneRun() {
+        String key = key();
+        var both =
+                List.of(
+                        CompletableFuture.supplyAsync(() -> write(RERUN, key, add("a", true))),
+                        CompletableFuture.supplyAsync(() -> write(RERUN, key, add("a", true))));
+        var first = both.get(0).join();
+        assertThat(first.status()).isEqualTo(202);
+        assertThat(both.get(1).join().data()).isEqualTo(first.data());
+        // 끝난 뒤에 다시 보내도 처음 결과를 준다
+        finish(first.data().path("evalRunId").asString(), "DONE", "NONE");
+        jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now()").update();
+        assertThat(write(RERUN, key, add("a", true)).data()).isEqualTo(first.data());
+        assertThat(write(RERUN, key, add("b", true)).code()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(count("eval_run")).isEqualTo(2);
+        assertThat(count("task_run WHERE task = 'RECOMMEND_RERUN'")).isEqualTo(1);
+    }
+
+    @Test
+    void onlyTheBuyerOfAnOpenLineMayRerun() {
+        login("P99999", Role.BUYER);
+        assertThat(write(RERUN, key(), add("a", true)).status()).isEqualTo(404);
+        login("P20101", Role.REQUESTER);
+        assertThat(write(RERUN, key(), add("a", true)).status()).isEqualTo(403);
+        login("P20101", Role.BUYER);
+        jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now()").update();
+        assertThat(write(RERUN, key(), add("a", true)).code()).isEqualTo("LINE_CLOSED");
+        assertThat(count("eval_run")).isEqualTo(1);
+    }
+
+    /** 담당자가 쓴 조건을 평가한 업체가 모두 모호하다고 했을 때만 모호하다. 추천되지 않은 업체의 판정도 본다. */
+    @Test
+    void aConditionIsAmbiguousOnlyWhenEveryEvaluatedVendorSaysSo() {
+        String key = "BUYER_x";
+        jdbc.sql(
+                        "UPDATE venfit.eval_run SET criteria = criteria || '[{\"key\": \"BUYER_x\", \"source\": \"BUYER_ADDED\", \"text\": \"빠른 곳\", \"importance\": \"REFERENCE\"}]'")
+                .update();
+        assertThat(ambiguous("빠른 곳")).isFalse();
+        judge(1014, key, "AMBIGUOUS");
+        judge(1014, "STABILITY", "AMBIGUOUS");
+        assertThat(ambiguous("빠른 곳")).isTrue();
+        assertThat(ambiguous("기업 안정성")).isFalse();
+        jdbc.sql(
+                        "UPDATE venfit.eval_candidate SET status = 'EXCLUDED', exclusion_reason = 'REQUIRED_UNKNOWN', rank = NULL, shown_round = NULL WHERE vendor_id = 1001")
+                .update();
+        judge(1001, key, "NO_RESULT");
+        assertThat(ambiguous("빠른 곳")).isFalse();
+    }
+
+    /** 값의 모양마다 규격 조건의 문구가 있다. */
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "{\"specName\":\"재질\",\"categorical\":\"황동\"}|재질 황동",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20}|압력 1~20 bar",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5}|압력 5 bar 이상",
+                "{\"specName\":\"압력\",\"unit\":\"bar\",\"maxValue\":30}|압력 30 bar 이하",
+                "\"φ6\"|φ6"
+            })
+    void specConditionsHaveAText(String value, String text) {
+        jdbc.sql(
+                        "UPDATE venfit.eval_run SET criteria = jsonb_build_array(jsonb_build_object('key', 'SPEC_1', 'source', 'PR_EXTRA', 'value', ?::jsonb))")
+                .param(value)
+                .update();
+        assertThat(texts(SEEDED)).containsExactly(text);
+    }
+
+    private static Map<String, Object> add(String text, boolean required) {
+        return Map.of("conditions", List.of(Map.of("text", text, "isRequired", required)));
+    }
+
+    private static Map<String, Object> remove(String key) {
+        return Map.of("conditions", List.of(), "removeCriterionKeys", List.of(key));
+    }
+
+    private String rerun(Map<String, Object> body) {
+        return write(RERUN, key(), body).data().path("evalRunId").asString();
+    }
+
+    private void finish(String run, String status, String result) {
+        jdbc.sql("UPDATE venfit.eval_run SET status = ?, result = ? WHERE eval_run_id = ?::uuid")
+                .params(status, result, run)
+                .update();
+    }
+
+    private void judge(long vendorId, String key, String unknownReason) {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.eval_judgment (tenant_id, eval_candidate_id, criterion_key, round, verdict, judged_by, unknown_reason, reason, is_final)
+                        SELECT tenant_id, eval_candidate_id, ?, 'FIRST', 'UNKNOWN', 'LLM', ?, '사유', true
+                        FROM venfit.eval_candidate WHERE vendor_id = ?
+                        """)
+                .params(key, unknownReason, vendorId)
+                .update();
+    }
+
+    private JsonNode criteria(String run) {
+        return read(PATH + "?evalRunId=" + UUID.fromString(run))
+                .data()
+                .path("runs")
+                .get(0)
+                .path("criteria");
+    }
+
+    private List<String> texts(String run) {
+        return criteria(run).findValuesAsString("text");
+    }
+
+    private JsonNode criterion(String run, String text) {
+        return criteria(run)
+                .valueStream()
+                .filter(c -> text.equals(c.path("text").asString()))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private boolean ambiguous(String text) {
+        return criterion(SEEDED, text).get("isAmbiguous").asBoolean();
+    }
+}

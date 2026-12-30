@@ -154,7 +154,7 @@ class RunFinishes {
                         FROM venfit.task_run t CROSS JOIN LATERAL (
                             SELECT count(*) AS total, COALESCE(bool_or(k.status = 'RECOMMENDABLE'), false) AS recommended
                             FROM venfit.eval_candidate k WHERE k.eval_run_id = (t.payload ->> 'evalRunId')::uuid) c
-                        WHERE t.task_run_id = ? AND t.task = 'VENDOR_RECOMMEND'
+                        WHERE t.task_run_id = ? AND t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN')
                           AND e.tenant_id = t.tenant_id AND e.eval_run_id = (t.payload ->> 'evalRunId')::uuid
                           AND e.status NOT IN ('DONE', 'FAILED', 'STOPPED')
                         """)

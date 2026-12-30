@@ -84,6 +84,11 @@
 - `DOCUMENTS_BUCKET`에 버킷 이름을 설정하면 S3에 저장하고, 첨부는 5분짜리 서명 URL로 302 응답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
 - 비워 두면 폴더(`venfit.files.dir`, 기본 `/tmp/venfit`)에 저장하고 백엔드가 직접 내려준다. 노트북에서만 쓴다.
 
+## 법령 검색
+
+- `TERM_EMBEDDING_MODEL_ID`에 Bedrock 임베딩 모델을 설정하면 T-19가 `legal_chunk`를 검색한다. 비워 두면 T-19만 503으로 답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
+- `TERM_EMBEDDING_DIMENSION`(기본 1024)은 저장된 벡터와 같아야 하며, 다르면 T-19만 503으로 답한다. 두 값은 `graph-sync`와 같게 둔다.
+
 ## 로그인
 
 회사 로그인 서버(시연: Keycloak, `sso` 레포)로 로그인한다. 브라우저에는 세션 쿠키만 주고, 로그인 토큰은 암호화해 `venfit_auth.login_session`에 둔다.
@@ -129,6 +134,16 @@
 - 같은 `clientMessageId`를 다시 받으면 저장한 답변을 보낸다. 실패한 실행만 같은 `taskRunId`로 다시 시작한다.
 - 마지막 메시지(없으면 대화를 만든 때)에서 90일이 지난 대화는 410 `RETENTION_EXPIRED`다. 이미 받은 답변도 다시 주지 않는다. 구매 담당자의 품목별 대화는 만료하지 않는다.
 - 화면이 연결을 끊어도 답변은 끝까지 받아 저장한다. 답변 도중 에이전트가 실패하면 `turn.completed` 없이 끝난다.
+
+## 견적 추출
+
+등록된 `QUOTE_EXTRACT` 작업을 꺼내 PDF를 Markdown으로 변환(R-05)하고 견적 항목을 추출(R-04)한다. 기본값은 꺼짐이다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `QUOTE_EXTRACT_ENABLED` | `true`면 견적 추출 작업을 실행하고 변환기·추출기를 등록한다. 기본값 `false` |
+| `PDF_CONVERTER_URL` | PDF 변환 서비스 기본 주소(`/convert` 없이). `QUOTE_EXTRACT_ENABLED=true`일 때 필요하다 |
+| `PDF_CONVERTER_TOKEN_FILE` | PDF 변환 전용 서비스 계정 토큰 경로(`AGENT_API_TOKEN_FILE`과 별도). 호출할 때마다 다시 읽는다 |
 
 ## 도구 API
 

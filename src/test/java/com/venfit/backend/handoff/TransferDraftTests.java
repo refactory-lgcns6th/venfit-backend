@@ -36,6 +36,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -44,6 +45,7 @@ class TransferDraftTests {
 
     static HttpServer server;
     static final Map<String, Boolean> REGISTERED = new ConcurrentHashMap<>();
+    static final Map<String, String> SUPPLIERS_BY_NUMBER = new ConcurrentHashMap<>();
     static volatile boolean failSupplierLookup;
     static volatile boolean failPrLookup;
     static volatile boolean prReady = true;
@@ -51,6 +53,7 @@ class TransferDraftTests {
     static volatile boolean requireRfqNo = true;
     static volatile String omitPreflight;
     static final AtomicInteger preflightCalls = new AtomicInteger();
+    static final AtomicInteger supplierCalls = new AtomicInteger();
     static volatile Runnable onSupplierLookup;
 
     @DynamicPropertySource
@@ -66,6 +69,7 @@ class TransferDraftTests {
         server.createContext(
                 "/erp/v1/suppliers",
                 ex -> {
+                    supplierCalls.incrementAndGet();
                     Runnable hook = onSupplierLookup;
                     if (hook != null) {
                         onSupplierLookup = null;
@@ -82,11 +86,15 @@ class TransferDraftTests {
                         return;
                     }
                     String q = ex.getRequestURI().getRawQuery();
+                    String path = ex.getRequestURI().getPath();
                     String code =
-                            q != null && q.startsWith("supplierCode=")
-                                    ? q.substring("supplierCode=".length())
-                                    : "";
-                    boolean reg = REGISTERED.getOrDefault(code, true);
+                            path.startsWith("/erp/v1/suppliers/")
+                                    ? SUPPLIERS_BY_NUMBER.getOrDefault(
+                                            path.substring("/erp/v1/suppliers/".length()), "")
+                                    : q != null && q.startsWith("supplierCode=")
+                                            ? q.substring("supplierCode=".length())
+                                            : "";
+                    boolean reg = !code.isEmpty() && REGISTERED.getOrDefault(code, true);
                     String body =
                             "{\"data\":{\"supplierCode\":\""
                                     + code
@@ -188,6 +196,7 @@ class TransferDraftTests {
     @BeforeEach
     void reset() {
         REGISTERED.clear();
+        SUPPLIERS_BY_NUMBER.clear();
         failSupplierLookup = false;
         failPrLookup = false;
         prReady = true;
@@ -195,6 +204,7 @@ class TransferDraftTests {
         requireRfqNo = true;
         omitPreflight = null;
         preflightCalls.set(0);
+        supplierCalls.set(0);
         onSupplierLookup = null;
         TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
     }
@@ -380,7 +390,9 @@ class TransferDraftTests {
     void u129PatchesExclusionsPreservesAcrossT22RestoresOnEmptyChecksErrorsAuthAndConcurrency()
             throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // If-Match 불일치 -> 409 VERSION_MISMATCH
         var excludeV01 =
@@ -462,7 +474,9 @@ class TransferDraftTests {
         assertThat(hashV2).isNotEqualTo(v1.payloadHash());
 
         // T-22를 다시 불러도 담당자가 뺀 V01을 되살리지 않는다.
-        var afterT22 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var afterT22 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         assertThat(afterT22.versionNo()).isEqualTo(2);
         assertThat(afterT22.targets()).hasSize(2);
         assertThat(afterT22.excluded())
@@ -532,6 +546,55 @@ class TransferDraftTests {
                 .andExpect(status().isForbidden());
     }
 
+    /** ERP를 부르는 사이에 닫힌 행도 막는다. 보류는 수정을 허용하고 U-131에서 막는다. */
+    @Test
+    void u129RefusesClosedOrDeletedLineWithoutNewVersionButAllowsHold() {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var req =
+                new TransferDrafts.PatchDraftRequest(
+                        List.of(new TransferDrafts.BuyerExclusion(setup.rv01(), "거래 조건 재검토")));
+        String close = "UPDATE venfit.purchase_request_line SET closed_at = now()";
+
+        for (String[] change :
+                List.of(
+                        new String[] {
+                            close, "UPDATE venfit.purchase_request_line SET closed_at = NULL"
+                        },
+                        new String[] {
+                            "UPDATE venfit.purchase_request SET deleted_at = now()",
+                            "UPDATE venfit.purchase_request SET deleted_at = NULL"
+                        })) {
+            jdbc.sql(change[0]).update();
+            assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("LINE_CLOSED");
+            jdbc.sql(change[1]).update();
+        }
+        // ERP 삭제를 반영할 때처럼 묶음도 함께 닫는다. 읽는 사이에 닫힌 경우와 이미 닫힌 경우 모두 LINE_CLOSED가 먼저다
+        onSupplierLookup =
+                () -> {
+                    jdbc.sql(close).update();
+                    jdbc.sql("UPDATE venfit.draft SET status = 'CLOSED'").update();
+                };
+        assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("LINE_CLOSED");
+        assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("LINE_CLOSED");
+        assertThat(versions(v1.draftId())).isOne();
+
+        jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = NULL").update();
+        jdbc.sql("UPDATE venfit.draft SET status = 'APPROVAL_WAIT'").update();
+        jdbc.sql(HandoffTests.HOLD_LINE).update();
+        assertThat(patchOrCode(v1.draftId(), v1.payloadHash(), req)).isEqualTo("OK");
+        assertThat(versions(v1.draftId())).isEqualTo(2);
+    }
+
+    private int versions(UUID draftId) {
+        return jdbc.sql("SELECT count(*) FROM venfit.draft_version WHERE draft_id = ?")
+                .param(draftId)
+                .query(Integer.class)
+                .single();
+    }
+
     private String patchOrCode(UUID draftId, String ifMatch, TransferDrafts.PatchDraftRequest req) {
         try {
             transferDrafts.patchForBuyer(draftId, ifMatch, req);
@@ -548,7 +611,9 @@ class TransferDraftTests {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
         // V01 미등록으로 1차 묶음 생성(V14, V16만 대상)
         REGISTERED.put("V01", false);
-        var firstDraft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var firstDraft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // 선정 전 -> 409 NOT_SELECTED
         var addV01 = new TransferDrafts.CreateAdditionalDraftRequest(List.of(setup.rv01()));
@@ -823,7 +888,8 @@ class TransferDraftTests {
     @Test
     void t22AfterSelectionReturns409AlreadySelectedEvenWhenDraftIsApprovalWait() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        transferDrafts.prepareForTool(
+                HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         jdbc.sql(
                         """
@@ -847,7 +913,9 @@ class TransferDraftTests {
     @Test
     void overlappingT22AndU129FailsWithVersionMismatchAndNeverRevivesBuyerExclusion() {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // 1) T-22가 v1을 읽고 A-05 조회 중일 때 U-129가 V01을 제외해 v2로 올리면 T-22는 409 VERSION_MISMATCH
         onSupplierLookup =
@@ -860,7 +928,10 @@ class TransferDraftTests {
                                                 new TransferDrafts.BuyerExclusion(
                                                         setup.rv01(), "제외"))));
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
-                        transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE))
+                        transferDrafts.prepareForTool(
+                                HandoffFixtures.TOOL_RUN,
+                                HandoffFixtures.LINE,
+                                HandoffFixtures.LINE))
                 .isInstanceOfSatisfying(
                         ApiException.class,
                         e ->
@@ -894,7 +965,11 @@ class TransferDraftTests {
                 .param(setup.rv16())
                 .update();
         onSupplierLookup =
-                () -> transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+                () ->
+                        transferDrafts.prepareForTool(
+                                HandoffFixtures.TOOL_RUN,
+                                HandoffFixtures.LINE,
+                                HandoffFixtures.LINE);
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
                         transferDrafts.patchForBuyer(
                                 v1.draftId(),
@@ -910,11 +985,234 @@ class TransferDraftTests {
     }
 
     @Test
+    void u130RetriesSameKeyAfterErpRegistrationAndReplaysWithoutErp() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        String key = UUID.randomUUID().toString();
+
+        createAdditional(key, setup.rv01())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("VENDOR_NOT_REGISTERED"));
+        assertThat(codeMappings("V01")).isEmpty();
+        assertThat(additionalDraftCount()).isZero();
+        assertThat(supplierCalls.get()).isEqualTo(1);
+        assertThat(preflightCalls.get()).isZero();
+
+        SUPPLIERS_BY_NUMBER.put("0000001001", "V01");
+        String response =
+                createAdditional(key, setup.rv01())
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.targets[0].erpVendorCode").value("V01"))
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        assertThat(codeMappings("V01"))
+                .containsExactly(
+                        Map.of(
+                                "status",
+                                "CONFIRMED",
+                                "confirmed_by",
+                                "SYSTEM",
+                                "vendor_id",
+                                1001L));
+        assertThat(additionalDraftCount()).isEqualTo(1);
+        assertThat(supplierCalls.get()).isEqualTo(2);
+        assertThat(preflightCalls.get()).isEqualTo(1);
+
+        createAdditional(key, setup.rv01())
+                .andExpect(status().isOk())
+                .andExpect(
+                        jsonPath("$.data.draftId")
+                                .value(
+                                        json.readTree(response)
+                                                .path("data")
+                                                .path("draftId")
+                                                .asString()));
+        assertThat(supplierCalls.get()).isEqualTo(2);
+        assertThat(preflightCalls.get()).isEqualTo(1);
+        assertThat(additionalDraftCount()).isEqualTo(1);
+    }
+
+    @Test
+    void u130BusinessNumberLookupFailureLeavesNoMappingOrDraft() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        failSupplierLookup = true;
+
+        createAdditional(UUID.randomUUID().toString(), setup.rv01())
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
+        assertThat(codeMappings("V01")).isEmpty();
+        assertThat(additionalDraftCount()).isZero();
+        assertThat(preflightCalls.get()).isZero();
+    }
+
+    @Test
+    void u130MissingBusinessNumberSkipsErpAndLeavesNoMappingOrDraft() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        jdbc.sql("DELETE FROM common_mirror.business_registration WHERE vendor_id = 1001").update();
+
+        createAdditional(UUID.randomUUID().toString(), setup.rv01())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("VENDOR_NOT_REGISTERED"));
+        assertThat(codeMappings("V01")).isEmpty();
+        assertThat(additionalDraftCount()).isZero();
+        assertThat(supplierCalls.get()).isZero();
+        assertThat(preflightCalls.get()).isZero();
+    }
+
+    @Test
+    void u130UnverifiedBusinessNumberLeavesCandidateWithoutDraft() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        jdbc.sql(
+                        """
+                        UPDATE venfit.rfq_vendor
+                        SET eval_candidate_id = (SELECT eval_candidate_id FROM venfit.eval_candidate WHERE vendor_id = 1014)
+                        WHERE rfq_vendor_id = ?\
+                        """)
+                .param(setup.rv01())
+                .update();
+        SUPPLIERS_BY_NUMBER.put("0000001014", "ERP-NEW");
+
+        createAdditional(UUID.randomUUID().toString(), setup.rv01())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("VENDOR_NOT_REGISTERED"));
+        assertThat(codeMappings("ERP-NEW"))
+                .singleElement()
+                .satisfies(mapping -> {
+                    assertThat(mapping.get("status")).isEqualTo("CANDIDATE");
+                    assertThat(mapping.get("confirmed_by")).isNull();
+                    assertThat(mapping.get("vendor_id")).isNull();
+                });
+        assertThat(additionalDraftCount()).isZero();
+        assertThat(preflightCalls.get()).isZero();
+    }
+
+    @Test
+    void u130CodeConfirmedForAnotherVendorRollsBackOtherRegistration() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.tenant_code_map (tenant_id, map_kind, source_key, vendor_id, status, confirmed_by, confirmed_at)
+                        VALUES (?, 'ERP_VENDOR_CODE', 'V16', 1014, 'CONFIRMED', 'P20101', now())\
+                        """)
+                .param(HandoffFixtures.TENANT)
+                .update();
+        SUPPLIERS_BY_NUMBER.put("0000001001", "V01");
+        SUPPLIERS_BY_NUMBER.put("0000001016", "V16");
+
+        createAdditional(UUID.randomUUID().toString(), setup.rv01(), setup.rv16())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("VENDOR_NOT_REGISTERED"));
+        assertThat(codeMappings("V16"))
+                .containsExactly(
+                        Map.of(
+                                "status",
+                                "CONFIRMED",
+                                "confirmed_by",
+                                "P20101",
+                                "vendor_id",
+                                1014L));
+        assertThat(codeMappings("V01")).isEmpty();
+        assertThat(additionalDraftCount()).isZero();
+        assertThat(preflightCalls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void u130KeepsTheCodeTheBuyerConfirmedDuringTheLookup() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        SUPPLIERS_BY_NUMBER.put("0000001001", "V01");
+        String key = UUID.randomUUID().toString();
+        onSupplierLookup =
+                () ->
+                        jdbc.sql(
+                                        """
+                                        INSERT INTO venfit.tenant_code_map (tenant_id, map_kind, source_key, vendor_id, status, confirmed_by, confirmed_at)
+                                        VALUES (?, 'ERP_VENDOR_CODE', 'BUYER-CODE', 1001, 'CONFIRMED', 'P20101', now())\
+                                        """)
+                                .param(HandoffFixtures.TENANT)
+                                .update();
+
+        createAdditional(key, setup.rv01())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("VENDOR_NOT_REGISTERED"));
+        assertThat(codeMappings("V01")).isEmpty();
+        assertThat(additionalDraftCount()).isZero();
+
+        createAdditional(key, setup.rv01())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.targets[0].erpVendorCode").value("BUYER-CODE"));
+        assertThat(codeMappings("V01")).isEmpty();
+    }
+
+    @Test
+    void u130RejectedPreflightLeavesBothVendorsUnmapped() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        SUPPLIERS_BY_NUMBER.put("0000001001", "V01");
+        SUPPLIERS_BY_NUMBER.put("0000001016", "V16");
+        jdbc.sql("UPDATE venfit.rfq_vendor SET erp_rfq_no = NULL WHERE rfq_vendor_id = ?")
+                .param(setup.rv16())
+                .update();
+
+        createAdditional(UUID.randomUUID().toString(), setup.rv01(), setup.rv16())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("ERP_NOT_READY"))
+                .andExpect(jsonPath("$.error.details[0]").value("RFQ_NOT_PUBLISHED"));
+        assertThat(codeMappings("V01")).isEmpty();
+        assertThat(codeMappings("V16")).isEmpty();
+        assertThat(additionalDraftCount()).isZero();
+        assertThat(supplierCalls.get()).isEqualTo(2);
+        assertThat(preflightCalls.get()).isEqualTo(1);
+    }
+
+    private HandoffFixtures.ReadySetup selectWithUnmappedVendors() {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        jdbc.sql("DELETE FROM venfit.tenant_code_map WHERE source_key IN ('V01', 'V16')").update();
+        jdbc.sql(
+                        """
+                        UPDATE venfit.quote_comparison
+                        SET status = 'CONFIRMED', selected_rfq_vendor_id = ?, selected_quote_id = ?,
+                            selection_reason = '선정', selected_by = 'P20101', selected_at = now()
+                        WHERE quote_comparison_id = ?\
+                        """)
+                .params(setup.rv14(), setup.q14(), setup.finalReviewId())
+                .update();
+        return setup;
+    }
+
+    private ResultActions createAdditional(String key, UUID... vendors) throws Exception {
+        return mvc.perform(
+                post(
+                                "/api/v1/purchase-request-lines/{id}/erp-transfer-drafts",
+                                HandoffFixtures.LINE)
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                json.writeValueAsString(
+                                        new TransferDrafts.CreateAdditionalDraftRequest(
+                                                List.of(vendors)))));
+    }
+
+    private List<Map<String, Object>> codeMappings(String code) {
+        return jdbc.sql(
+                        "SELECT status, confirmed_by, vendor_id FROM venfit.tenant_code_map WHERE source_key = ?")
+                .param(code)
+                .query()
+                .listOfRows();
+    }
+
+    private long additionalDraftCount() {
+        return jdbc.sql("SELECT count(*) FROM venfit.draft WHERE kind = 'ERP_TRANSFER'")
+                .query(Long.class)
+                .single();
+    }
+
+    @Test
     void u130SameKeyWithDifferentVendorOrderReturnsFirstResult() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
         REGISTERED.put("V01", false);
         REGISTERED.put("V16", false);
-        var firstDraft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var firstDraft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         jdbc.sql(
                         """
@@ -977,7 +1275,10 @@ class TransferDraftTests {
         HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
         omitPreflight = "V16";
         assertThatThrownBy(() ->
-                        transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE))
+                        transferDrafts.prepareForTool(
+                                HandoffFixtures.TOOL_RUN,
+                                HandoffFixtures.LINE,
+                                HandoffFixtures.LINE))
                 .isInstanceOfSatisfying(
                         ApiException.class,
                         e -> assertThat(e.code()).isEqualTo(ErrorCode.ERP_UNAVAILABLE));
@@ -993,7 +1294,9 @@ class TransferDraftTests {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
         // T-22: 후보 3건 모두에 대해 preflight 배치 1회 호출(N+1 없음)
         preflightCalls.set(0);
-        var v1 = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var v1 =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         assertThat(v1.targets()).hasSize(3);
         assertThat(preflightCalls.get()).isEqualTo(1);
 

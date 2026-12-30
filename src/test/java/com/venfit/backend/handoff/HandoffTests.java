@@ -56,7 +56,7 @@ class HandoffTests {
     static final String KEY_2 = "00000000000000000000000000000002";
     static final String KEY_3 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-    private static final String HOLD_LINE =
+    static final String HOLD_LINE =
             """
             INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind)
             SELECT tenant_id, purchase_request_id, purchase_request_line_id, 'HOLD', 'USER' FROM venfit.purchase_request_line LIMIT 1\
@@ -246,7 +246,9 @@ class HandoffTests {
     @Test
     void a07PayloadNeverContainsSelectionReasonOrRankAndRecordsWorkHistory() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         String secretReason = "UNIQUE_SELECTION_REASON_MARKER_9981";
         var req =
@@ -298,7 +300,9 @@ class HandoffTests {
     @Test
     void concurrentSameKeyNewKeyAndDifferentVendorsSendA07OnceAndSelectOnce() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         var req1 =
                 new Handoffs.SelectRequest(
@@ -353,7 +357,9 @@ class HandoffTests {
     @Test
     void erpNotReadyReturns409AndSavesZeroRows() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         prReady = false;
 
         var req =
@@ -385,7 +391,9 @@ class HandoffTests {
     @Test
     void lineDeletedInErpBlocksSelectionAndReapprovalButOtherLinesDoNot() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         var req =
                 new Handoffs.SelectRequest(
                         setup.finalReviewId(),
@@ -434,7 +442,9 @@ class HandoffTests {
     @Test
     void fallbackReviewIsAcknowledgedOnceBeforeSelection() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         jdbc.sql(
                         """
                         WITH t AS (
@@ -518,7 +528,9 @@ class HandoffTests {
     void unreadNewerReplyBlocksSelectionAndDispatchAndIsExcludedFromDraft(String newerStatus)
             throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         var body =
                 json.writeValueAsString(
                         new Handoffs.SelectRequest(
@@ -534,7 +546,7 @@ class HandoffTests {
                                 jdbc.sql(
                                                 """
                                                 INSERT INTO venfit.mail_message (tenant_id, direction, mailbox_id, message_id, rfq_vendor_id, sender, received_at, process_status)
-                                                SELECT tenant_id, 'IN', mailbox_id, ?, rfq_vendor_id, sender, now(), 'LINKED'
+                                                SELECT tenant_id, 'IN', mailbox_id, ?, rfq_vendor_id, sender, received_at + interval '1 second', 'LINKED'
                                                 FROM venfit.mail_message WHERE mail_message_id = (SELECT mail_message_id FROM venfit.quote WHERE quote_id = ?)\
                                                 """)
                                         .params("<" + UUID.randomUUID() + "@t>", setup.q14())
@@ -562,7 +574,10 @@ class HandoffTests {
                 .andExpect(jsonPath("$.error.code").value("REVIEW_VERSION_STALE"));
         assertThat(
                         transferDrafts
-                                .prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE)
+                                .prepareForTool(
+                                        HandoffFixtures.TOOL_RUN,
+                                        HandoffFixtures.LINE,
+                                        HandoffFixtures.LINE)
                                 .excluded())
                 .extracting(
                         TransferDrafts.ExcludedItem::rfqVendorId,
@@ -578,7 +593,9 @@ class HandoffTests {
                         "DELETE FROM venfit.mail_message WHERE rfq_vendor_id = ? AND direction = 'IN' AND reply_type IS NULL")
                 .param(setup.rv14())
                 .update();
-        var again = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var again =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         afterApproval(reply);
         mvc.perform(
                         post(
@@ -603,7 +620,9 @@ class HandoffTests {
     @Test
     void newQuoteAfterT22Returns409AndTamperedContentAfterApprovalSendsZeroA07() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // 1) T-22 뒤에 V14 새 견적판 도착 -> U-096 409 REVIEW_VERSION_STALE
         UUID q14New =
@@ -690,7 +709,9 @@ class HandoffTests {
             })
     void requestDeletedOrHeldRightAfterApprovalIsNotSent(String change) throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         afterApproval(() -> jdbc.sql(change).update());
         mvc.perform(
                         post(
@@ -715,7 +736,9 @@ class HandoffTests {
     @Test
     void heldLineIsNotSelectedUntilResumedAndCommonWaitIsNotAHold() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         var req =
                 new Handoffs.SelectRequest(
                         setup.finalReviewId(),
@@ -744,7 +767,10 @@ class HandoffTests {
         jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = NULL").update();
         assertThat(
                         transferDrafts
-                                .prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE)
+                                .prepareForTool(
+                                        HandoffFixtures.TOOL_RUN,
+                                        HandoffFixtures.LINE,
+                                        HandoffFixtures.LINE)
                                 .targets())
                 .hasSize(3);
     }
@@ -752,7 +778,9 @@ class HandoffTests {
     @Test
     void keyUsedForAnotherLineIsAConflict() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         jdbc.sql(
                         """
                         INSERT INTO venfit.purchase_request_line SELECT (jsonb_populate_record(l, '{"purchase_request_line_id":"00000000-0000-0000-0000-0000000000ff","line_no":99,"erp_line_ref":"00099"}')).*
@@ -788,7 +816,9 @@ class HandoffTests {
         REGISTERED.put("V01", false);
         REGISTERED.put("V16", false);
 
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         assertThat(draft.targets()).isEmpty();
         assertThat(draft.excluded()).hasSize(3);
 
@@ -817,7 +847,10 @@ class HandoffTests {
         assertThat(count("handoff_receipt")).isZero();
         // 끝난 묶음·선정 완료 뒤에 새 묶음을 만들지 않는다
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
-                        transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE))
+                        transferDrafts.prepareForTool(
+                                HandoffFixtures.TOOL_RUN,
+                                HandoffFixtures.LINE,
+                                HandoffFixtures.LINE))
                 .isInstanceOfSatisfying(
                         ApiException.class,
                         e -> assertThat(e.code()).isEqualTo(ErrorCode.ALREADY_SELECTED));
@@ -826,7 +859,9 @@ class HandoffTests {
     @Test
     void connectionDropLeavesAllReceiptsUnknownWithoutResending() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         dropOnSend = true;
 
         var req =
@@ -855,7 +890,9 @@ class HandoffTests {
     @Test
     void refusedTokenLeavesReceiptsFailedNotUnknown() throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         refuseToken = true;
 
         var req =
@@ -921,7 +958,9 @@ class HandoffTests {
     void u131ReapprovesSelectedDraftWithoutTouchingSelectionAndHandlesReplayConflictAndConcurrency()
             throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // 선정 전이면 409 NOT_SELECTED
         var req = new Handoffs.ReapproveRequest(draft.versionNo(), draft.payloadHash());
@@ -1026,7 +1065,9 @@ class HandoffTests {
     void u131BlocksStatusErrorsStaleOrTamperedContentUnresolvedOrDuplicateQuoteAndChecksAuth()
             throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         jdbc.sql(
                         """
                         UPDATE venfit.quote_comparison
@@ -1249,7 +1290,9 @@ class HandoffTests {
         REGISTERED.put("V14", false);
         REGISTERED.put("V01", false);
         REGISTERED.put("V16", false);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         jdbc.sql(
                         """
                         UPDATE venfit.quote_comparison
@@ -1289,7 +1332,9 @@ class HandoffTests {
             u099RevokesRejectedOrUnstartedApprovalRecordsRequestWhenInProgressAndHandlesErrorsAndConcurrency()
                     throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
 
         // 사유 누락 -> 422 REASON_REQUIRED
         mvc.perform(
@@ -1464,7 +1509,9 @@ class HandoffTests {
     void u131BlocksMissingOrMismatchedPreviousAcrossDraftsBeforeSaveAndBeforeDispatch()
             throws Exception {
         var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
-        var draft = transferDrafts.prepareForTool(HandoffFixtures.LINE, HandoffFixtures.LINE);
+        var draft =
+                transferDrafts.prepareForTool(
+                        HandoffFixtures.TOOL_RUN, HandoffFixtures.LINE, HandoffFixtures.LINE);
         jdbc.sql(
                         """
                         UPDATE venfit.quote_comparison

@@ -368,7 +368,7 @@ class PrSubmissions {
         return tx.execute(status -> {
             Request snapshot = owned(id, requester, true);
             if (buyer != null) {
-                fillBuyer(snapshot, buyer);
+                fillBuyer(jdbc, access.tenantId(), id, buyer);
             }
             Check check = check(snapshot);
             var registered =
@@ -392,19 +392,18 @@ class PrSubmissions {
         });
     }
 
-    /** 등록할 때 알지 못한 담당 구매자만 채운다. 등록 이벤트가 이미 처리됐을 수 있어 빠진 품목별 대화도 만든다. */
-    private void fillBuyer(Request request, String buyer) {
+    /** 등록할 때 알지 못한 담당 구매자만 채운다. 등록 이벤트가 이미 처리됐을 수 있어 빠진 품목별 대화와 알림도 만든다. 트랜잭션에서 부른다. */
+    static void fillBuyer(JdbcClient jdbc, UUID tenant, UUID purchaseRequestId, String buyer) {
         int filled =
                 jdbc.sql(
                                 """
                                 UPDATE venfit.purchase_request SET buyer_emp_no = ?, updated_at = now()
                                 WHERE tenant_id = ? AND purchase_request_id = ? AND status = 'REGISTERED' AND buyer_emp_no IS NULL
                                 """)
-                        .params(buyer, access.tenantId(), request.purchaseRequestId())
+                        .params(buyer, tenant, purchaseRequestId)
                         .update();
         if (filled == 1) {
-            PrRegisteredWorkflow.openBuyerConversations(
-                    jdbc, access.tenantId(), request.purchaseRequestId());
+            PrRegisteredWorkflow.openBuyerConversations(jdbc, tenant, purchaseRequestId);
         }
     }
 
@@ -486,7 +485,7 @@ class PrSubmissions {
         }
     }
 
-    private static String buyer(PrDetail detail, String prNo) {
+    static String buyer(PrDetail detail, String prNo) {
         return detail != null
                         && detail.prNo() != null
                         && detail.prNo().equals(prNo)
@@ -678,7 +677,7 @@ class PrSubmissions {
     private String requester() {
         var user = access.currentUser();
         if (!user.roles().contains(Role.REQUESTER)) {
-            throw RfqLines.notFound();
+            throw new ApiException(ErrorCode.FORBIDDEN, "구매 요청자만 할 수 있습니다.");
         }
         return user.empNo();
     }

@@ -6,9 +6,11 @@ import com.venfit.backend.rfq.ReplyCollector;
 import com.venfit.backend.rfq.RfqLines;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 /** U-034 승인 대기 목록. 무엇을 승인할 수 있는지는 U-021의 nextActions와 같은 조건을 쓴다. */
 @Service
@@ -97,11 +99,47 @@ class Approvals {
             Instant dueAt,
             Instant createdAt) {}
 
+    /** 정렬에 쓰는 세 값. 쪽을 넘기는 사이 기한이 바뀌어도 빠지는 항목이 없게 조회한 때의 값을 담는다. 기한이 없으면 비워 둔다. */
+    private record Cursor(String dueAt, String createdAt, UUID draftId) {
+
+        static Cursor of(Approval last) {
+            return new Cursor(
+                    last.dueAt() == null ? "" : last.dueAt().toString(),
+                    last.createdAt().toString(),
+                    last.draftId());
+        }
+
+        static Cursor parse(String value) {
+            try {
+                String[] parts = value.split("_", 3);
+                return new Cursor(
+                        parts[0].isEmpty() ? null : time(parts[0]),
+                        time(parts[1]),
+                        UUID.fromString(parts[2]));
+            } catch (DateTimeParseException
+                    | IllegalArgumentException
+                    | ArrayIndexOutOfBoundsException e) {
+                throw PurchaseRequestDetails.invalid("cursor");
+            }
+        }
+
+        private static String time(String value) {
+            return PurchaseRequestDetails.timestamp("cursor", Instant.parse(value));
+        }
+
+        @Override
+        public String toString() {
+            return dueAt + "_" + createdAt + "_" + draftId;
+        }
+    }
+
     /** 담당자 본인의 것을 기한이 이른 순서로 준다. 기한이 없으면 뒤에 둔다. */
-    Page<Approval> list(Type type, UUID cursor, Integer limit) {
+    Page<Approval> list(Type type, String cursor, Integer limit) {
         String buyer = lines.buyer();
         int size = Page.limit(limit);
         String kind = type == null ? null : type.name();
+        Cursor after = StringUtils.hasText(cursor) ? Cursor.parse(cursor) : null;
+        UUID afterId = after == null ? null : after.draftId();
         var rows =
                 jdbc.sql(
                                 "WITH line AS ("
@@ -113,14 +151,8 @@ class Approvals {
                                         SELECT w.*, CASE WHEN w.vendor_id IS NOT NULL THEN COALESCE(m.vendor_name, w.vendor_id::text) END AS vendor_name
                                         FROM waiting w LEFT JOIN common_mirror.vendor m ON m.vendor_id = w.vendor_id
                                         WHERE (?::text IS NULL OR w.kind = ?)
-                                          AND (?::uuid IS NULL OR (COALESCE(w.due_at, 'infinity'), w.created_at, w.draft_id) > (
-                                              SELECT COALESCE(\
-                                        """
-                                        + DUE
-                                        + """
-                                        , 'infinity'), d.created_at, d.draft_id
-                                              FROM venfit.draft d LEFT JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = d.rfq_vendor_id
-                                              WHERE d.draft_id = ? AND d.tenant_id = ?))
+                                          AND (?::uuid IS NULL OR (COALESCE(w.due_at, 'infinity'), w.created_at, w.draft_id)
+                                              > (COALESCE(?::timestamptz, 'infinity'), ?::timestamptz, ?::uuid))
                                         ORDER BY COALESCE(w.due_at, 'infinity'), w.created_at, w.draft_id LIMIT ?\
                                         """)
                         .params(
@@ -128,9 +160,10 @@ class Approvals {
                                 buyer,
                                 kind,
                                 kind,
-                                cursor,
-                                cursor,
-                                access.tenantId(),
+                                afterId,
+                                after == null ? null : after.dueAt(),
+                                after == null ? null : after.createdAt(),
+                                afterId,
                                 size + 1)
                         .query((rs, i) -> {
                             var due = rs.getObject("due_at", OffsetDateTime.class);
@@ -146,6 +179,6 @@ class Approvals {
                                     rs.getObject("created_at", OffsetDateTime.class).toInstant());
                         })
                         .list();
-        return Page.of(rows, size, Approval::draftId);
+        return Page.of(rows, size, Cursor::of);
     }
 }

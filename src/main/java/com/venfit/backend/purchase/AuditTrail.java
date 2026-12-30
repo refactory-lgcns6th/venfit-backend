@@ -7,6 +7,8 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Page;
+import com.venfit.backend.common.ToolCallers;
+import com.venfit.backend.common.ToolCallers.Agent;
 import com.venfit.backend.rfq.RfqLines;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -15,10 +17,11 @@ import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 구매요청의 업무 기록(U-023). */
+/** 구매요청의 업무 기록(U-023, T-26). */
 @RestController
 class AuditTrail {
 
@@ -107,10 +110,14 @@ class AuditTrail {
 
     private final Access access;
     private final JdbcClient jdbc;
+    private final RfqLines lines;
+    private final PurchaseRequestDetails details;
 
-    AuditTrail(Access access, JdbcClient jdbc) {
+    AuditTrail(Access access, JdbcClient jdbc, RfqLines lines, PurchaseRequestDetails details) {
         this.access = access;
         this.jdbc = jdbc;
+        this.lines = lines;
+        this.details = details;
     }
 
     private record Row(
@@ -141,6 +148,57 @@ class AuditTrail {
             String toStatus,
             @JsonRawValue String detail) {}
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record ToolEntry(
+            OffsetDateTime createdAt,
+            String kind,
+            String actorKind,
+            String actor,
+            String targetType,
+            UUID targetId,
+            @JsonRawValue String detail) {}
+
+    /** stage는 추천이 끝나기 전이면 null이다. */
+    record LineRecords(
+            PurchaseRequestDetails.Stage stage, boolean onHold, List<ToolEntry> records) {}
+
+    /** 품목행 하나를 주지만 기록은 쪽으로 나눈다. */
+    record ToolPage(LineRecords data, Page.Meta meta) {}
+
+    /** T-26. 요청자 오케스트레이터는 도구 앞단이 요청자 권한을 확인할 수 있게 되면 연다. */
+    @ToolCallers({Agent.BUYER, Agent.QUOTATION, Agent.NEGOTIATION})
+    @GetMapping("/tools/v1/purchase-request-lines/{purchaseRequestLineId}/work-records")
+    ToolPage forAgent(
+            @RequestHeader("X-Pr-Line-Id") UUID headerLineId,
+            @PathVariable UUID purchaseRequestLineId,
+            @RequestParam(required = false) String kind,
+            @RequestParam(required = false) Long cursor,
+            @RequestParam(required = false) Integer limit) {
+        RfqLines.requireSameLine(headerLineId, purchaseRequestLineId);
+        boolean held = lines.get(purchaseRequestLineId).held();
+        UUID request =
+                jdbc.sql(
+                                "SELECT purchase_request_id FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_line_id = ?")
+                        .params(access.tenantId(), purchaseRequestLineId)
+                        .query(UUID.class)
+                        .single();
+        var page = rows(request, purchaseRequestLineId, kind, cursor, limit);
+        var records =
+                page.data().stream()
+                        .map(r ->
+                                new ToolEntry(
+                                        r.createdAt(),
+                                        r.kind(),
+                                        r.actorKind(),
+                                        r.actor(),
+                                        r.targetType(),
+                                        r.targetId(),
+                                        r.detail()))
+                        .toList();
+        return new ToolPage(
+                new LineRecords(details.stage(purchaseRequestLineId), held, records), page.meta());
+    }
+
     /** U-023. 최신순. 품목행으로 걸러도 구매요청 전체의 기록은 그 품목행에도 적용되므로 함께 준다. */
     @GetMapping("/api/v1/purchase-requests/{purchaseRequestId}/audit-trail")
     Page<Entry> list(
@@ -150,6 +208,16 @@ class AuditTrail {
             @RequestParam(required = false) Long cursor,
             @RequestParam(required = false) Integer limit) {
         requireReadable(purchaseRequestId, purchaseRequestLineId);
+        var page = rows(purchaseRequestId, purchaseRequestLineId, kind, cursor, limit);
+        return new Page<>(page.data().stream().map(AuditTrail::entry).toList(), page.meta());
+    }
+
+    private Page<Row> rows(
+            UUID purchaseRequestId,
+            UUID purchaseRequestLineId,
+            String kind,
+            Long cursor,
+            Integer limit) {
         String wanted = kind == null || kind.isBlank() ? null : kind.strip();
         if (wanted != null && !KINDS.contains(wanted)) {
             throw new ApiException(ErrorCode.INVALID_QUERY, "지원하지 않는 kind입니다.", List.of("kind"));
@@ -179,8 +247,7 @@ class AuditTrail {
                         .param("limit", size + 1)
                         .query(Row.class)
                         .list();
-        var page = Page.of(rows, size, Row::id);
-        return new Page<>(page.data().stream().map(AuditTrail::entry).toList(), page.meta());
+        return Page.of(rows, size, Row::id);
     }
 
     private static Entry entry(Row row) {

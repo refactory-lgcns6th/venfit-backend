@@ -59,28 +59,39 @@ public class QuoteComparisons {
      * 뒤에 온 회신을 아직 확정하지 못했거나 금액·납기가 빠졌으면 앞 견적으로 돌아가지 않는다. 그 업체의 비교와 ERP 반영만 보류한다(QTE-01). 견적의 별칭은
      * q다.
      */
-    public static final String LATEST_SETTLED =
-            " "
-                    + """
-                    NOT EXISTS (SELECT 1 FROM venfit.quote n
-                                  JOIN venfit.mail_message nm ON nm.mail_message_id = n.mail_message_id
+    public static final String LATEST_SETTLED = latestSettled("false");
+
+    /** LATEST_SETTLED와 같지만, 뒤에 온 견적(별칭 n) 중 reviewed인 것은 확인이 끝난 것으로 본다. */
+    public static String latestSettled(String reviewed) {
+        return " "
+                + """
+                NOT EXISTS (SELECT 1 FROM venfit.quote n
+                              JOIN venfit.mail_message nm ON nm.mail_message_id = n.mail_message_id
+                              JOIN venfit.mail_message qm ON qm.mail_message_id = q.mail_message_id
+                            WHERE n.rfq_vendor_id = q.rfq_vendor_id AND n.quote_id <> q.quote_id
+                              AND n.status IN ('REVIEWING', 'EXTRACT_FAILED', 'VERSION_CONFIRM_WAIT', 'INCOMPLETE')
+                              AND nm.received_at >= qm.received_at
+                              AND (n.late_decision IS NULL OR n.late_decision = 'ACCEPTED')
+                              AND NOT\
+                """
+                + "("
+                + reviewed
+                + ")"
+                + """
+                )
+                AND NOT EXISTS (SELECT 1 FROM venfit.mail_message nm
                                   JOIN venfit.mail_message qm ON qm.mail_message_id = q.mail_message_id
-                                WHERE n.rfq_vendor_id = q.rfq_vendor_id AND n.quote_id <> q.quote_id
-                                  AND n.status IN ('REVIEWING', 'EXTRACT_FAILED', 'VERSION_CONFIRM_WAIT', 'INCOMPLETE')
-                                  AND nm.received_at >= qm.received_at
-                                  AND (n.late_decision IS NULL OR n.late_decision = 'ACCEPTED'))
-                    AND NOT EXISTS (SELECT 1 FROM venfit.mail_message nm
-                                      JOIN venfit.mail_message qm ON qm.mail_message_id = q.mail_message_id
-                                      JOIN venfit.rfq_vendor qrv ON qrv.rfq_vendor_id = q.rfq_vendor_id
-                                    WHERE\
-                    """
-                    + mailLinkedTo("nm", "q.rfq_vendor_id")
-                    + """
-                                      AND nm.direction = 'IN' AND nm.process_status = 'LINKED'
-                                      AND nm.reply_type IS NULL
-                                      AND NOT COALESCE(nm.received_at > qrv.reply_deadline, false)
-                                      AND nm.received_at >= qm.received_at)
-                    """;
+                                  JOIN venfit.rfq_vendor qrv ON qrv.rfq_vendor_id = q.rfq_vendor_id
+                                WHERE\
+                """
+                + mailLinkedTo("nm", "q.rfq_vendor_id")
+                + """
+                                  AND nm.direction = 'IN' AND nm.process_status = 'LINKED'
+                                  AND nm.reply_type IS NULL
+                                  AND NOT COALESCE(nm.received_at > qrv.reply_deadline, false)
+                                  AND nm.received_at >= qm.received_at)
+                """;
+    }
 
     private final JdbcClient jdbc;
     private final QuoteSupport support;

@@ -31,6 +31,7 @@ class PurchaseRequestsController {
     private final Recommendations recommendations;
     private final Approvals approvals;
     private final PurchaseRequestDetails details;
+    private final Briefings briefings;
     private final PrDrafts drafts;
 
     PurchaseRequestsController(
@@ -38,11 +39,13 @@ class PurchaseRequestsController {
             Recommendations recommendations,
             Approvals approvals,
             PurchaseRequestDetails details,
+            Briefings briefings,
             PrDrafts drafts) {
         this.submissions = submissions;
         this.recommendations = recommendations;
         this.approvals = approvals;
         this.details = details;
+        this.briefings = briefings;
         this.drafts = drafts;
     }
 
@@ -125,6 +128,12 @@ class PurchaseRequestsController {
     @GetMapping("/purchase-requests/{purchaseRequestId}/submission")
     Data<PrSubmissions.Submission> submission(@PathVariable UUID purchaseRequestId) {
         return new Data<>(submissions.submission(purchaseRequestId));
+    }
+
+    /** U-030 */
+    @GetMapping("/briefing")
+    Data<Briefings.Briefing> briefing() {
+        return briefings.read();
     }
 
     /** U-034 */

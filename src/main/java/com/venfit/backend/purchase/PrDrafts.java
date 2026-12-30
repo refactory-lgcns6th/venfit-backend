@@ -590,6 +590,11 @@ public class PrDrafts {
         return line;
     }
 
+    /** 새 품목행을 넣는다. 부른 쪽이 lock과 saved를 함께 부른다. */
+    void add(UUID id, SaveLine line) {
+        write(id, null, line, Map.of(), Set.of());
+    }
+
     private void write(
             UUID id,
             Line old,

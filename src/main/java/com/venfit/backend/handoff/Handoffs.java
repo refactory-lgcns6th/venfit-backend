@@ -1507,6 +1507,38 @@ public class Handoffs {
                 && Objects.equals(rec.erpRevision(), prev.revision());
     }
 
+    private record ApprovedDraft(UUID draftId, UUID lineId, boolean edited, String content) {}
+
+    /** 승인한 뒤 전송하지 못했고 판이나 견적이 달라져 다시 승인해야 하는 전송 묶음. 유효기간이 지난 것만으로는 달라졌다고 보지 않는다. */
+    public List<UUID> changedSinceApproval(List<UUID> lineIds) {
+        UUID tenantId = support.tenantId();
+        return jdbc
+                .sql(
+                        """
+                        SELECT d.draft_id, d.purchase_request_line_id AS line_id, a.version_no <> d.current_version_no AS edited, a.content::text AS content
+                        FROM venfit.draft d CROSS JOIN LATERAL (
+                            SELECT v.version_no, v.content FROM venfit.approval p JOIN venfit.draft_version v USING (draft_version_id)
+                            WHERE v.draft_id = d.draft_id AND p.decision = 'APPROVED' AND p.effect_status <> 'VOID'
+                            ORDER BY p.decided_at DESC LIMIT 1) a
+                        WHERE d.tenant_id = :tenant AND d.kind = 'ERP_TRANSFER' AND d.purchase_request_line_id IN (:lines)
+                          AND d.status IN ('APPROVAL_WAIT', 'CORRECTION_WAIT', 'PARTIAL')
+                        ORDER BY d.created_at, d.draft_id\
+                        """)
+                .param("tenant", tenantId)
+                .param("lines", lineIds)
+                .query(ApprovedDraft.class)
+                .list()
+                .stream()
+                .filter(draft ->
+                        draft.edited()
+                                || parseQuoteMaps(draft.content()).stream()
+                                        .anyMatch(quote ->
+                                                !isStillLatestValid(
+                                                        quote, tenantId, draft.lineId())))
+                .map(ApprovedDraft::draftId)
+                .toList();
+    }
+
     /** 보낼 견적이 아직 최신 유효 견적이고 값도 그대로이며 유지(U-066)하기로 하지 않았는지. 선정한 뒤에도 정정할 견적의 값은 바뀔 수 있다. */
     private boolean isStillLatestValid(Map<String, Object> quote, UUID tenantId, UUID lineId) {
         UUID quoteId = UUID.fromString(quote.get("quoteId").toString());

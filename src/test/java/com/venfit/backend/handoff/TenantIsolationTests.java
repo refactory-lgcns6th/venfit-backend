@@ -90,7 +90,14 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 "/api/v1/chat/sessions/{conversationId}/messages",
                 "{'clientMessageId':'{key}','text':'안녕'}");
         BODIES.put(
+                "/api/v1/chat/sessions/{conversationId}/scope-consent",
+                "{'turnId':'{turnId}','consent':'AGREED'}");
+        BODIES.put(
                 "/api/v1/purchase-requests/{purchaseRequestId}/submit", "{'confirmedVersionNo':1}");
+        for (String action : List.of("hold", "resume")) {
+            BODIES.put("/api/v1/purchase-request-lines/{lineId}/" + action, "{'reason':'시험'}");
+            BODIES.put("/api/v1/purchase-requests/{requestId}/" + action, "{'reason':'시험'}");
+        }
         BODIES.put(UOM_PREVIEW, "{'itemCode':'MAT-100110'}");
         BODIES.put(line + "/erp-transfer-drafts", "{'rfqVendorIds':['{rfqVendorId}']}");
         BODIES.put(
@@ -200,6 +207,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         "quoteComparisonId", s.comparisonId().toString(),
                         "finalReviewId", s.finalReviewId().toString()));
         ids.putAll(Map.of("vendorId", "1014", "businessRegNo", "0000001014", "index", "0"));
+        ids.put("lineId", ids.get("purchaseRequestLineId"));
+        ids.put("requestId", ids.get("purchaseRequestId"));
         String mail = waitingDraft("RFQ_MAIL", "rfq_vendor_id", "rfqVendorId");
         ids.put("mailDraftId", mail);
         ids.put("waitingDraftId", waitingDraft("NOTICE_MAIL", "rfq_vendor_id", "rfqVendorId"));
@@ -309,6 +318,16 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         fill(
                                 "UPDATE venfit.task_run SET purchase_request_id = '{purchaseRequestId}', mail_message_id = '{mailMessageId}', chat_message_id = '{chatMessageId}' WHERE task_run_id = '{taskRunId}'"))
                 .update();
+        // 동의(U-015)는 답변에 저장된 이벤트와 실행에 연결된 초안으로 찾는다
+        insert(
+                "chat_message (tenant_id, conversation_id, turn_id, role, content, ui_payload)",
+                """
+                '{conversationId}', '{turnId}', 'ASSISTANT', '시험', jsonb_build_array(jsonb_build_object('type', 'scope.consent.required',
+                  'data', '{"includedLines":[{"rawText":"시험"}],"excludedServices":["시험"]}'))\
+                """);
+        insert(
+                "task_run (tenant_id, start_kind, event_id, task, status, purchase_request_id, actor)",
+                "'CHAT_TURN', '{turnId}', 'CHAT', 'DONE', '{purchaseRequestId}', 'M20101'");
         String buyerConversation =
                 insert(
                         "conversation (tenant_id, emp_no, channel, purchase_request_line_id, session_key, status)",
@@ -548,17 +567,18 @@ abstract class TenantIsolationTests extends RfqApiTest {
 
     /** 목록에서 자료를 알아보는 값. */
     Map<String, String> listed() {
-        return Map.of(
-                "GET /api/v1/admin/signal-permission", ids.get("consentBy"),
-                "GET /api/v1/approvals", ids.get("waitingDraftId"),
-                "GET /api/v1/chat/sessions", ids.get("conversationId"),
-                "GET /api/v1/erp-code-mappings", ids.get("tenantCodeMapId"),
-                "GET /api/v1/executions", ids.get("executionId"),
-                "GET /api/v1/notifications", ids.get("notificationId"),
-                "GET /api/v1/ops/runs", ids.get("taskRunId"),
-                "GET /api/v1/purchase-requests", ids.get("purchaseRequestId"),
-                "GET /api/v1/received-messages", ids.get("mailMessageId"),
-                "GET /tools/v1/sessions", ids.get("conversationId"));
+        return Map.ofEntries(
+                Map.entry("GET /api/v1/admin/signal-permission", ids.get("consentBy")),
+                Map.entry("GET /api/v1/approvals", ids.get("waitingDraftId")),
+                Map.entry("GET /api/v1/briefing", ids.get("purchaseRequestId")),
+                Map.entry("GET /api/v1/chat/sessions", ids.get("conversationId")),
+                Map.entry("GET /api/v1/erp-code-mappings", ids.get("tenantCodeMapId")),
+                Map.entry("GET /api/v1/executions", ids.get("executionId")),
+                Map.entry("GET /api/v1/notifications", ids.get("notificationId")),
+                Map.entry("GET /api/v1/ops/runs", ids.get("taskRunId")),
+                Map.entry("GET /api/v1/purchase-requests", ids.get("purchaseRequestId")),
+                Map.entry("GET /api/v1/received-messages", ids.get("mailMessageId")),
+                Map.entry("GET /tools/v1/sessions", ids.get("conversationId")));
     }
 
     @TestPropertySource(properties = "venfit.tenant-id=00000000-0000-4000-8000-0000000000c2")

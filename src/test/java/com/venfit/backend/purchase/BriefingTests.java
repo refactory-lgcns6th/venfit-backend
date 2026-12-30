@@ -99,7 +99,7 @@ class BriefingTests {
         UUID rfq = rfq();
         vendor(rfq, 1014, "REPLY_WAIT", "3 days");
         vendor(rfq, 1016, "REPLY_WAIT", "2 days");
-        vendor(rfq, 1001, "NO_REPLY", "-1 hours");
+        UUID overdue = vendor(rfq, 1001, "NO_REPLY", "-1 hours");
         assertThat(types(Group.OVERDUE)).containsExactly("DEADLINE 한결세라믹");
         assertThat(types(Group.UPCOMING)).containsExactly("DEADLINE 진공그립텍", "DEADLINE 유니진공");
         assertThat(types(Group.NO_DUE)).isEmpty();
@@ -115,6 +115,25 @@ class BriefingTests {
         assertThat(group(Group.OVERDUE).getFirst().nextAction()).isEqualTo("APPROVE_MAIL");
         hold();
         assertThat(all()).hasSize(3).allMatch(i -> i.onHold() && i.nextAction() == null);
+
+        // 지금 기한 뒤에 받은 견적으로 진행하기로 정한 업체는 기한 초과에서 빠지고, 기한을 새로 연장하면 다시 나온다.
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, target_type, target_id, actor_kind, actor_id, detail)
+                        VALUES (?, ?, ?, 'STATUS_CHANGED', 'PURCHASE_REQUEST_LINE', ?, 'USER', 'P20101',
+                                jsonb_build_object('deadline_action', 'REVIEW_RECEIVED',
+                                                   'response', jsonb_build_object('vendors', jsonb_build_array(jsonb_build_object('rfqVendorId', ?::text)))))
+                        """)
+                .params(TENANT, PR, LINE, LINE, overdue)
+                .update();
+        assertThat(types(Group.OVERDUE)).containsExactly("APPROVAL_PENDING 한결세라믹");
+        jdbc.sql(
+                        "UPDATE venfit.rfq_vendor SET reply_deadline = now() + interval '1 day', status = 'REPLY_WAIT' WHERE rfq_vendor_id = ?")
+                .param(overdue)
+                .update();
+        assertThat(types(Group.UPCOMING))
+                .containsExactly(
+                        "APPROVAL_PENDING 한결세라믹", "DEADLINE 한결세라믹", "VENDOR_QUESTION 유니진공");
     }
 
     @Test

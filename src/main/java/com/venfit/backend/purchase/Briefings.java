@@ -126,11 +126,21 @@ class Briefings {
                         + " AS next_action, l.on_hold, l.requested_at, l.line_no FROM ("
                         + Approvals.WAITING
                         + ") w JOIN line l ON l.id = w.id"),
-        /** 기한이 지나 담당자가 연장이나 진행을 정해야 하는 업체도 넣는다. */
+        /** 기한이 지나 담당자가 연장이나 진행을 정해야 하는 업체도 넣는다. 지금 기한 뒤에 받은 견적으로 진행하기로 정한 업체는 뺀다. */
         DEADLINE(
                 item("v.vendor_id", "v.reply_deadline", "NULL")
                         + VENDOR
-                        + "WHERE l.open AND NOT l.selected AND v.status IN ('REPLY_WAIT', 'REPLY_CHECK_WAIT', 'NO_REPLY', 'DEADLINE_DECISION_WAIT')"),
+                        + """
+                        WHERE l.open AND NOT l.selected AND v.status IN ('REPLY_WAIT', 'REPLY_CHECK_WAIT', 'NO_REPLY', 'DEADLINE_DECISION_WAIT')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM venfit.work_record w
+                              WHERE w.tenant_id = v.tenant_id AND w.purchase_request_line_id = l.id
+                                AND w.kind = 'STATUS_CHANGED' AND w.target_type = 'PURCHASE_REQUEST_LINE'
+                                AND w.detail ->> 'deadline_action' = 'REVIEW_RECEIVED'
+                                AND w.created_at >= v.reply_deadline
+                                AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(w.detail -> 'response' -> 'vendors', '[]'::jsonb)) e
+                                            WHERE e ->> 'rfqVendorId' = v.rfq_vendor_id::text))\
+                        """),
         HANDOFF_RESULT(
                 item("NULL::bigint", "NULL::timestamptz", "NULL")
                         + """

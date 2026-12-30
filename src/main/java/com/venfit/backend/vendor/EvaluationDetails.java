@@ -62,10 +62,17 @@ class EvaluationDetails {
                             SELECT j.eval_judgment_id, x.n, x.ref, e.source_kind, e.snapshot
                             FROM judgments j CROSS JOIN LATERAL unnest(j.evidence_ids) WITH ORDINALITY x (ref, n)
                             LEFT JOIN venfit.eval_evidence e ON e.tenant_id = j.tenant_id AND e.eval_candidate_id = j.eval_candidate_id AND e.evidence_ref = x.ref
-                        ), used_items AS ( -- 한 근거에 여러 자료가 있어 저장할 때(T-13)처럼 조건의 항목과 적용 범위가 같은 것만 본다
+                        ), used_items AS ( -- 자료를 고르는 규칙은 저장할 때(T-13)의 Evaluations.supported()와 같아야 한다
                             SELECT j.eval_judgment_id, i AS item
                             FROM judgments j JOIN evidences e USING (eval_judgment_id) CROSS JOIN LATERAL jsonb_array_elements(e.snapshot -> 'items') i
-                            WHERE i ->> 'code' = COALESCE(j.meta_code, j.criterion_key)
+                            WHERE (i ->> 'code' = COALESCE(j.meta_code, j.criterion_key)
+                                  -- metaCode가 없고 조건 키가 항목 코드가 아니거나, 미확인 판정의 근거에 그 항목이 없으면 전부 본다
+                                  OR j.meta_code IS NULL AND (
+                                      j.criterion_key <> ALL (:itemCodes) AND NOT EXISTS (SELECT 1 FROM evidences a
+                                          WHERE a.eval_judgment_id = j.eval_judgment_id
+                                            AND a.snapshot -> 'items' @> jsonb_build_array(jsonb_build_object('code', j.criterion_key)))
+                                      OR j.verdict = 'UNKNOWN'
+                                          AND NOT e.snapshot -> 'items' @> jsonb_build_array(jsonb_build_object('code', j.criterion_key))))
                               AND CASE WHEN (i ->> 'scopeKnown')::boolean
                                   THEN i ->> 'productModelRef' IS NOT DISTINCT FROM j.applies_to ->> 'productModelRef'
                                       AND i ->> 'siteRef' IS NOT DISTINCT FROM j.applies_to ->> 'siteRef'
@@ -122,6 +129,7 @@ class EvaluationDetails {
                 .param("line", lineId)
                 .param("vendor", vendorId)
                 .param("run", evalRunId)
+                .param("itemCodes", Evaluations.ITEM_CODES.toArray(String[]::new))
                 .query((rs, i) -> {
                     var result = (ObjectNode) json.readTree(rs.getString("result"));
                     result.set(

@@ -1606,6 +1606,37 @@ class EvaluationTests extends RfqApiTest {
         assertThat(detail()).isEqualTo(saved);
     }
 
+    /** metaCode가 없는 조건은 T-13이 근거로 인정한 자료의 유효기간을 보여 준다. 근거 하나에 30일 남은 cert와 10일 남은 other가 있다. */
+    @ParameterizedTest
+    @CsvSource({
+        // 조건 키가 항목 코드가 아니면 자료 전부, 근거에 있는 항목 코드면 그 항목만
+        "CAPABILITY, MET, 10",
+        "cert, MET, 30",
+        "cert, UNKNOWN, 30",
+        // 미확인 판정은 같은 항목이 없으면 자료를 전부 본다
+        "revenue, UNKNOWN, 10"
+    })
+    void validUntilFollowsTheItemsOfACriterionWithoutMetaCode(
+            String key, String verdict, int days) {
+        LocalDate today = LocalDate.now();
+        local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, today.plusDays(30).toString());
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.vendor_meta (tenant_id, vendor_id, meta_code, value, site_ref, valid_until, evidence_id, meta_version, collection_origin)
+                        SELECT tenant_id, vendor_id, 'other', value, site_ref, ?::date, evidence_id, meta_version, collection_origin FROM venfit.vendor_meta
+                        """)
+                .param(today.plusDays(10).toString())
+                .update();
+        appliesTo = Map.of("siteRef", "7208");
+        var reply =
+                saveJudgment(
+                        key, verdict, value("SELECT DISTINCT evidence_id FROM venfit.vendor_meta"));
+        assertThat(reply.status()).as(reply.body().toString()).isEqualTo(200);
+
+        assertThat(detail().at("/judgments/0/validUntil").asString())
+                .isEqualTo(today.plusDays(days).toString());
+    }
+
     @Test
     void vendorNameIsTheOneOfTheEvidenceTheCurrentEvaluationUses() {
         String name = "SELECT vendor_name FROM common_mirror.vendor WHERE vendor_id = 1014";

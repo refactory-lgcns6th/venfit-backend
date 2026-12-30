@@ -319,7 +319,7 @@ class QuoteExtractionsTests {
         }
     }
 
-    /** 보류 중에도 추출까지는 하고(E-04), 끝난 품목행은 읽지 않는다. */
+    /** 보류 중에도 추출까지는 하고(E-04), 끝난 품목행은 읽지 않고 작업을 끝낸다. */
     @Test
     void aHeldLineIsReadButAClosedOneIsNot() throws Exception {
         jdbc.sql(
@@ -333,11 +333,79 @@ class QuoteExtractionsTests {
         var extractions = with(content -> Optional.of(MARKDOWN));
         assertThat(extractions.runNext()).isTrue();
         assertThat(state(quote)).isEqualTo("VALID/CONVERTED DONE/1");
-        quotes.open(reply(pdf("다음 견적서")));
+        UUID closed = quotes.open(reply(pdf("다음 견적서")));
         jdbc.sql(
                         "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED'")
                 .update();
+        TestQuoteSupport.overrideExtractor =
+                (mail, md) -> {
+                    throw new AssertionError("닫힌 품목행은 추출하지 않는다");
+                };
+        var failOnConvert =
+                with(content -> {
+                    throw new AssertionError("닫힌 품목행은 변환하지 않는다");
+                });
+        assertThat(failOnConvert.runNext()).isTrue();
+        assertThat(state(closed)).isEqualTo("REVIEWING/PENDING FAILED/1");
+        assertThat(reason(closed)).isEqualTo("LINE_CLOSED");
+        assertThat(failOnConvert.runNext()).isFalse();
+    }
+
+    /** 닫힌 품목행의 남은 작업은 변환·추출 없이 끝내고, 이미 값을 저장한 견적은 완료로 끝낸다. */
+    @Test
+    void closedLineTasksFinishWithoutReading() throws Exception {
+        UUID saved = quotes.open(reply(pdf("이미 읽은 견적서")));
+        with(content -> Optional.of(MARKDOWN)).runNext();
+
+        UUID retryPending = quotes.open(reply(pdf("재시도 대기 견적서")));
+        TestQuoteSupport.overrideExtractor =
+                (mail, md) -> {
+                    throw new IllegalStateException("모델 응답 없음");
+                };
+        with(content -> Optional.of(MARKDOWN)).runNext();
+        later();
+
+        UUID stuck = quotes.open(reply(pdf("멈춘 견적서")));
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET status = 'RUNNING' WHERE task = 'QUOTE_EXTRACT' AND (status = 'DONE' OR attempt_count = 0)")
+                .update();
+        running("16 minutes", 5);
+
+        UUID pending = quotes.open(reply(pdf("대기 견적서")));
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED'")
+                .update();
+
+        TestQuoteSupport.overrideExtractor =
+                (mail, md) -> {
+                    throw new AssertionError("닫힌 품목행은 추출하지 않는다");
+                };
+        var extractions =
+                with(content -> {
+                    throw new AssertionError("닫힌 품목행은 변환하지 않는다");
+                });
+
+        assertThat(extractions.runNext()).isTrue();
+        assertThat(extractions.runNext()).isTrue();
+        assertThat(extractions.runNext()).isTrue();
+        assertThat(extractions.runNext()).isTrue();
         assertThat(extractions.runNext()).isFalse();
+
+        assertThat(state(saved)).isEqualTo("VALID/CONVERTED DONE/6");
+        assertThat(state(stuck)).isEqualTo("REVIEWING/PENDING FAILED/6");
+        assertThat(reason(stuck)).isEqualTo("LINE_CLOSED");
+        assertThat(state(retryPending)).isEqualTo("EXTRACT_FAILED/CONVERTED FAILED/2");
+        assertThat(reason(retryPending)).isEqualTo("LINE_CLOSED");
+        assertThat(state(pending)).isEqualTo("REVIEWING/PENDING FAILED/1");
+        assertThat(reason(pending)).isEqualTo("LINE_CLOSED");
+    }
+
+    private String reason(UUID quote) {
+        return jdbc.sql(
+                        "SELECT result ->> 'reason' FROM venfit.task_run WHERE task = 'QUOTE_EXTRACT' AND payload ->> 'quoteId' = ?")
+                .param(quote.toString())
+                .query(String.class)
+                .single();
     }
 
     private void running(String age, int attempts) {

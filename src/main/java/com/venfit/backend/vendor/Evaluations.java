@@ -489,7 +489,8 @@ class Evaluations {
                                     SELECT 'BASE', evidence_id::text,
                                            CASE WHEN listing_item_id IS NULL AND product_id IS NULL THEN 'management_certification' ELSE 'product_certification' END,
                                            jsonb_build_object('type', certification_type, 'name', certification_name, 'certificateNo', certificate_no),
-                                           valid_from, valid_until, NULL, NULL, CASE WHEN valid_until < (now() AT TIME ZONE 'Asia/Seoul')::date THEN 'EXPIRED' ELSE 'UNCONFIRMED' END,
+                                           valid_from, valid_until, NULL, NULL, CASE WHEN valid_until < (now() AT TIME ZONE 'Asia/Seoul')::date
+                                                AND num_nonnulls(listing_item_id, product_id, site_id) > 0 THEN 'EXPIRED' ELSE 'UNCONFIRMED' END,
                                            -- 모델·사업장이 비어 있어도 업체 전체의 인증이라는 뜻이 아니다
                                            num_nonnulls(listing_item_id, product_id, site_id) > 0, listing_item_id, product_id, NULL, site_id::text
                                     FROM common_mirror.certification WHERE vendor_id = :vendor AND (valid_from IS NULL OR valid_from <= (now() AT TIME ZONE 'Asia/Seoul')::date)

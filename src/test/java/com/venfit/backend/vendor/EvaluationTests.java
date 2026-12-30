@@ -686,8 +686,12 @@ class EvaluationTests extends RfqApiTest {
                                             .formatted(today, from, until))
                     .update();
             var reply = saveJudgment("UNKNOWN", "7208");
-            assertThat(reply.status()).as(insert).isEqualTo(expected);
-            if (expected == 422) {
+            // 범위를 모르는 인증은 만료돼도 미확인 판정에는 받는다
+            boolean expiredCertificate =
+                    insert.startsWith("certification") && Integer.valueOf(-1).equals(until);
+            int status = expiredCertificate ? 200 : expected;
+            assertThat(reply.status()).as(insert).isEqualTo(status);
+            if (status == 422) {
                 assertThat(reply.code()).isEqualTo("EVIDENCE_REQUIRED");
             }
         }
@@ -1024,10 +1028,9 @@ class EvaluationTests extends RfqApiTest {
         jdbc.sql(
                         "UPDATE common_mirror.certification SET site_id = NULL WHERE certification_id = 7208")
                 .update();
-        String unknown = validUntil.startsWith("2020") ? "422" : "200";
-        assertThat(verdicts("cert", "7208")).isEqualTo("422/422/" + unknown);
+        assertThat(verdicts("cert", "7208")).isEqualTo("422/422/200");
         appliesTo = null;
-        assertThat(verdicts("cert", "7208")).isEqualTo("422/422/" + unknown);
+        assertThat(verdicts("cert", "7208")).isEqualTo("422/422/200");
     }
 
     private void prepareScopes(long listingItemId) {

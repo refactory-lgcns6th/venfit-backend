@@ -476,8 +476,6 @@ class PrDraftsTests {
                 "{\"specName\":\"압력\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20} | {\"압력\":[\"maxValue\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20} | -",
-                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"압력\",\"unit\":\"bar\",\"value\":8} | {\"specName\":\"압력\",\"minValue\":5},{\"specName\":\"압력\",\"value\":9} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20},{\"specName\":\"압력\",\"unit\":\"bar\",\"value\":9} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\",\"value\"]}",
-                "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"압력\",\"unit\":\"bar\",\"value\":8} | {\"specName\":\"압력\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20} | {\"압력\":[\"maxValue\",\"unit\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"압력\",\"minValue\":5} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":5,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"압력\":[\"maxValue\",\"unit\"],\"재질\":[\"categorical\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"청동\"} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"]}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"구경\",\"value\":30} | {\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"},{\"specName\":\"구경\",\"value\":30} | {\"압력\":[\"maxValue\",\"minValue\",\"unit\"],\"재질\":[\"categorical\"]}",
@@ -538,7 +536,6 @@ class PrDraftsTests {
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"unit\":\"MPa\"}",
                 "{\"specName\":\"압력\",\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"압력\",\"unit\":\"MPa\"},{\"specName\":\"재질\",\"categorical\":\"청동\"}",
                 "{\"specName\":\"재질\",\"categorical\":\"황동\"} | {\"specName\":\"압력\",\"unit\":\"bar\"}",
-                "{\"specName\":\"압력\",\"minValue\":1,\"maxValue\":20},{\"specName\":\"압력\",\"value\":8} | {\"specName\":\"압력\",\"unit\":\"bar\"}",
                 "{\"specName\":\"압력\",\"minValue\":1,\"maxValue\":20} | {\"specName\":\"압력\",\"minValue\":5},{\"specName\":\"압력\",\"unit\":\"bar\"}"
             })
     void aUnitThatDoesNotFitTheStoredSpecIsRejected(String stored, String answer) {
@@ -734,6 +731,58 @@ class PrDraftsTests {
         assertThat(all()).isEqualTo(before);
         assertThat(save(3, change(range.formatted("\"minValue\":10,")))).isEqualTo("200 4");
         assertThat(reconfirm(1)).isEqualTo("{requestedQty,requestedUom}");
+    }
+
+    /** 이름이 같으면 어느 규격의 답인지 알 수 없어, 새 행이든 있던 행이든 거절하고 아무것도 바꾸지 않는다. */
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            quoteCharacter = '`',
+            value = {
+                "{\"specName\":\"재질\",\"categorical\":\"황동\"},{\"specName\":\"재질\",\"categorical\":\"고무\"}",
+                "{\"specName\":\"재질\",\"categorical\":\"황동\"},{\"specName\":\" 재질 \",\"categorical\":\"고무\"}",
+                "{\"specName\":\"재질\",\"categorical\":\"황동\"},{\"specName\":\"재질\",\"categorical\":\"황동\"}",
+                "{\"specName\":\"재질\",\"categorical\":\"황동\"},{\"specName\":\"재질\",\"value\":null}"
+            })
+    void aSpecNameSentTwiceForALineIsRejected(String twice) {
+        save(1, BOLT);
+        String before = all();
+        String line = specList(twice);
+        for (String bad : List.of(line, second(line))) {
+            assertThat(save(2, bad)).as(bad).isEqualTo("422 VALIDATION_FAILED");
+            assertThat(all()).isEqualTo(before);
+        }
+    }
+
+    @Test
+    void theSameSpecNameOnDifferentLinesIsSaved() {
+        String material = "{\"specName\":\"재질\",\"categorical\":\"%s\"}";
+        assertThat(
+                        save(
+                                1,
+                                specList(material.formatted("황동")),
+                                second(specList(material.formatted("고무")))))
+                .isEqualTo("200 2");
+        assertThat(specs(1)).contains("황동");
+        assertThat(specs(2)).contains("고무");
+    }
+
+    /** 이미 같은 이름이 둘 저장된 자료는 한쪽만 답해도 나머지를 지우지 않는다. */
+    @Test
+    void storedSpecsWithTheSameNameAreNotDropped() {
+        save(1, BOLT);
+        String stored =
+                "{\"specList\":[{\"specName\":\"재질\",\"categorical\":\"황동\"},{\"specName\":\"재질\",\"categorical\":\"고무\"}]}";
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET specs = ?::jsonb WHERE purchase_request_id = ?")
+                .params(stored, draft)
+                .update();
+        String before = all();
+        assertThat(save(2, specList("{\"specName\":\"재질\",\"categorical\":\"청동\"}")))
+                .isEqualTo("422 VALIDATION_FAILED");
+        assertThat(all()).isEqualTo(before);
+        assertThat(save(2, specList("{\"specName\":\"구경\",\"value\":30}"))).isEqualTo("200 3");
+        assertThat(specs(1)).contains("황동", "고무", "구경");
     }
 
     @Test

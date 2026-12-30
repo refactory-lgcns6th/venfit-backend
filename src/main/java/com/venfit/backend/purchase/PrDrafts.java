@@ -488,10 +488,15 @@ public class PrDrafts {
                 : sent.specList().stream().filter(s -> s.answered() || s.unitOnly()).toList();
     }
 
-    /** 답한 규격만 이름별로 더하거나 바꾼다. 빠진 규격과 빈 값은 품목이 바뀌어도 저장된 값을 지우지 않는다. */
+    /** 답한 규격만 이름별로 더하거나 바꾼다. 빠진 규격과 빈 값은 품목이 바뀌어도 저장된 값을 지우지 않는다. 한 품목행에 같은 이름을 둘 이상 보내면 거절한다. */
     private JsonNode specs(Specs sent, JsonNode old) {
         if (sent == null) {
             return old;
+        }
+        if (sent.specList() != null
+                && sent.specList().stream().map(Spec::specName).distinct().count()
+                        < sent.specList().size()) {
+            throw invalid("specs");
         }
         List<String> category =
                 sent.category() == null
@@ -514,17 +519,15 @@ public class PrDrafts {
                 .forEach(name -> {
                     List<Spec> olds = named(before, name);
                     List<Spec> news = named(answered, name);
-                    // 같은 이름이 여럿이면 어느 규격의 단위인지 알 수 없다
-                    if (news.stream().anyMatch(Spec::unitOnly)
-                            && (news.size() > 1 || olds.size() > 1)) {
-                        throw invalid("specs");
-                    }
-                    for (int i = 0; i < news.size(); i++) {
-                        merged.add(news.get(i).over(i < olds.size() ? olds.get(i) : null));
-                    }
                     if (news.isEmpty()) {
                         merged.addAll(olds);
+                        return;
                     }
+                    // 저장된 같은 이름이 여럿이면 어느 규격의 답인지 알 수 없다
+                    if (olds.size() > 1) {
+                        throw invalid("specs");
+                    }
+                    merged.add(news.getFirst().over(olds.isEmpty() ? null : olds.getFirst()));
                 });
         var specs =
                 new Specs(

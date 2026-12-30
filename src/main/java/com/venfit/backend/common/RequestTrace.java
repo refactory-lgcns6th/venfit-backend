@@ -1,4 +1,4 @@
-package com.venfit.backend.chat;
+package com.venfit.backend.common;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -12,23 +12,21 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
-/** 채팅 요청의 추적 번호. 응답 헤더와 오류, 로그, task_run, R-01이 같은 값을 쓴다. */
+/** 모든 요청의 추적 번호. 응답 헤더와 오류, 로그, 외부 호출이 같은 값을 쓴다. */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
-class ChatTrace extends OncePerRequestFilter {
+public class RequestTrace extends OncePerRequestFilter {
 
-    @Override
-    protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !request.getRequestURI().startsWith("/api/v1/chat/");
-    }
+    public static final String HEADER = "X-Trace-Id";
+    public static final String KEY = "trace_id";
 
     @Override
     protected void doFilterInternal(
             HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         String trace = UUID.randomUUID().toString().replace("-", "");
-        response.setHeader("X-Trace-Id", trace);
-        try (var ignored = MDC.putCloseable("trace_id", trace)) {
+        response.setHeader(HEADER, trace);
+        try (var ignored = MDC.putCloseable(KEY, trace)) {
             chain.doFilter(request, response);
         }
     }

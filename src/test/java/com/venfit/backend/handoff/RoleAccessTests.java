@@ -111,6 +111,7 @@ class RoleAccessTests extends TenantIsolationTests {
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/negotiation-targets",
                     "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/post-handoff-quotes",
                     "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation",
+                    "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation/vendors/{vendorId}",
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/reinquiries",
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/rfq-target-choices",
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/rfqs",

@@ -19,16 +19,27 @@ class VendorController {
 
     private final TradeHistory trades;
     private final VendorDetails details;
+    private final EvaluationDetails evaluations;
 
-    VendorController(TradeHistory trades, VendorDetails details) {
+    VendorController(TradeHistory trades, VendorDetails details, EvaluationDetails evaluations) {
         this.trades = trades;
         this.details = details;
+        this.evaluations = evaluations;
     }
 
     /** U-047 */
     @GetMapping("/vendors/{vendorId}")
     Data<JsonNode> detail(@PathVariable long vendorId) {
         return new Data<>(details.read(vendorId));
+    }
+
+    /** U-041 */
+    @GetMapping("/purchase-request-lines/{purchaseRequestLineId}/recommendation/vendors/{vendorId}")
+    Data<JsonNode> evaluation(
+            @PathVariable UUID purchaseRequestLineId,
+            @PathVariable long vendorId,
+            @RequestParam(required = false) UUID evalRunId) {
+        return new Data<>(evaluations.read(purchaseRequestLineId, vendorId, evalRunId));
     }
 
     /** U-042 */

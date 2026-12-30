@@ -349,7 +349,13 @@ class MetadataCollectTests extends RfqApiTest {
         return tx
                 .execute(status -> {
                     jdbc.sql(lock).update();
-                    var running = calls.stream().map(CompletableFuture::supplyAsync).toList();
+                    // 공용 풀은 코어 수만큼만 돌아 CI에서 모두 겹치지 않는다
+                    var running =
+                            calls.stream()
+                                    .map(c ->
+                                            CompletableFuture.supplyAsync(
+                                                    c, r -> new Thread(r).start()))
+                                    .toList();
                     Instant end = Instant.now().plus(Duration.ofSeconds(10));
                     while (waiting() < calls.size()) {
                         assertThat(Instant.now()).as("10초 안에 겹치지 않았다").isBefore(end);

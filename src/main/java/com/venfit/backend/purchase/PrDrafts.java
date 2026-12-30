@@ -142,10 +142,10 @@ public class PrDrafts {
             return !filled(value) && !filled(categorical) && answered();
         }
 
+        /** 빈 배열과 빈 객체는 답이 없는 것이 아니라 잘못된 값이라 wellFormed가 거절한다. */
         private static boolean filled(JsonNode node) {
             return node != null
                     && !node.isNull()
-                    && !(node.isContainer() && node.isEmpty())
                     && !(node.isString() && node.asString().isBlank());
         }
 

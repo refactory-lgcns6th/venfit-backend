@@ -414,6 +414,37 @@ class PrDraftsTests {
         assertThat(resumePoint()).isNull();
     }
 
+    /** 같은 규격에서 바뀐 값이 있으면 함께 보낸 부분까지 확인된다. 표기만 다르면 바뀐 것이 아니다. */
+    @Test
+    void aChangedRangeConfirmsOnlyThePartsSentWithIt() {
+        String range = "{\"specName\":\"압력\",%s}";
+        String material = "{\"specName\":\"재질\",\"categorical\":\"황동\"}";
+        save(
+                1,
+                specList(
+                        range.formatted("\"unit\":\"bar\",\"minValue\":1,\"maxValue\":20")
+                                + ","
+                                + material));
+        save(2, change("\"itemName\":\"펌프\""));
+        save(3, change("\"itemName\":\"너트\""));
+        String every =
+                "{\"압력\": [\"maxValue\", \"minValue\", \"unit\"], \"재질\": [\"categorical\"]}";
+        assertThat(unconfirmed(1)).isEqualTo(every);
+        save(
+                4,
+                specList(
+                        range.formatted(
+                                "\"unit\":\"bar\",\"minValue\":1.0,\"maxValue\":\"20.0\"")));
+        assertThat(unconfirmed(1)).isEqualTo(every);
+        save(5, specList(range.formatted("\"minValue\":5")));
+        assertThat(unconfirmed(1))
+                .isEqualTo("{\"압력\": [\"maxValue\", \"unit\"], \"재질\": [\"categorical\"]}");
+        save(6, change("\"itemName\":\"밸브\""));
+        save(7, specList(range.formatted("\"unit\":\"bar\",\"minValue\":6,\"maxValue\":20")));
+        assertThat(unconfirmed(1)).isEqualTo("{\"재질\": [\"categorical\"]}");
+        assertThat(reconfirm(1)).contains("specs");
+    }
+
     @Test
     void aDeletedLineLosesOnlyItsOwnRecord() {
         save(1, BOLT, BOLT.replace("\"lineNo\":1", "\"lineNo\":2"));
@@ -519,7 +550,15 @@ class PrDraftsTests {
                 "\"minValue\":10,\"categorical\":\"M10\"",
                 "\"minValue\":true,\"maxValue\":12",
                 "\"minValue\":10,\"maxValue\":\"12mm\"",
-                "\"maxValue\":false"
+                "\"maxValue\":false",
+                "\"value\":[]",
+                "\"value\":{}",
+                "\"minValue\":[],\"maxValue\":12",
+                "\"minValue\":1,\"maxValue\":{}",
+                "\"categorical\":[]",
+                "\"value\":10,\"categorical\":{}",
+                "\"value\":10,\"unit\":[]",
+                "\"value\":10,\"unit\":{}"
             })
     void malformedSpecValueIsRejectedAndKeepsTheReconfirmation(String value) {
         save(1, BOLT);

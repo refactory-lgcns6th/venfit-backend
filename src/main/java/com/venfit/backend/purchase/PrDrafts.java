@@ -32,6 +32,7 @@ import java.util.UUID;
 import java.util.stream.Stream;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -276,10 +277,10 @@ public class PrDrafts {
         return user.empNo();
     }
 
-    /** U-010. 채팅만 하고 저장하지 않은 빈 초안은 U-021처럼 없는 것이다. */
+    /** U-010. 채팅만 하고 저장하지 않은 빈 초안은 U-021처럼 없는 것이다. 버전과 품목행은 같은 시점의 것이다. */
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     Detail read(UUID id, String requester) {
         record Header(int version, String status, OffsetDateTime confirmedAt) {}
-        // 버전을 먼저 읽는다. 그 사이 저장되면 옛 버전에 새 행이 붙어, 그 버전으로 고치거나 제출해도 거절된다.
         Header header =
                 jdbc.sql(
                                 """
@@ -336,6 +337,16 @@ public class PrDrafts {
     /** U-012. 행은 지우지 않고 종료한다. */
     @Transactional
     Draft deleteLine(UUID id, UUID lineId, String requester, String ifMatch) {
+        // 이미 종료한 행도 이 구매요청의 행이다. 동시에 지웠으면 lock이 버전 불일치로 답한다
+        boolean belongs =
+                jdbc.sql(
+                                "SELECT EXISTS (SELECT 1 FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? AND purchase_request_line_id = ?)")
+                        .params(access.tenantId(), id, lineId)
+                        .query(Boolean.class)
+                        .single();
+        if (!belongs) {
+            throw RfqLines.notFound();
+        }
         lock(id, requester, ifMatch);
         int closed =
                 jdbc.sql(

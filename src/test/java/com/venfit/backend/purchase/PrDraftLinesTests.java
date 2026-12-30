@@ -1,20 +1,24 @@
 package com.venfit.backend.purchase;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 
+import com.venfit.backend.common.Access;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import tools.jackson.databind.JsonNode;
 
 /** U-010 초안 조회와 U-012 품목행 삭제. 제출과 겹치는 경우는 PrSubmissionTests가 본다. */
@@ -23,6 +27,8 @@ class PrDraftLinesTests extends RfqApiTest {
     private static final String PR =
             "/api/v1/purchase-requests/10000000-0000-4000-8000-000000000001";
     private static final String SECOND = "10000000-0000-4000-8000-000000000012";
+
+    @MockitoSpyBean Access access;
 
     /** 첫 행은 준비가 끝났고 둘째 행은 답을 기다린다. */
     @BeforeEach
@@ -121,6 +127,32 @@ class PrDraftLinesTests extends RfqApiTest {
         assertThat(read(PR + "/draft").data().has("confirmedAt")).isFalse();
     }
 
+    /** 버전을 읽고 품목행을 읽기 전에 다른 요청의 삭제가 커밋돼도 응답은 삭제 전의 것이다. */
+    @Test
+    void readShowsOneMomentEvenIfALineIsDeletedMeanwhile() {
+        Thread reader = Thread.currentThread();
+        var calls = new AtomicInteger();
+        // 조회는 고객사 ID를 버전을 읽을 때와 품목행을 읽을 때 한 번씩 묻는다
+        doAnswer(
+                        call -> {
+                            if (Thread.currentThread() == reader && calls.incrementAndGet() == 2) {
+                                assertThat(
+                                                CompletableFuture.supplyAsync(
+                                                                () -> remove(SECOND, 1))
+                                                        .join())
+                                        .isEqualTo("200 2");
+                            }
+                            return call.callRealMethod();
+                        })
+                .when(access)
+                .tenantId();
+        var during = read(PR + "/draft").data();
+        assertThat(count("purchase_request_line WHERE closed_at IS NOT NULL")).isEqualTo(1);
+        assertThat(during.path("versionNo").asInt()).isEqualTo(1);
+        assertThat(during.path("status").asString()).isEqualTo("ANSWER_WAIT");
+        assertThat(during.path("lines").size()).isEqualTo(2);
+    }
+
     @Test
     void onlyTheRequesterCanReadAndDelete() {
         String before = all();
@@ -155,7 +187,13 @@ class PrDraftLinesTests extends RfqApiTest {
         String before = all();
         assertThat(remove(other, 1)).isEqualTo("404 NOT_FOUND");
         assertThat(remove(UUID.randomUUID().toString(), 1)).isEqualTo("404 NOT_FOUND");
+        // 버전이 오래됐거나 이미 등록했어도 대상이 없는 것이 먼저다
+        assertThat(remove(other, 0)).isEqualTo("404 NOT_FOUND");
         assertThat(all()).isEqualTo(before);
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET status = 'REGISTERED' WHERE purchase_request_id = '10000000-0000-4000-8000-000000000001'")
+                .update();
+        assertThat(remove(other, 1)).isEqualTo("404 NOT_FOUND");
     }
 
     @Test

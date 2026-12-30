@@ -1700,6 +1700,43 @@ class ToolAccessTests {
                         .header("X-Pr-Line-Id", lineId));
     }
 
+    @Test
+    void briefingUsesTheBuyerChatActorsAssignmentsWithoutTargetHeaders() throws Exception {
+        UUID otherBuyer =
+                insertStatusRequest(
+                        "00000000-0000-4000-8000-0000000000c1",
+                        "M20101",
+                        "P20102",
+                        "REGISTERED",
+                        "PR-EMP-02",
+                        "2026-12-01T00:00:00Z");
+        insertStatusLine(otherBuyer, 1, "다른 담당자 품목");
+        UUID buyer = chat("BUYER", null, null, "P20101");
+        mvc.perform(briefingTool(buyer, "buyer"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.groups.NO_DUE[*].purchaseRequestId", contains(REQUEST)))
+                .andExpect(jsonPath("$.data.groups.NO_DUE[0].type").value("RECOMMENDATION_DONE"))
+                .andExpect(jsonPath("$.data.asOf").exists())
+                .andExpect(jsonPath("$.meta").doesNotExist());
+        refused(mvc.perform(briefingTool(buyer, "quotation")), 403, "ACTION_NOT_ALLOWED");
+        refused(
+                mvc.perform(briefingTool(buyer, "buyer").header("X-Pr-Line-Id", UUID.randomUUID())),
+                404,
+                "NOT_FOUND");
+
+        requesterLogin("REQUESTER");
+        UUID requester = chat("REQUESTER", null, null);
+        refused(mvc.perform(briefingTool(requester, "buyer")), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    private MockHttpServletRequestBuilder briefingTool(UUID run, String agent) {
+        return onToolPort(
+                get("/tools/v1/briefing")
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", agent));
+    }
+
     private UUID insertStatusRequest(
             String tenantId,
             String requester,

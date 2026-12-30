@@ -328,6 +328,23 @@ class PurchaseRequestDetails {
                     + RfqTargets.CONFIRMED
                     + ")";
 
+    static final String VENDOR_SELECTION_PENDING =
+            """
+            FROM line l JOIN LATERAL (
+                SELECT c.quote_comparison_id, c.status FROM venfit.quote_comparison c
+                WHERE c.purchase_request_line_id = l.id AND c.kind = 'FINAL_REVIEW' ORDER BY c.version_no DESC LIMIT 1) c ON true
+            WHERE l.open AND NOT l.selected AND c.status = 'READY'
+              AND EXISTS (SELECT 1 FROM venfit.quote_comparison_row w
+                          WHERE w.quote_comparison_id = c.quote_comparison_id AND w.inclusion = 'INCLUDED' AND w.meets_required)\
+            """;
+
+    static final String TRANSFER_DRAFT_READY =
+            """
+            EXISTS (SELECT 1 FROM venfit.draft d
+                    WHERE d.purchase_request_line_id = l.id AND d.kind = 'ERP_TRANSFER' AND d.status IN ('WRITING', 'APPROVAL_WAIT')
+                      AND d.quote_comparison_id = c.quote_comparison_id)\
+            """;
+
     /**
      * 품목행 l과 그 단계 s.stage. 품목행마다 도달한 가장 앞선 단계. ERP 전송은 접수를 모두 확인해 끝난 묶음이 있고, 보낸 뒤 아직 끝나지 않은 묶음이 없을
      * 때다. 담당자가 뺀 업체와 견적 일치는 묶음을 DONE으로 바꿀 때 이미 따졌다.
@@ -674,16 +691,13 @@ class PurchaseRequestDetails {
                                            CASE kind WHEN 'NEGO_TARGET' THEN draft_version_id ELSE draft_id END, id, line_no, created_at
                                     FROM waiting
                                     UNION ALL
-                                    SELECT 4, 'SELECT_VENDOR', l.id, l.id, l.line_no, NULL
-                                    FROM line l JOIN LATERAL (
-                                        SELECT c.quote_comparison_id, c.status FROM venfit.quote_comparison c
-                                        WHERE c.purchase_request_line_id = l.id AND c.kind = 'FINAL_REVIEW' ORDER BY c.version_no DESC LIMIT 1) c ON true
-                                    WHERE l.open AND NOT l.selected AND c.status = 'READY'
-                                      AND EXISTS (SELECT 1 FROM venfit.quote_comparison_row w
-                                                  WHERE w.quote_comparison_id = c.quote_comparison_id AND w.inclusion = 'INCLUDED' AND w.meets_required)
-                                      AND EXISTS (SELECT 1 FROM venfit.draft d
-                                                  WHERE d.purchase_request_line_id = l.id AND d.kind = 'ERP_TRANSFER' AND d.status IN ('WRITING', 'APPROVAL_WAIT')
-                                                    AND d.quote_comparison_id = c.quote_comparison_id))
+                                    SELECT 4, 'SELECT_VENDOR', l.id, l.id, l.line_no, NULL\s\
+                                """
+                                + VENDOR_SELECTION_PENDING
+                                + " AND "
+                                + TRANSFER_DRAFT_READY
+                                + """
+                                )
                                 SELECT type, target, id AS purchase_request_line_id FROM action ORDER BY line_no, step, created_at, target\
                                 """)
                 .params(access.tenantId(), purchaseRequestId)

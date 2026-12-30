@@ -84,12 +84,10 @@ public class NegotiationMailChecks implements NegotiationMailRules {
                         .param(targetVersionId)
                         .query(BigDecimal.class)
                         .single();
-        Predicate<String> other = otherNames(rfqVendorId);
-        boolean hasOtherName = other.test(text);
-        if (!hasOtherName) {
-            other = otherAmounts(rfqVendorId, target);
-        }
-        if (hasOtherName || other.test(text)) {
+        Predicate<String> names = otherNames(rfqVendorId);
+        Predicate<String> amounts = otherAmounts(rfqVendorId, target);
+        if (names.test(text) || amounts.test(text)) {
+            Predicate<String> other = names.or(amounts);
             List<String> fields = new ArrayList<>();
             if (other.test(normal(subject))) {
                 fields.add("subject");

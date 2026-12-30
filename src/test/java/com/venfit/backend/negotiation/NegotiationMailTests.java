@@ -120,6 +120,25 @@ class NegotiationMailTests extends NegotiationApiTest {
         assertThat(edit(mail, body).code()).isEqualTo("VALIDATION_FAILED");
     }
 
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            textBlock =
+                    """
+                    한결세라믹 견적 | 208000원입니다. | [{"field":"subject"},{"field":"body"}]
+                    208000원 견적 | 한결세라믹입니다. | [{"field":"subject"},{"field":"body"}]
+                    한결세라믹 견적 | 납기 문의 | [{"field":"subject"}]
+                    납기 문의 | 208000원입니다. | [{"field":"body"}]
+                    한결 | 세라믹 견적 | []
+                    """)
+    void reportsEveryFieldContainingAnotherVendorNameOrAmount(
+            String subject, String body, String expectedDetails) {
+        var rejected = writeMail(target(196000), subject, body);
+        assertThat(rejected.status()).isEqualTo(422);
+        assertThat(rejected.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(rejected.body().at("/error/details").toString()).isEqualTo(expectedDetails);
+    }
+
     /** 업체 이름이 세금 표현이나 흔한 영문·숫자와 같을 수 있다. */
     @ParameterizedTest
     @CsvSource({

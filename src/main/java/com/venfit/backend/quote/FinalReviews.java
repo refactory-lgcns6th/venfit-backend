@@ -253,11 +253,18 @@ public class FinalReviews {
                             "설명 대상 업체 ID가 필요합니다.",
                             List.of("rfqVendorId"));
                 }
-                if ((exp.text() != null && exp.text().indexOf('\0') >= 0)
-                        || (exp.evidenceIds() != null
-                                && exp.evidenceIds().stream()
-                                        .anyMatch(e -> e != null && e.indexOf('\0') >= 0))) {
-                    throw new ApiException(ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.");
+                List<String> invalid = new ArrayList<>();
+                if (exp.text() != null && exp.text().indexOf('\0') >= 0) {
+                    invalid.add("text");
+                }
+                if (exp.evidenceIds() != null
+                        && exp.evidenceIds().stream()
+                                .anyMatch(e -> e != null && e.indexOf('\0') >= 0)) {
+                    invalid.add("evidenceIds");
+                }
+                if (!invalid.isEmpty()) {
+                    throw new ApiException(
+                            ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.", invalid);
                 }
                 RankedRow target = byVendor.get(exp.rfqVendorId());
                 if (target == null) {

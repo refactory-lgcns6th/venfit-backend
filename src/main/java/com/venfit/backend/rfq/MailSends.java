@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -899,7 +900,15 @@ class MailSends {
                 throw invalid("확인한 발송 시각이 필요하고 지금보다 늦을 수 없습니다.", "sentAt");
             }
         } else if (messageId != null || input.sentAt() != null) {
-            throw invalid("발송되지 않은 메일에는 메일 번호와 발송 시각을 넣을 수 없습니다.");
+            List<String> invalid = new ArrayList<>();
+            if (messageId != null) {
+                invalid.add("messageId");
+            }
+            if (input.sentAt() != null) {
+                invalid.add("sentAt");
+            }
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "발송되지 않은 메일에는 메일 번호와 발송 시각을 넣을 수 없습니다.", invalid);
         } else if (!Boolean.TRUE.equals(input.documentClosed())) {
             throw invalid("ERP에 남은 메일 문서를 닫았는지 확인해 주세요.", "documentClosed");
         }

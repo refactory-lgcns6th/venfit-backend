@@ -61,14 +61,27 @@ public class Handoffs {
     /** U-096: 업체 선정과 ERP 전송을 한 번에 승인하고 실행한다. */
     public SelectOutcome selectAndApprove(UUID lineId, String key, SelectRequest req) {
         CurrentUser buyer = support.requireBuyer();
-        if (req == null
-                || req.quoteComparisonId() == null
-                || req.rfqVendorId() == null
-                || req.draftId() == null
-                || req.versionNo() == null
-                || req.approvedPayloadHash() == null
-                || req.approvedPayloadHash().isBlank()) {
+        if (req == null) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "필수 요청 항목이 누락되었습니다.");
+        }
+        List<String> missing = new ArrayList<>();
+        if (req.quoteComparisonId() == null) {
+            missing.add("quoteComparisonId");
+        }
+        if (req.rfqVendorId() == null) {
+            missing.add("rfqVendorId");
+        }
+        if (req.draftId() == null) {
+            missing.add("draftId");
+        }
+        if (req.versionNo() == null) {
+            missing.add("versionNo");
+        }
+        if (req.approvedPayloadHash() == null || req.approvedPayloadHash().isBlank()) {
+            missing.add("approvedPayloadHash");
+        }
+        if (!missing.isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "필수 요청 항목이 누락되었습니다.", missing);
         }
         if (req.selectionReason() == null || req.selectionReason().isBlank()) {
             throw new ApiException(ErrorCode.REASON_REQUIRED, "업체 선정 사유가 필요합니다.");
@@ -118,11 +131,18 @@ public class Handoffs {
     /** U-131: 이미 업체를 선정한 품목행의 전송 묶음을 다시 승인해 보낸다(선정 결과·VENDOR_SELECTED 미변경). */
     public ReapproveResponse reapprove(UUID draftId, String key, ReapproveRequest req) {
         CurrentUser buyer = support.requireBuyer();
-        if (req == null
-                || req.versionNo() == null
-                || req.approvedPayloadHash() == null
-                || req.approvedPayloadHash().isBlank()) {
+        if (req == null) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "필수 요청 항목이 누락되었습니다.");
+        }
+        List<String> missing = new ArrayList<>();
+        if (req.versionNo() == null) {
+            missing.add("versionNo");
+        }
+        if (req.approvedPayloadHash() == null || req.approvedPayloadHash().isBlank()) {
+            missing.add("approvedPayloadHash");
+        }
+        if (!missing.isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "필수 요청 항목이 누락되었습니다.", missing);
         }
 
         String reqHash = reapproveFingerprint(draftId, req);
@@ -384,9 +404,15 @@ public class Handoffs {
                     ErrorCode.VALIDATION_FAILED, "올바르지 않은 resolution 값입니다.", List.of("resolution"));
         }
 
-        if ((req.evidenceNote() != null && req.evidenceNote().indexOf('\0') >= 0)
-                || (req.receiptNo() != null && req.receiptNo().indexOf('\0') >= 0)) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.");
+        List<String> invalid = new ArrayList<>();
+        if (req.evidenceNote() != null && req.evidenceNote().indexOf('\0') >= 0) {
+            invalid.add("evidenceNote");
+        }
+        if (req.receiptNo() != null && req.receiptNo().indexOf('\0') >= 0) {
+            invalid.add("receiptNo");
+        }
+        if (!invalid.isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.", invalid);
         }
 
         String evidenceNote = req.evidenceNote() == null ? "" : req.evidenceNote().trim();

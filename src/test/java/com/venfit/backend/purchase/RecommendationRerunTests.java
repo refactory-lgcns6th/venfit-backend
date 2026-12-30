@@ -1,13 +1,16 @@
 package com.venfit.backend.purchase;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -67,9 +70,9 @@ class RecommendationRerunTests extends RfqApiTest {
                 .containsExactlyInAnyOrder("구경 30 mm", "기업 안정성");
     }
 
-    /** 실패했거나 진행 중인 실행에서 더한 조건은 이어받지 않는다. */
+    /** 결과를 내지 못한 실행에서 더한 조건은 이어받지 않는다. */
     @ParameterizedTest
-    @CsvSource({"FAILED,", "STOPPED,", "DONE, LOOKUP_FAILED", "RANKING,"})
+    @CsvSource({"FAILED,", "STOPPED,", "DONE, LOOKUP_FAILED"})
     void startsFromTheFirstCriteriaWhenNoRunProducedAResult(String status, String result) {
         finish(SEEDED, "FAILED", null);
         String run = rerun(add("당일 출고", false));
@@ -121,6 +124,90 @@ class RecommendationRerunTests extends RfqApiTest {
         jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now()").update();
         assertThat(write(RERUN, key, add("a", true)).data()).isEqualTo(first.data());
         assertThat(write(RERUN, key, add("b", true)).code()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(count("eval_run")).isEqualTo(2);
+        assertThat(count("task_run WHERE task = 'RECOMMEND_RERUN'")).isEqualTo(1);
+    }
+
+    /** 최초 추천이든 재추천이든 끝나기 전에는 새 요청을 받지 않고, 이미 받은 키에는 처음 결과를 준다. */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {"CANDIDATE_LOOKUP", "ELIGIBILITY", "EVALUATING", "COLLECTING", "RANKING"})
+    void refusesANewRequestWhileARecommendationIsInProgress(String status) {
+        finish(SEEDED, status, null);
+        assertInProgress(write(RERUN, key(), add("a", true)));
+        assertThat(count("eval_run")).isEqualTo(1);
+        assertThat(count("task_run WHERE task = 'RECOMMEND_RERUN'")).isZero();
+
+        finish(SEEDED, "DONE", "RECOMMENDED");
+        String key = key();
+        var first = write(RERUN, key, add("a", true));
+        finish(first.data().path("evalRunId").asString(), status, null);
+        assertInProgress(write(RERUN, key(), add("b", true)));
+        var again = write(RERUN, key, add("a", true));
+        assertThat(again.status()).isEqualTo(202);
+        assertThat(again.data()).isEqualTo(first.data());
+        assertThat(write(RERUN, key, add("b", true)).code()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(count("eval_run")).isEqualTo(2);
+        assertThat(count("task_run WHERE task = 'RECOMMEND_RERUN'")).isEqualTo(1);
+    }
+
+    /** 보류로 멈춘 추천은 이어서 할 것이라 진행 중이고, 실패나 중단으로 끝나면 다시 받는다. */
+    @ParameterizedTest
+    @CsvSource({
+        "VENDOR_RECOMMEND, FAILED, 오류",
+        "VENDOR_RECOMMEND, STOPPED, TIME_LIMIT",
+        "RECOMMEND_RERUN, FAILED, 오류",
+        "RECOMMEND_RERUN, STOPPED, TIME_LIMIT"
+    })
+    void aHeldRecommendationIsInProgressUntilItEnds(String task, String status, String reason) {
+        String run;
+        if ("RECOMMEND_RERUN".equals(task)) {
+            run = write(RERUN, key(), add("a", true)).data().path("taskRunId").asString();
+        } else {
+            finish(SEEDED, "RANKING", null);
+            run =
+                    value(
+                            "INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor, payload) SELECT tenant_id, 'ERP_EVENT', 'first', 'VENDOR_RECOMMEND', 'PENDING', purchase_request_line_id, 'SYSTEM', jsonb_build_object('evalRunId', eval_run_id) FROM venfit.eval_run RETURNING task_run_id");
+        }
+        jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING', started_at = now()").update();
+        String line = "/api/v1/purchase-request-lines/" + LINE;
+        assertThat(write(line + "/hold", key(), Map.of("reason", "규격 확인")).status()).isEqualTo(200);
+        assertThat(value("SELECT status || '/' || stop_reason FROM venfit.task_run"))
+                .isEqualTo("STOPPED/BUYER_HOLD");
+        assertInProgress(write(RERUN, key(), add("b", true)));
+
+        // 재개를 기다리는 동안에도 진행 중이다
+        assertThat(write(line + "/resume", key(), Map.of("reason", "확인함")).status()).isEqualTo(200);
+        assertThat(value("SELECT status FROM venfit.task_run")).isEqualTo("PENDING");
+        assertInProgress(write(RERUN, key(), add("b", true)));
+
+        jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING', started_at = now()").update();
+        var ended =
+                call(
+                        post("/tools/v1/runs/" + run + "/finish")
+                                .header("X-Pr-Line-Id", LINE)
+                                .requestAttr(
+                                        ToolRun.NAME,
+                                        new ToolRun(UUID.fromString(run), task, "SYSTEM"))
+                                .contentType("application/json")
+                                .content(
+                                        json.writeValueAsString(
+                                                Map.of("status", status, "reason", reason))));
+        assertThat(ended.status()).as(ended.body().toString()).isEqualTo(200);
+        assertThat(write(RERUN, key(), add("b", true)).status()).isEqualTo(202);
+    }
+
+    @Test
+    void differentKeysAtTheSameTimeStartOneRun() {
+        var both =
+                Stream.of("a", "b")
+                        .map(text ->
+                                CompletableFuture.supplyAsync(
+                                        () -> write(RERUN, key(), add(text, true))))
+                        .toList();
+        var replies = both.stream().map(CompletableFuture::join).toList();
+        assertThat(replies).extracting(Reply::status).containsExactlyInAnyOrder(202, 409);
+        assertInProgress(replies.stream().filter(r -> r.status() == 409).findFirst().orElseThrow());
         assertThat(count("eval_run")).isEqualTo(2);
         assertThat(count("task_run WHERE task = 'RECOMMEND_RERUN'")).isEqualTo(1);
     }
@@ -186,6 +273,11 @@ class RecommendationRerunTests extends RfqApiTest {
                 .param(value)
                 .update();
         assertThat(texts(SEEDED)).containsExactly(text);
+    }
+
+    private static void assertInProgress(Reply refused) {
+        assertThat(refused.status()).isEqualTo(409);
+        assertThat(refused.code()).isEqualTo("RECOMMENDATION_IN_PROGRESS");
     }
 
     private static Map<String, Object> add(String text, boolean required) {

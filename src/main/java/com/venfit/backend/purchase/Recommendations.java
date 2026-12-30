@@ -247,7 +247,7 @@ class Recommendations {
                 .single();
     }
 
-    /** U-044. 앞선 조건에 더하고 뺀 새 평가를 만들어 추천을 다시 맡긴다. 보류 중이면 작업은 풀릴 때까지 기다린다. */
+    /** U-044. 앞선 조건에 더하고 뺀 새 평가를 만들어 추천을 다시 맡긴다. 앞선 추천이 끝나지 않았으면 거절한다. 보류 중이면 작업은 풀릴 때까지 기다린다. */
     @Transactional
     RerunStarted rerun(UUID lineId, String key, Rerun request) {
         String buyer = lines.owned(lineId).buyerEmpNo();
@@ -265,6 +265,10 @@ class Recommendations {
             return before.get();
         }
         line.requireOpen();
+        if (inProgress(lineId)) {
+            throw new ApiException(
+                    ErrorCode.RECOMMENDATION_IN_PROGRESS, "추천이 진행 중입니다. 끝난 뒤 다시 요청해 주세요.");
+        }
         Base base = base(lineId);
         UUID evalRunId =
                 jdbc.sql(
@@ -289,6 +293,18 @@ class Recommendations {
                         buyer,
                         Map.of("evalRunId", evalRunId, "requestHash", hash)));
         return started(lineId, key, hash).orElseThrow();
+    }
+
+    /** 끝나지 않은 평가가 있는지. 보류로 멈춘 작업의 평가는 열려 있고, 실패하거나 중단된 작업의 평가는 닫힌다. */
+    private boolean inProgress(UUID lineId) {
+        return jdbc.sql(
+                        """
+                        SELECT EXISTS (SELECT 1 FROM venfit.eval_run WHERE tenant_id = ? AND purchase_request_line_id = ?
+                                       AND status NOT IN ('DONE', 'FAILED', 'STOPPED'))\
+                        """)
+                .params(access.tenantId(), lineId)
+                .query(Boolean.class)
+                .single();
     }
 
     /** 같은 키로 이미 만든 재추천. 품목행이나 내용이 다르면 거절한다. */

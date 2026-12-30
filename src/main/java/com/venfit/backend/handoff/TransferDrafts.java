@@ -17,6 +17,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -292,7 +293,6 @@ public class TransferDrafts {
                         key,
                         reqHash,
                         req.rfqVendorIds(),
-                        input,
                         resolvedCodes,
                         lookupNumbers,
                         content,
@@ -1520,7 +1520,6 @@ public class TransferDrafts {
             String key,
             String reqHash,
             List<UUID> requestedIds,
-            AdditionalInput original,
             Map<UUID, String> resolvedCodes,
             Map<UUID, String> lookupNumbers,
             Map<String, Object> content,
@@ -1533,41 +1532,26 @@ public class TransferDrafts {
             return checked.replay();
         }
 
-        for (int i = 0; i < checked.selectedVendors().size(); i++) {
-            VendorCandidate v = checked.selectedVendors().get(i);
-            VendorCandidate before = original.selectedVendors().get(i);
-            UUID vendorRef = v.rfqVendorId();
-            String code = resolvedCodes.get(vendorRef);
-            if (v.vendorId() != before.vendorId()
-                    || !Objects.equals(checked.line().erpPrNo(), original.line().erpPrNo())
-                    || !buildQuoteMap(checked.line(), v, code, null)
-                            .equals(buildQuoteMap(original.line(), before, code, null))) {
-                throw new ApiException(ErrorCode.VERSION_MISMATCH, "ERP 전송 대상이 다른 요청에 의해 변경되었습니다.");
-            }
-            String bizNo = lookupNumbers.get(vendorRef);
-            if (bizNo == null) {
-                if (!Objects.equals(v.supplierCode(), before.supplierCode())) {
-                    throw unregisteredSupplier();
-                }
-            } else if (!bizNo.equals(suppliers.bizNo(vendorRef))) {
-                throw unregisteredSupplier();
-            } else if (!StringUtils.hasText(v.supplierCode())) {
-                suppliers.register(vendorRef, code, bizNo);
-            } else if (!code.equals(v.supplierCode())) {
-                throw unregisteredSupplier();
-            }
-        }
-        if (!lookupNumbers.isEmpty()) {
-            List<VendorCandidate> registered =
-                    loadVendorCandidates(lineId, tenantId, lookupNumbers.keySet());
-            if (registered.size() != lookupNumbers.size()
-                    || registered.stream()
-                            .anyMatch(v ->
-                                    !Objects.equals(
-                                            resolvedCodes.get(v.rfqVendorId()),
-                                            v.supplierCode()))) {
-                throw unregisteredSupplier();
-            }
+        // 코드 순서로 저장해 같은 업체들을 다른 품목행에서 함께 보내도 서로 기다리지 않게 한다
+        checked.selectedVendors().stream()
+                .filter(v ->
+                        !StringUtils.hasText(v.supplierCode())
+                                && suppliers
+                                        .bizNo(v.rfqVendorId())
+                                        .equals(lookupNumbers.get(v.rfqVendorId())))
+                .sorted(Comparator.comparing(v -> resolvedCodes.get(v.rfqVendorId())))
+                .forEach(v ->
+                        suppliers.register(
+                                v.rfqVendorId(),
+                                resolvedCodes.get(v.rfqVendorId()),
+                                lookupNumbers.get(v.rfqVendorId())));
+        if (!lookupNumbers.isEmpty()
+                && loadVendorCandidates(lineId, tenantId, lookupNumbers.keySet()).stream()
+                        .anyMatch(v ->
+                                !resolvedCodes.get(v.rfqVendorId()).equals(v.supplierCode()))) {
+            throw new ApiException(
+                    ErrorCode.VENDOR_NOT_REGISTERED,
+                    "ERP에서 찾은 거래처 코드를 이 업체로 확정하지 못했습니다. 거래처 코드를 확인한 뒤 다시 시도해 주세요.");
         }
 
         UUID draftId =

@@ -1117,6 +1117,33 @@ class TransferDraftTests {
     }
 
     @Test
+    void u130KeepsTheCodeTheBuyerConfirmedDuringTheLookup() throws Exception {
+        var setup = selectWithUnmappedVendors();
+        SUPPLIERS_BY_NUMBER.put("0000001001", "V01");
+        String key = UUID.randomUUID().toString();
+        onSupplierLookup =
+                () ->
+                        jdbc.sql(
+                                        """
+                                        INSERT INTO venfit.tenant_code_map (tenant_id, map_kind, source_key, vendor_id, status, confirmed_by, confirmed_at)
+                                        VALUES (?, 'ERP_VENDOR_CODE', 'BUYER-CODE', 1001, 'CONFIRMED', 'P20101', now())\
+                                        """)
+                                .param(HandoffFixtures.TENANT)
+                                .update();
+
+        createAdditional(key, setup.rv01())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("VENDOR_NOT_REGISTERED"));
+        assertThat(codeMappings("V01")).isEmpty();
+        assertThat(additionalDraftCount()).isZero();
+
+        createAdditional(key, setup.rv01())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.targets[0].erpVendorCode").value("BUYER-CODE"));
+        assertThat(codeMappings("V01")).isEmpty();
+    }
+
+    @Test
     void u130RejectedPreflightLeavesBothVendorsUnmapped() throws Exception {
         var setup = selectWithUnmappedVendors();
         SUPPLIERS_BY_NUMBER.put("0000001001", "V01");

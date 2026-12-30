@@ -3,6 +3,7 @@ package com.venfit.backend.purchase;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqLines;
@@ -13,7 +14,11 @@ import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import java.math.BigDecimal;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -27,12 +32,13 @@ import java.util.UUID;
 import java.util.stream.Stream;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 구매요청 초안의 발급과 저장. 버전 비교(lock)와 상태 판정(saved)은 초안을 고치는 모든 API가 함께 쓴다. */
+/** 구매요청 초안의 발급, 조회, 저장과 품목행 삭제. 버전 비교(lock)와 상태 판정(saved)은 초안을 고치는 모든 API가 함께 쓴다. */
 @Service
 public class PrDrafts {
 
@@ -56,6 +62,34 @@ public class PrDrafts {
     }
 
     public record Draft(UUID purchaseRequestId, int versionNo) {}
+
+    /** confirmedAt은 지금 버전을 확인한 시각이다. */
+    record Detail(
+            UUID purchaseRequestId,
+            int versionNo,
+            String status,
+            List<DetailLine> lines,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Instant confirmedAt) {}
+
+    /** holdReason은 지금 보류 중인 행에만 있다. */
+    record DetailLine(
+            UUID purchaseRequestLineId,
+            int lineNo,
+            String rawText,
+            String itemName,
+            JsonNode specs,
+            UUID termId,
+            String erpItemCode,
+            String lineStatus,
+            String requestedQty,
+            String requestedUom,
+            String erpQty,
+            String erpUom,
+            JsonNode conversionEvidence,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String holdReason,
+            LocalDate requestedDeliveryDate,
+            List<String> missingFields,
+            List<String> needsReconfirm) {}
 
     record Save(@NotNull Integer versionNo, @NotEmpty List<@NotNull @Valid SaveLine> lines) {}
 
@@ -234,6 +268,109 @@ public class PrDrafts {
         return draft;
     }
 
+    /** 구매 요청자의 사번. */
+    String requester() {
+        var user = access.currentUser();
+        if (!user.roles().contains(Role.REQUESTER)) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "구매 요청자만 할 수 있습니다.");
+        }
+        return user.empNo();
+    }
+
+    /** U-010. 채팅만 하고 저장하지 않은 빈 초안은 U-021처럼 없는 것이다. 버전과 품목행은 같은 시점의 것이다. */
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
+    Detail read(UUID id, String requester) {
+        record Header(int version, String status, OffsetDateTime confirmedAt) {}
+        Header header =
+                jdbc.sql(
+                                """
+                                SELECT version, status, CASE WHEN confirmed_version = version THEN confirmed_at END AS confirmed_at
+                                FROM venfit.purchase_request p WHERE tenant_id = ? AND purchase_request_id = ? AND requester_emp_no = ?
+                                  AND (status <> 'DRAFTING' OR EXISTS (SELECT 1 FROM venfit.purchase_request_line l WHERE l.purchase_request_id = p.purchase_request_id))\
+                                """)
+                        .params(access.tenantId(), id, requester)
+                        .query(Header.class)
+                        .optional()
+                        .orElseThrow(RfqLines::notFound);
+        List<DetailLine> lines =
+                jdbc.sql(
+                                """
+                                SELECT purchase_request_line_id, line_no, raw_text, item_name, specs, term_id, erp_item_code, line_status, requested_qty, requested_uom,
+                                       erp_qty, erp_uom, conversion_evidence, CASE WHEN line_status = 'QTY_HOLD' THEN hold_reason END AS hold_reason, requested_delivery_date,
+                                       COALESCE(missing_fields, '{}') AS missing_fields, COALESCE(reconfirm_fields, '{}') AS reconfirm_fields
+                                FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? AND closed_at IS NULL ORDER BY line_no\
+                                """)
+                        .params(access.tenantId(), id)
+                        .query((rs, i) -> detailLine(rs))
+                        .list();
+        return new Detail(
+                id,
+                header.version(),
+                header.status(),
+                lines,
+                header.confirmedAt() == null ? null : header.confirmedAt().toInstant());
+    }
+
+    private DetailLine detailLine(ResultSet rs) throws SQLException {
+        String specs = rs.getString("specs");
+        String evidence = rs.getString("conversion_evidence");
+        return new DetailLine(
+                rs.getObject("purchase_request_line_id", UUID.class),
+                rs.getInt("line_no"),
+                rs.getString("raw_text"),
+                rs.getString("item_name"),
+                specs == null ? null : json.readTree(specs),
+                rs.getObject("term_id", UUID.class),
+                rs.getString("erp_item_code"),
+                rs.getString("line_status"),
+                rs.getString("requested_qty"),
+                rs.getString("requested_uom"),
+                rs.getString("erp_qty"),
+                rs.getString("erp_uom"),
+                evidence == null ? null : json.readTree(evidence),
+                rs.getString("hold_reason"),
+                rs.getObject("requested_delivery_date", LocalDate.class),
+                List.of((String[]) rs.getArray("missing_fields").getArray()),
+                List.of((String[]) rs.getArray("reconfirm_fields").getArray()));
+    }
+
+    /** U-012. 행은 지우지 않고 종료한다. */
+    @Transactional
+    Draft deleteLine(UUID id, UUID lineId, String requester, String ifMatch) {
+        // 이미 종료한 행도 이 구매요청의 행이다. 동시에 지웠으면 lock이 버전 불일치로 답한다
+        boolean belongs =
+                jdbc.sql(
+                                "SELECT EXISTS (SELECT 1 FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? AND purchase_request_line_id = ?)")
+                        .params(access.tenantId(), id, lineId)
+                        .query(Boolean.class)
+                        .single();
+        if (!belongs) {
+            throw RfqLines.notFound();
+        }
+        lock(id, requester, ifMatch);
+        int closed =
+                jdbc.sql(
+                                """
+                                UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED', updated_at = now()
+                                WHERE tenant_id = ? AND purchase_request_id = ? AND purchase_request_line_id = ? AND closed_at IS NULL\
+                                """)
+                        .params(access.tenantId(), id, lineId)
+                        .update();
+        if (closed == 0) {
+            throw RfqLines.notFound();
+        }
+        boolean left =
+                jdbc.sql(
+                                "SELECT EXISTS (SELECT 1 FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? AND closed_at IS NULL)")
+                        .params(access.tenantId(), id)
+                        .query(Boolean.class)
+                        .single();
+        if (!left) {
+            throw new ApiException(ErrorCode.LAST_LINE, "마지막 품목은 지울 수 없습니다. 초안을 취소해 주세요.");
+        }
+        return saved(id);
+    }
+
     /** T-03. 보낸 품목행만 바꾼다. 응답에 품목행 ID가 없어 에이전트는 lineNo로도 기존 행을 가리킨다. */
     @Transactional
     Draft save(ToolRun run, UUID id, UUID headerLineId, String ifMatch, Save request) {
@@ -363,6 +500,11 @@ public class PrDrafts {
             throw invalid("lineNo");
         }
         return line;
+    }
+
+    /** 새 품목행을 넣는다. 부른 쪽이 lock과 saved를 함께 부른다. */
+    void add(UUID id, SaveLine line) {
+        write(id, null, line, Map.of());
     }
 
     private void write(

@@ -81,6 +81,9 @@ class ChatTurns {
     /** 끝난 답변. events는 message.delta와 시작·종료를 뺀 나머지다. */
     record Answer(String text, List<AgentChat.Event> events) {}
 
+    /** 동의를 물은 턴. event는 scope.consent.required의 내용이다. */
+    record ConsentAsked(UUID purchaseRequestId, String event) {}
+
     private record Conversation(String channel, String status, boolean expired) {}
 
     private record Run(
@@ -241,6 +244,44 @@ class ChatTurns {
                 })
                 .optional()
                 .orElse(null);
+    }
+
+    /** 본인의 요청 대화에서 용역 제외 동의를 물은 턴을 찾는다. */
+    ConsentAsked consentAsked(UUID conversationId, UUID turnId) {
+        record Asked(UUID purchaseRequestId, String uiPayload, boolean expired) {}
+        CurrentUser user = access.currentUser();
+        if (!user.roles().contains(Role.REQUESTER)) {
+            throw new ApiException(ErrorCode.FORBIDDEN, "구매 요청자만 할 수 있습니다.");
+        }
+        Asked asked =
+                jdbc.sql(
+                                """
+                                SELECT t.purchase_request_id, m.ui_payload::text AS ui_payload,
+                                       COALESCE(c.last_turn_at, c.created_at) <= now() - make_interval(days => ?) AS expired
+                                FROM venfit.conversation c
+                                JOIN venfit.chat_message m ON m.conversation_id = c.conversation_id AND m.role = 'ASSISTANT' AND m.ui_payload IS NOT NULL
+                                JOIN venfit.task_run t ON t.tenant_id = c.tenant_id AND t.event_id = m.turn_id::text AND t.task = 'CHAT' AND t.purchase_request_id IS NOT NULL
+                                WHERE c.conversation_id = ? AND c.tenant_id = ? AND c.emp_no = ? AND c.channel = 'REQUESTER' AND m.turn_id = ?\
+                                """)
+                        .params(
+                                RETENTION_DAYS,
+                                conversationId,
+                                access.tenantId(),
+                                user.empNo(),
+                                turnId)
+                        .query(Asked.class)
+                        .optional()
+                        .orElseThrow(RfqLines::notFound);
+        String event =
+                json.readValue(asked.uiPayload(), EVENTS).stream()
+                        .filter(e -> "scope.consent.required".equals(e.type()))
+                        .map(AgentChat.Event::data)
+                        .findFirst()
+                        .orElseThrow(RfqLines::notFound);
+        if (asked.expired()) {
+            throw new ApiException(ErrorCode.RETENTION_EXPIRED, "보존 기간이 지난 대화입니다. 새 대화를 시작해 주세요.");
+        }
+        return new ConsentAsked(asked.purchaseRequestId(), event);
     }
 
     private UUID message(

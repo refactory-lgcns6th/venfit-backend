@@ -68,14 +68,16 @@ class RunFinishes {
         int changed =
                 jdbc.sql(
                                 """
-                                UPDATE venfit.task_run SET status = :status,
+                                UPDATE venfit.task_run t SET status = :status,
                                     stop_reason = CASE WHEN :status = 'STOPPED' THEN :reason::text END,
                                     result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END,
                                     started_at = COALESCE(started_at, now()), ended_at = now(), updated_at = now()
-                                WHERE tenant_id = :tenant AND task_run_id = :id AND start_kind <> 'CHAT_TURN' -- 채팅은 R-01의 응답으로 끝난다
+                                WHERE t.tenant_id = :tenant AND t.task_run_id = :id AND t.start_kind <> 'CHAT_TURN' -- 채팅은 R-01의 응답으로 끝난다
                                   -- 보류와 엇갈려 완료한 실행은 여기서 끝낸다. 실패는 보류로 도구가 막혀 난 것일 수 있어 받지 않고 재개를 기다린다
-                                  AND (status = 'RUNNING' OR (:status = 'DONE' AND ((status = 'STOPPED' AND stop_reason = 'BUYER_HOLD') OR (status = 'PENDING' AND payload -> 'resume' = 'true'))))
-                                """)
+                                  AND (t.status = 'RUNNING' OR (:status = 'DONE' AND ((t.status = 'STOPPED' AND t.stop_reason = 'BUYER_HOLD') OR (t.status = 'PENDING' AND t.payload -> 'resume' = 'true'))))
+                                  AND NOT \
+                                """
+                                        + AgentTasks.RESTARTED)
                         .param("status", status.name())
                         .param("reason", reason)
                         .param("tenant", access.tenantId())
@@ -104,7 +106,9 @@ class RunFinishes {
                                          AS held FROM venfit.purchase_request_line l JOIN venfit.purchase_request p USING (purchase_request_id)) h
                                         WHERE t.tenant_id = :tenant AND t.task_run_id = :id AND t.status = 'RUNNING' AND t.task IN (:tasks)
                                           AND h.purchase_request_line_id = t.purchase_request_line_id
-                                        """)
+                                          AND NOT \
+                                        """
+                                        + AgentTasks.RESTARTED)
                         .param("tenant", access.tenantId())
                         .param("id", taskRunId)
                         .param("tasks", AgentTasks.HOLDABLE)

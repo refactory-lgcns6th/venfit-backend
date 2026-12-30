@@ -56,6 +56,15 @@ class AgentTasks {
                           AND r.purchase_request_line_id IS NOT DISTINCT FROM h.purchase_request_line_id AND r.work_record_id > h.work_record_id))\
             """;
 
+    /** 보류 재개가 거절돼 새 실행으로 이어받은 기존 실행인지. */
+    static final String RESTARTED =
+            """
+            EXISTS (SELECT 1 FROM venfit.task_run next
+                    WHERE next.tenant_id = t.tenant_id
+                      AND next.event_id = 'resume:' || t.task_run_id::text
+                      AND next.task = t.task)\
+            """;
+
     // 통지 메일은 삭제된 뒤에 쓴다. 삭제된 품목행은 보류를 풀 수 없어 보류도 보지 않는다
     private static final String NOT_HELD = " AND (t.task = 'NOTICE_DRAFT' OR NOT " + HELD + ")\n";
 
@@ -185,6 +194,10 @@ class AgentTasks {
                     .params(access.tenantId(), start.taskRunId())
                     .update();
         } catch (RuntimeException e) {
+            if (resume && isNotResumable(e)) {
+                restart(start);
+                return;
+            }
             String reason = e.getClass().getSimpleName();
             if (start.attemptCount() >= MAX_START_ATTEMPTS
                     || e instanceof HttpClientErrorException http
@@ -217,6 +230,69 @@ class AgentTasks {
                     return; // 연결되지 않으면 나머지도 제한 시간까지 기다리게 된다
                 }
             }
+        }
+    }
+
+    private boolean isNotResumable(RuntimeException e) {
+        if (!(e instanceof HttpClientErrorException http) || http.getStatusCode().value() != 409) {
+            return false;
+        }
+        String body = http.getResponseBodyAsString();
+        if (body.isBlank()) {
+            return false;
+        }
+        try {
+            var tree = json.readTree(body);
+            return "NOT_RESUMABLE".equals(tree.path("error").path("code").asString(""))
+                    || "NOT_RESUMABLE".equals(tree.path("code").asString(""));
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    /** 이어 갈 수 없는 실행은 보류 중단 상태로 남기고, 새 실행 ID로 처음부터 다시 시작하게 1건만 만든다. */
+    private void restart(Start start) {
+        UUID next =
+                tx.execute(status -> {
+                    int stopped =
+                            jdbc.sql(
+                                            """
+                                            UPDATE venfit.task_run
+                                            SET status = 'STOPPED', stop_reason = 'BUYER_HOLD',
+                                                payload = COALESCE(payload, '{}'::jsonb) - 'resume',
+                                                ended_at = COALESCE(ended_at, now()), updated_at = now()
+                                            WHERE tenant_id = ? AND task_run_id = ? AND status = 'RUNNING' AND started_at IS NULL
+                                            """)
+                                    .params(access.tenantId(), start.taskRunId())
+                                    .update();
+                    if (stopped != 1) {
+                        return null;
+                    }
+                    return jdbc.sql(
+                                    """
+                                    INSERT INTO venfit.task_run (
+                                        tenant_id, start_kind, event_id, task, status,
+                                        chat_message_id, purchase_request_id, purchase_request_line_id, mail_message_id,
+                                        actor, payload)
+                                    SELECT tenant_id, start_kind, 'resume:' || task_run_id::text, task, 'PENDING',
+                                        chat_message_id, purchase_request_id, purchase_request_line_id, mail_message_id,
+                                        actor, (COALESCE(payload, '{}'::jsonb) - 'resume') || jsonb_build_object('resumedFrom', task_run_id::text)
+                                    FROM venfit.task_run
+                                    WHERE tenant_id = ? AND task_run_id = ?
+                                    ON CONFLICT (tenant_id, event_id, task) DO NOTHING
+                                    RETURNING task_run_id
+                                    """)
+                            .params(access.tenantId(), start.taskRunId())
+                            .query(UUID.class)
+                            .optional()
+                            .orElse(null);
+                });
+        if (next != null) {
+            log.info(
+                    "보류 재개 불가로 새 실행 생성 task={} old_task_run_id={} new_task_run_id={}",
+                    start.task(),
+                    start.taskRunId(),
+                    next);
         }
     }
 

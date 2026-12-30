@@ -20,6 +20,7 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -37,10 +38,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import tools.jackson.databind.JsonNode;
@@ -129,6 +132,114 @@ class HoldTests extends RfqApiTest {
                         value("SELECT trace_id FROM venfit.task_run"));
         finishes.finish(run, RunFinishes.Status.DONE, null);
         assertThat(count("eval_run WHERE status = 'DONE'")).isEqualTo(1);
+    }
+
+    /** 보류 재개가 409 NOT_RESUMABLE로 거절되면 새 실행 ID로 처음부터 다시 시작하고, 이전 실행의 늦은 알림은 막는다. */
+    @Test
+    void restartsWithANewRunWhenAgentSaysNotResumable() {
+        UUID oldRun = recommendation();
+        tasks.startNext();
+        write(LINE_PATH + "/hold", key(), Map.of("reason", "규격 확인"));
+        write(LINE_PATH + "/resume", key(), Map.of("reason", "확인함"));
+
+        doThrow(
+                        conflict(
+                                "{\"error\":{\"code\":\"NOT_RESUMABLE\",\"message\":\"checkpoint missing\"}}"))
+                .when(agent)
+                .start(eq(oldRun), any(), any(), any(), any(), eq(true), any());
+        tasks.startNext();
+
+        assertThat(count("task_run")).isEqualTo(2);
+        assertThat(state(oldRun)).isEqualTo("STOPPED/BUYER_HOLD");
+        assertThat(count("eval_run WHERE status = 'CANDIDATE_LOOKUP'")).isEqualTo(1);
+
+        UUID newRun =
+                UUID.fromString(
+                        value(
+                                "SELECT task_run_id FROM venfit.task_run WHERE task_run_id <> '"
+                                        + oldRun
+                                        + "'"));
+        assertThat(state(newRun)).isEqualTo("PENDING/null");
+        assertThat(
+                        value(
+                                "SELECT payload ->> 'resumedFrom' FROM venfit.task_run WHERE task_run_id = '"
+                                        + newRun
+                                        + "'"))
+                .isEqualTo(oldRun.toString());
+        assertThat(
+                        count(
+                                "task_run WHERE task_run_id = '"
+                                        + newRun
+                                        + "' AND jsonb_exists(payload, 'resume')"))
+                .isZero();
+
+        // 새 실행이 생긴 뒤 이전 실행으로 늦은 T-34가 와도 새 실행과 추천 상태를 건드리지 않는다
+        assertThatThrownBy(() -> finishes.finish(oldRun, RunFinishes.Status.DONE, null))
+                .isInstanceOf(ApiException.class);
+        assertThatThrownBy(() -> finishes.finish(oldRun, RunFinishes.Status.FAILED, "TOOL_ERROR"))
+                .isInstanceOf(ApiException.class);
+        assertThatThrownBy(() ->
+                        finishes.finish(oldRun, RunFinishes.Status.STOPPED, "TOOL_NOT_ALLOWED"))
+                .isInstanceOf(ApiException.class);
+        finishes.finish(oldRun, RunFinishes.Status.STOPPED, "BUYER_HOLD");
+        assertThat(state(oldRun)).isEqualTo("STOPPED/BUYER_HOLD");
+        assertThat(state(newRun)).isEqualTo("PENDING/null");
+        assertThat(count("eval_run WHERE status = 'CANDIDATE_LOOKUP'")).isEqualTo(1);
+
+        // 새 실행은 resume=false로 시작하고, payload의 resumedFrom은 R-02 input에 포함하지 않는다
+        var input =
+                json.valueToTree(
+                        Map.of("evalRunId", value("SELECT eval_run_id FROM venfit.eval_run")));
+        tasks.startNext();
+        verify(agent)
+                .start(
+                        eq(newRun),
+                        eq("VENDOR_RECOMMEND"),
+                        eq(UUID.fromString(REQUEST)),
+                        eq(UUID.fromString(LINE)),
+                        eq(input),
+                        eq(false),
+                        any());
+        assertThat(state(newRun)).isEqualTo("RUNNING/null");
+
+        // 다시 보류하고 풀어도 이미 새 실행을 만든 기존 실행은 다시 PENDING으로 돌리지 않는다
+        write(LINE_PATH + "/hold", key(), Map.of("reason", "재확인"));
+        write(LINE_PATH + "/resume", key(), Map.of("reason", "재개"));
+        assertThat(state(oldRun)).isEqualTo("STOPPED/BUYER_HOLD");
+        assertThat(state(newRun)).isEqualTo("PENDING/null");
+        assertThat(count("task_run")).isEqualTo(2);
+
+        tasks.startNext();
+        finishes.finish(newRun, RunFinishes.Status.DONE, null);
+        assertThat(state(newRun)).isEqualTo("DONE/null");
+        assertThat(count("eval_run WHERE status = 'DONE'")).isEqualTo(1);
+    }
+
+    /** NOT_RESUMABLE이 아닌 409나 resume=false에서의 409 NOT_RESUMABLE은 기존처럼 실패 처리한다. */
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "true|{\"error\":{\"code\":\"ALREADY_RUNNING\"}}",
+                "true|",
+                "false|{\"error\":{\"code\":\"NOT_RESUMABLE\"}}"
+            })
+    void failsOnOtherConflictOrNonResumeNotResumable(boolean resume, String body) {
+        UUID run = recommendation();
+        if (resume) {
+            tasks.startNext();
+            write(LINE_PATH + "/hold", key(), Map.of("reason", "규격 확인"));
+            write(LINE_PATH + "/resume", key(), Map.of("reason", "확인함"));
+        }
+        doThrow(conflict(body == null ? "" : body))
+                .when(agent)
+                .start(eq(run), any(), any(), any(), any(), eq(resume), any());
+        tasks.startNext();
+
+        assertThat(count("task_run")).isEqualTo(1);
+        assertThat(state(run)).isEqualTo("FAILED/null");
+        assertThat(count("eval_run WHERE status = 'FAILED' AND completed_at IS NOT NULL"))
+                .isEqualTo(1);
     }
 
     /** 멈추라는 알림보다 먼저 끝난 실행은 재개를 기다리지 않고 끝낸다. */
@@ -379,6 +490,22 @@ class HoldTests extends RfqApiTest {
 
     private String state() {
         return value("SELECT status || '/' || COALESCE(stop_reason, 'null') FROM venfit.task_run");
+    }
+
+    private String state(UUID taskRunId) {
+        return value(
+                "SELECT status || '/' || COALESCE(stop_reason, 'null') FROM venfit.task_run WHERE task_run_id = '"
+                        + taskRunId
+                        + "'");
+    }
+
+    private static HttpClientErrorException conflict(String body) {
+        return HttpClientErrorException.create(
+                HttpStatus.CONFLICT,
+                "Conflict",
+                HttpHeaders.EMPTY,
+                body.getBytes(StandardCharsets.UTF_8),
+                StandardCharsets.UTF_8);
     }
 
     private UUID recommendation() {

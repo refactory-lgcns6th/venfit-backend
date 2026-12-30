@@ -61,6 +61,8 @@ class AgentHeldRuns implements HeldRuns {
                                 + inScope("'STOPPED'")
                                 + " AND t.stop_reason = 'BUYER_HOLD' AND l.closed_at IS NULL AND NOT "
                                 + AgentTasks.HELD
+                                + " AND NOT "
+                                + AgentTasks.RESTARTED
                                 + ")")
                 .param("tenant", access.tenantId())
                 .param("request", purchaseRequestId)

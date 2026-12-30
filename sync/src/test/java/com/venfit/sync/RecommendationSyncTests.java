@@ -113,6 +113,42 @@ class RecommendationSyncTests {
     }
 
     @Test
+    void waitsForGraphThenRetriesOnlyIndex() {
+        stores.afterGraph = () -> stores.graph = new Applied(0, 0);
+        assertThat(apply()).isEqualTo(Step.WAIT_FOR_GRAPH);
+        assertThat(stores.calls).containsExactly(BASE, DELTA, "schemas", "restart");
+        assertThat(stores.search).isEqualTo(OLD_INDEX);
+
+        stores.calls.clear();
+        stores.graph = GRAPH;
+        stores.fail = "index";
+        assertThatThrownBy(this::apply).hasMessage("실패");
+        assertThat(stores.search).isEqualTo(OLD_INDEX);
+        stores.fail = null;
+        assertThat(apply()).isEqualTo(Step.CURRENT);
+        assertThat(apply()).isEqualTo(Step.CURRENT);
+        assertThat(stores.calls).containsExactly("index", "index");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"graph", "bundle", "schema", "vendor"})
+    void rejectsMismatchedCheckpointsAfterGraphRequest(String changed) {
+        stores.afterGraph =
+                switch (changed) {
+                    case "graph" -> () -> stores.graph = new Applied(9, 2);
+                    case "bundle" -> () -> stores.graph = new Applied(10, 3);
+                    case "schema" -> () -> stores.schemaBundle = 8;
+                    case "vendor" -> () -> stores.vendor = new Applied(10, 5);
+                    default -> throw new AssertionError(changed);
+                };
+        assertThatThrownBy(this::apply)
+                .isInstanceOf(SyncException.class)
+                .hasMessageContaining("판본");
+        assertThat(stores.search).isEqualTo(OLD_INDEX);
+        assertThat(stores.calls).doesNotContain("index");
+    }
+
+    @Test
     void unchangedGraphNeedsNoRestartAndCachedVectorStillGetsChecked() {
         stores.graph = new Applied(8, 3);
         stores.search = new Applied(8, 7);
@@ -254,6 +290,8 @@ class RecommendationSyncTests {
     private final class FakeStores implements RecommendationSync.Stores {
         final List<String> calls = new ArrayList<>();
         final Map<String, String> hashes = new HashMap<>();
+        Applied vendor = VENDOR;
+        Runnable afterGraph = () -> {};
         Applied graph = new Applied(0, 0);
         Applied search = OLD_INDEX;
         long schemaBundle;
@@ -268,7 +306,7 @@ class RecommendationSyncTests {
         }
 
         public Applied aurora() {
-            return VENDOR;
+            return vendor;
         }
 
         public Applied neo4j() {
@@ -311,6 +349,7 @@ class RecommendationSyncTests {
             attempt(restart ? "restart" : "graph");
             assertThat(bytes).isEqualTo(payload);
             graph = target;
+            afterGraph.run();
         }
 
         public void index(Applied target, Path path) {

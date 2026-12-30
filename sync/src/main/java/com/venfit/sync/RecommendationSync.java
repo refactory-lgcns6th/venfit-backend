@@ -31,6 +31,7 @@ final class RecommendationSync {
     interface Stores {
         Applied aurora();
 
+        // 재시작 요청이 아니라 실제 복원이 끝난 판본만 반환한다.
         Applied neo4j();
 
         Applied search();
@@ -47,6 +48,7 @@ final class RecommendationSync {
 
         void schemas(long bundle, Map<String, JsonNode> documents);
 
+        // 같은 대상의 진행 중인 요청은 중복 실행하지 않는다.
         void graph(Applied target, byte[] verifiedPayload, boolean restart);
 
         void index(Applied target, Path parquet);
@@ -113,6 +115,17 @@ final class RecommendationSync {
                 stores.schemas(bundle, documents);
             }
             stores.graph(graphTarget, verifiedPayload, !plan.datasetFiles().isEmpty());
+        }
+        // graph-sync가 요청만 접수하고 돌아올 수 있어 색인 전환 직전에 판본을 다시 확인한다.
+        if (!vendor.equals(stores.aurora()) || stores.schemaBundle() != bundle) {
+            throw new SyncException(SyncException.Side.LOCAL, "업체 또는 규격 스키마의 적용 판본이 바뀌었다");
+        }
+        Applied confirmed = stores.neo4j();
+        if (!graphTarget.equals(confirmed)) {
+            if (graph.equals(confirmed)) {
+                return Step.WAIT_FOR_GRAPH;
+            }
+            throw new SyncException(SyncException.Side.LOCAL, "Neo4j 적용 판본이 목표와 다르다");
         }
         if (parquet != null) {
             stores.index(new Applied(bundle, embedding.version()), parquet);

@@ -104,7 +104,13 @@ class ChatTests {
         assertThat(call.authorization()).isEqualTo("Bearer " + MockAgent.TOKEN);
         assertThat(call.body().propertyNames())
                 .containsExactlyInAnyOrder(
-                        "taskRunId", "conversationId", "turnId", "channel", "text");
+                        "taskRunId",
+                        "conversationId",
+                        "turnId",
+                        "channel",
+                        "text",
+                        "purchaseRequestId",
+                        "draftVersionNo");
         assertThat(call.body().path("channel").asString()).isEqualTo("REQUESTER");
         String trace = response.getHeader("X-Trace-Id");
         assertThat(trace).isNotBlank().isEqualTo(call.traceId());
@@ -433,6 +439,103 @@ class ChatTests {
                 .isEqualTo("422 VALIDATION_FAILED");
         assertThat(messages(conversation)).isEmpty();
         assertThat(AGENT.calls).isEmpty();
+    }
+
+    /** 초안은 대화마다 하나를 이어 쓰고, 끝난 구매요청 뒤에는 새로 만든다. */
+    @Test
+    void requesterTurnsCarryTheDraftOfTheConversation() throws Exception {
+        String conversation = open();
+        send(conversation, key(), TEXT);
+        String draft = sentDraft();
+        assertThat(sentVersion()).isEqualTo(1);
+        assertThat(
+                        jdbc.sql(
+                                        """
+                                        SELECT p.status || ' ' || p.requester_emp_no || ' ' || (p.conversation_id = ?::uuid) || ' ' || (p.tenant_id = t.tenant_id)
+                                        FROM venfit.purchase_request p JOIN venfit.task_run t ON t.purchase_request_id = p.purchase_request_id
+                                        WHERE p.purchase_request_id = ?::uuid\
+                                        """)
+                                .params(conversation, draft)
+                                .query(String.class)
+                                .single())
+                .isEqualTo("DRAFTING M20101 true true");
+
+        // 화면이나 도구가 올린 최신 버전을 보낸다. 제출해 결과를 기다리는 것도 이어 쓴다.
+        change(draft, "version = 4, status = 'RESULT_WAIT'");
+        send(conversation, key(), TEXT);
+        assertThat(sentDraft()).isEqualTo(draft);
+        assertThat(sentVersion()).isEqualTo(4);
+
+        // 실패한 메시지는 그사이 끝났어도 처음 연결한 것으로 다시 보낸다.
+        String failed = key();
+        AGENT.status = 503;
+        send(conversation, failed, TEXT);
+        change(draft, "status = 'CANCELLED'");
+        AGENT.status = 200;
+        send(conversation, failed, TEXT);
+        assertThat(sentDraft()).isEqualTo(draft);
+
+        send(conversation, key(), TEXT);
+        assertThat(sentDraft()).isNotEqualTo(draft);
+        assertThat(sentVersion()).isEqualTo(1);
+        String second = sentDraft();
+        send(open(), key(), TEXT);
+        assertThat(sentDraft()).isNotIn(draft, second);
+    }
+
+    @Test
+    void buyerTurnsCarryNoDraft() throws Exception {
+        login("P20101", Role.BUYER);
+        String conversation =
+                json.readTree(
+                                post("/api/v1/chat/sessions", Map.of("channel", "BUYER"), null)
+                                        .getContentAsString())
+                        .path("data")
+                        .path("conversationId")
+                        .asString();
+        send(conversation, key(), TEXT);
+        assertThat(AGENT.calls.getLast().body().propertyNames())
+                .containsExactlyInAnyOrder(
+                        "taskRunId", "conversationId", "turnId", "channel", "text");
+        assertThat(
+                        jdbc.sql("SELECT count(*) FROM venfit.purchase_request")
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(1);
+    }
+
+    @Test
+    void emptyDraftIsNotShownOrSubmitted() throws Exception {
+        send(open(), key(), TEXT);
+        String path = "/api/v1/purchase-requests/" + sentDraft();
+        assertThat(code(mvc.perform(MockMvcRequestBuilders.get(path)).andReturn().getResponse()))
+                .isEqualTo("404 NOT_FOUND");
+        assertThat(
+                        mvc.perform(MockMvcRequestBuilders.get("/api/v1/purchase-requests"))
+                                .andReturn()
+                                .getResponse()
+                                .getContentAsString())
+                .contains("0010001046")
+                .doesNotContain(sentDraft());
+        assertThat(code(post(path + "/submit", Map.of("confirmedVersionNo", 1), key())))
+                .isEqualTo("409 VERSION_MISMATCH");
+    }
+
+    private void change(String draft, String columns) {
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET "
+                                + columns
+                                + " WHERE purchase_request_id = ?::uuid")
+                .param(draft)
+                .update();
+    }
+
+    private static String sentDraft() {
+        return AGENT.calls.getLast().body().path("purchaseRequestId").asString();
+    }
+
+    private static int sentVersion() {
+        return AGENT.calls.getLast().body().path("draftVersionNo").asInt();
     }
 
     private static long elapsed(long start) {

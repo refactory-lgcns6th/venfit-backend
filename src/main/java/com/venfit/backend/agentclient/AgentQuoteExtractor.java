@@ -4,17 +4,12 @@ import com.venfit.backend.quote.QuoteCallException;
 import com.venfit.backend.quote.QuoteExtractor;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
-import org.slf4j.MDC;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
@@ -51,15 +46,7 @@ public class AgentQuoteExtractor implements QuoteExtractor {
     }
 
     public AgentQuoteExtractor(String baseUrl, Path tokenFile, Duration timeout, JsonMapper json) {
-        // 기본값(HTTP/2 전환 요청)이면 uvicorn 설정에 따라 POST 본문이 사라진다.
-        var http =
-                HttpClient.newBuilder()
-                        .version(HttpClient.Version.HTTP_1_1)
-                        .connectTimeout(Duration.ofSeconds(3))
-                        .build();
-        var factory = new JdkClientHttpRequestFactory(http);
-        factory.setReadTimeout(timeout);
-        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
+        this.client = QuoteClients.http11Client(baseUrl, timeout);
         this.tokenFile = tokenFile;
         this.json = json;
     }
@@ -69,8 +56,8 @@ public class AgentQuoteExtractor implements QuoteExtractor {
         if (request == null || request.itemName() == null || request.itemName().isBlank()) {
             throw new IllegalArgumentException("품목명이 필요합니다.");
         }
-        String token = readToken();
-        String effectiveTrace = resolveTraceId(traceId);
+        String token = QuoteClients.readToken(tokenFile);
+        String effectiveTrace = QuoteClients.resolveTraceId(traceId);
         byte[] payload = json.writeValueAsBytes(request);
         try {
             return client.post()
@@ -93,30 +80,6 @@ public class AgentQuoteExtractor implements QuoteExtractor {
         } catch (ResourceAccessException e) {
             throw QuoteCallException.transport(e);
         }
-    }
-
-    private String readToken() {
-        String token;
-        try {
-            token = Files.readString(tokenFile).strip();
-        } catch (IOException e) {
-            throw QuoteCallException.tokenUnavailable();
-        }
-        if (token.isEmpty()) {
-            throw QuoteCallException.tokenUnavailable();
-        }
-        return token;
-    }
-
-    private static String resolveTraceId(String traceId) {
-        if (traceId != null && !traceId.isBlank()) {
-            return traceId;
-        }
-        String fromMdc = MDC.get("trace_id");
-        if (fromMdc != null && !fromMdc.isBlank()) {
-            return fromMdc;
-        }
-        return UUID.randomUUID().toString().replace("-", "");
     }
 
     private Extracted parse(InputStream body) throws IOException {

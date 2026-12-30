@@ -62,16 +62,22 @@ class RunFinishes {
             int length = reason.codePointCount(0, reason.length());
             reason = reason.substring(0, reason.offsetByCodePoints(0, Math.min(length, 500)));
         }
+        if ("BUYER_HOLD".equals(reason) && status == Status.STOPPED) {
+            return held(taskRunId);
+        }
         int changed =
                 jdbc.sql(
                                 """
-                                UPDATE venfit.task_run SET status = :status,
+                                UPDATE venfit.task_run t SET status = :status,
                                     stop_reason = CASE WHEN :status = 'STOPPED' THEN :reason::text END,
                                     result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END,
                                     started_at = COALESCE(started_at, now()), ended_at = now(), updated_at = now()
-                                WHERE tenant_id = :tenant AND task_run_id = :id AND status = 'RUNNING'
-                                  AND start_kind <> 'CHAT_TURN' -- 채팅은 R-01의 응답으로 끝난다
-                                """)
+                                WHERE t.tenant_id = :tenant AND t.task_run_id = :id AND t.start_kind <> 'CHAT_TURN' -- 채팅은 R-01의 응답으로 끝난다
+                                  -- 보류와 엇갈려 완료한 실행은 여기서 끝낸다. 실패는 보류로 도구가 막혀 난 것일 수 있어 받지 않고 재개를 기다린다
+                                  AND (t.status = 'RUNNING' OR (:status = 'DONE' AND ((t.status = 'STOPPED' AND t.stop_reason = 'BUYER_HOLD') OR (t.status = 'PENDING' AND t.payload -> 'resume' = 'true'))))
+                                  AND NOT \
+                                """
+                                        + AgentTasks.RESTARTED)
                         .param("status", status.name())
                         .param("reason", reason)
                         .param("tenant", access.tenantId())
@@ -80,9 +86,53 @@ class RunFinishes {
         if (changed == 1) {
             cleanUp(jdbc, taskRunId);
         } else if (!new Ended(status.name(), reason).equals(ended(taskRunId))) {
-            throw new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "끝낼 수 있는 실행이 아닙니다.");
+            throw notEnded();
         }
         return new Finished(taskRunId, status);
+    }
+
+    /** 보류로 멈췄다는 알림. 이어서 할 실행이라 정리하지 않고, 이미 재개했으면 다시 대기시킨다. R-02는 실행 중인 것을 새로 시작하지 않는다. */
+    private Finished held(UUID taskRunId) {
+        int changed =
+                jdbc.sql(
+                                """
+                                UPDATE venfit.task_run t SET status = CASE WHEN h.held THEN 'STOPPED' ELSE 'PENDING' END, stop_reason = CASE WHEN h.held THEN 'BUYER_HOLD' END,
+                                    ended_at = CASE WHEN h.held THEN now() END, started_at = CASE WHEN h.held THEN COALESCE(t.started_at, now()) END,
+                                    payload = CASE WHEN h.held THEN t.payload ELSE t.payload || '{"resume": true}' END, updated_at = now()
+                                FROM (SELECT l.purchase_request_line_id, \
+                                """
+                                        + AgentTasks.HELD
+                                        + """
+                                         AS held FROM venfit.purchase_request_line l JOIN venfit.purchase_request p USING (purchase_request_id)) h
+                                        WHERE t.tenant_id = :tenant AND t.task_run_id = :id AND t.status = 'RUNNING' AND t.task IN (:tasks)
+                                          AND h.purchase_request_line_id = t.purchase_request_line_id
+                                          AND NOT \
+                                        """
+                                        + AgentTasks.RESTARTED)
+                        .param("tenant", access.tenantId())
+                        .param("id", taskRunId)
+                        .param("tasks", AgentTasks.HOLDABLE)
+                        .update();
+        if (changed == 0 && !alreadyHeld(taskRunId)) {
+            throw notEnded();
+        }
+        return new Finished(taskRunId, Status.STOPPED);
+    }
+
+    /** 이미 보류로 멈췄거나 재개를 기다리는지. 재개를 기다리는 행을 고치면 동시에 온 재개가 놓칠 수 있어 읽기만 한다. */
+    private boolean alreadyHeld(UUID taskRunId) {
+        return jdbc.sql(
+                        """
+                        SELECT EXISTS (SELECT 1 FROM venfit.task_run WHERE tenant_id = ? AND task_run_id = ?
+                                       AND ((status = 'STOPPED' AND stop_reason = 'BUYER_HOLD') OR (status = 'PENDING' AND payload -> 'resume' = 'true')))\
+                        """)
+                .params(access.tenantId(), taskRunId)
+                .query(Boolean.class)
+                .single();
+    }
+
+    private static ApiException notEnded() {
+        return new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "끝낼 수 있는 실행이 아닙니다.");
     }
 
     private Ended ended(UUID taskRunId) {

@@ -1,6 +1,7 @@
 package com.venfit.backend.rfq;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
@@ -499,10 +500,20 @@ class PrSubmissionTests extends RfqApiTest {
                 .single();
     }
 
-    /** U-017과 T-03이 같은 초안을 동시에 잡으면 먼저 잠근 쪽만 통과한다. */
+    /** U-017과 초안을 고치는 API(T-03, U-012)가 같은 초안을 동시에 잡으면 먼저 잠근 쪽만 통과한다. */
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void onlyOneOfSubmitAndDraftSavePasses(boolean submitFirst) {
+    @CsvSource({"true,false", "false,false", "true,true", "false,true"})
+    void onlyOneOfSubmitAndDraftChangePasses(boolean submitFirst, boolean delete) {
+        if (delete) {
+            jdbc.sql(
+                            """
+                            INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, item_name, erp_item_code, specs,
+                                erp_qty, erp_uom, requested_delivery_date, line_status)
+                            SELECT tenant_id, purchase_request_id, 2, raw_text, item_name, erp_item_code, specs, erp_qty, erp_uom, requested_delivery_date, line_status
+                            FROM venfit.purchase_request_line
+                            """)
+                    .update();
+        }
         UUID run = chatRun();
         var replies =
                 new TransactionTemplate(transactions)
@@ -514,10 +525,12 @@ class PrSubmissionTests extends RfqApiTest {
                             waitForLocks(submitFirst ? 1 : 0);
                             var save =
                                     async(() ->
-                                            saveDraft(
-                                                    run,
-                                                    1,
-                                                    "\"requestedQty\":5,\"missingFields\":[]"));
+                                            delete
+                                                    ? deleteLine()
+                                                    : saveDraft(
+                                                            run,
+                                                            1,
+                                                            "\"requestedQty\":5,\"missingFields\":[]"));
                             waitForLocks(submitFirst ? 2 : 1);
                             if (submit == null) {
                                 submit = async(() -> submit(key(), 1));
@@ -534,7 +547,11 @@ class PrSubmissionTests extends RfqApiTest {
             assertThat(saved.status()).isEqualTo(200);
             assertThat(submitted.code()).isEqualTo("VERSION_MISMATCH");
         }
-        assertThat(count("purchase_request_line WHERE requested_qty = 5"))
+        assertThat(
+                        count(
+                                delete
+                                        ? "purchase_request_line WHERE closed_at IS NOT NULL"
+                                        : "purchase_request_line WHERE requested_qty = 5"))
                 .isEqualTo(submitFirst ? 0 : 1);
         assertThat(ADAPTER.count("POST", "/erp/v1/purchase-requests"))
                 .isEqualTo(submitFirst ? 1 : 0);
@@ -622,6 +639,10 @@ class PrSubmissionTests extends RfqApiTest {
             assertThat(count("work_record WHERE kind = 'PR_REGISTERED'")).isEqualTo(1);
             ExposureTests.assertNotRecorded(jdbc, output, all);
         }
+    }
+
+    private Reply deleteLine() {
+        return call(delete(PR + "/lines/" + LINE).header("If-Match", "1"));
     }
 
     private Reply submit(String key, int version) {

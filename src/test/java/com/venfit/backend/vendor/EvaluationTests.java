@@ -173,12 +173,16 @@ class EvaluationTests extends RfqApiTest {
     }
 
     private Reply finish() {
+        return finish("{\"status\":\"DONE\"}");
+    }
+
+    private Reply finish(String body) {
         return call(
                 post("/tools/v1/runs/" + run.taskRunId() + "/finish")
                         .header("X-Pr-Line-Id", LINE)
                         .requestAttr(ToolRun.NAME, run)
                         .contentType("application/json")
-                        .content("{\"status\":\"DONE\"}"));
+                        .content(body));
     }
 
     /** "상태/제외 사유/등록번호" */
@@ -240,6 +244,39 @@ class EvaluationTests extends RfqApiTest {
         assertThat(vendor.path("matchedSpecCount").asInt()).isEqualTo(2);
         assertThat(vendor.path("isExistingSupplier").asBoolean()).isTrue();
         assertThat(vendor.path("judgments").path(0).path("verdict").asString()).isEqualTo("MET");
+
+        assertThat(finish().status()).isEqualTo(200);
+        assertThat(stage()).isEqualTo("RECOMMEND");
+        var records =
+                read("/api/v1/purchase-requests/" + prId() + "/audit-trail?kind=RECOMMEND_DONE")
+                        .data();
+        assertThat(records.size()).isEqualTo(1);
+        var detail = records.path(0).path("detail");
+        assertThat(detail.path("eval_run_id").asString())
+                .isEqualTo(value("SELECT eval_run_id FROM venfit.eval_run"));
+        assertThat(detail.path("vendor_ids").toString()).isEqualTo("[1014]");
+        assertThat(detail.path("round").asString()).isEqualTo("FIRST");
+    }
+
+    @Test
+    void failedEvaluationHasNoStage() {
+        assertThat(finish("{\"status\":\"FAILED\",\"reason\":\"TOOL_ERROR\"}").status())
+                .isEqualTo(200);
+        assertThat(stage()).isEqualTo("null");
+    }
+
+    private String prId() {
+        return value("SELECT purchase_request_id FROM venfit.purchase_request");
+    }
+
+    private String stage() {
+        return read("/api/v1/purchase-requests/" + prId())
+                .data()
+                .path("lines")
+                .path(0)
+                .path("stage")
+                .toString()
+                .replace("\"", "");
     }
 
     @Test
@@ -1655,6 +1692,10 @@ class EvaluationTests extends RfqApiTest {
         assertThat(finish().status()).isEqualTo(200);
         assertThat(value("SELECT concat_ws('/', status, result, none_reason) FROM venfit.eval_run"))
                 .isEqualTo("DONE/NONE");
+        assertThat(
+                        value(
+                                "SELECT detail -> 'vendor_ids' FROM venfit.work_record WHERE kind = 'RECOMMEND_DONE'"))
+                .isEqualTo("[]");
     }
 
     @Test

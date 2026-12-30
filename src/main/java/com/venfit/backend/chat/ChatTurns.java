@@ -8,6 +8,8 @@ import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Tasks;
 import com.venfit.backend.common.Tasks.TaskCommand;
+import com.venfit.backend.purchase.PrDrafts;
+import com.venfit.backend.purchase.PrDrafts.Draft;
 import com.venfit.backend.rfq.RfqLines;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -35,6 +37,7 @@ class ChatTurns {
     private final Access access;
     private final JdbcClient jdbc;
     private final Tasks tasks;
+    private final PrDrafts drafts;
     private final JsonMapper json;
     private final Duration turnTimeout;
 
@@ -42,11 +45,13 @@ class ChatTurns {
             Access access,
             JdbcClient jdbc,
             Tasks tasks,
+            PrDrafts drafts,
             JsonMapper json,
             @Value("${venfit.chat.turn-timeout}") Duration turnTimeout) {
         this.access = access;
         this.jdbc = jdbc;
         this.tasks = tasks;
+        this.drafts = drafts;
         this.json = json;
         this.turnTimeout = turnTimeout;
     }
@@ -65,8 +70,8 @@ class ChatTurns {
     /** 보존 기간은 마지막 메시지부터 센다. expiresAt은 메시지를 보내지 않았을 때의 만료 시각이고, 보낼 때마다 늦춰진다. */
     record Session(UUID conversationId, Channel channel, Instant expiresAt) {}
 
-    /** attempt가 0이면 이 요청이 시작한 실행이 아니다. */
-    record Turn(UUID turnId, UUID taskRunId, String channel, int attempt) {
+    /** attempt가 0이면 이 요청이 시작한 실행이 아니다. draft는 요청자 채팅에만 있다. */
+    record Turn(UUID turnId, UUID taskRunId, String channel, int attempt, Draft draft) {
 
         boolean mine() {
             return attempt > 0;
@@ -144,7 +149,7 @@ class ChatTurns {
         if (run != null
                 && ("DONE".equals(run.status())
                         || "RUNNING".equals(run.status()) && !run.overdue())) {
-            return new Turn(turnId, run.taskRunId(), conversation.channel(), 0);
+            return new Turn(turnId, run.taskRunId(), conversation.channel(), 0, null);
         }
         if (!"OPEN".equals(conversation.status())) {
             throw new ApiException(ErrorCode.SESSION_READ_ONLY, "끝난 대화입니다. 새 대화를 시작해 주세요.");
@@ -163,7 +168,11 @@ class ChatTurns {
                         "UPDATE venfit.conversation SET last_turn_at = now(), updated_at = now() WHERE conversation_id = ?")
                 .param(conversationId)
                 .update();
-        return new Turn(turnId, taskRunId, conversation.channel(), attempt);
+        Draft draft =
+                Channel.REQUESTER.name().equals(conversation.channel())
+                        ? drafts.open(conversationId, taskRunId, user.empNo())
+                        : null;
+        return new Turn(turnId, taskRunId, conversation.channel(), attempt, draft);
     }
 
     private UUID create(UUID conversationId, UUID turnId, String text, String empNo) {

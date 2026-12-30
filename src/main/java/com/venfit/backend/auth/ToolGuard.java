@@ -5,6 +5,7 @@ import static java.util.Map.entry;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.RequestTrace;
 import com.venfit.backend.common.ToolCallers;
 import com.venfit.backend.common.ToolCallers.Agent;
 import com.venfit.backend.common.ToolRun;
@@ -17,6 +18,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -92,7 +94,7 @@ class ToolGuard implements HandlerInterceptor {
         Run run =
                 jdbc.sql(
                                 """
-                                SELECT t.start_kind, t.task, t.actor, t.status, t.purchase_request_line_id AS line_id, t.purchase_request_id AS request_id, c.channel
+                                SELECT t.start_kind, t.task, t.actor, t.status, t.purchase_request_line_id AS line_id, t.purchase_request_id AS request_id, c.channel, t.trace_id
                                 FROM venfit.task_run t
                                 LEFT JOIN venfit.chat_message m ON m.chat_message_id = t.chat_message_id
                                 LEFT JOIN venfit.conversation c ON c.conversation_id = m.conversation_id AND c.tenant_id = t.tenant_id AND c.emp_no = t.actor
@@ -159,6 +161,10 @@ class ToolGuard implements HandlerInterceptor {
                         lineOptional)) {
             throw notFound();
         }
+        if (run.traceId() != null && !run.traceId().isBlank()) {
+            MDC.put(RequestTrace.KEY, run.traceId());
+            response.setHeader(RequestTrace.HEADER, run.traceId());
+        }
         request.setAttribute(ToolRun.NAME, new ToolRun(runId, run.task(), run.actor()));
         return true;
     }
@@ -217,5 +223,6 @@ class ToolGuard implements HandlerInterceptor {
             String status,
             UUID lineId,
             UUID requestId,
-            String channel) {}
+            String channel,
+            String traceId) {}
 }

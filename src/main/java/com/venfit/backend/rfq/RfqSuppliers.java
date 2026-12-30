@@ -63,7 +63,10 @@ public class RfqSuppliers {
     }
 
     Supplier find(String token, UUID rfqVendorId) {
-        String bizNo = bizNo(rfqVendorId);
+        return find(token, bizNo(rfqVendorId));
+    }
+
+    public Supplier find(String token, String bizNo) {
         if (bizNo.isEmpty()) {
             return new Supplier(null, false, false, null, true, List.of());
         }
@@ -82,6 +85,19 @@ public class RfqSuppliers {
         if (!supplier.registered() || supplier.supplierCode() == null) {
             return;
         }
+        register(rfqVendorId, supplier.supplierCode(), bizNo(rfqVendorId));
+    }
+
+    public boolean belongsToVendor(String bizNo, long vendorId) {
+        return jdbc.sql(
+                        "SELECT EXISTS (SELECT 1 FROM common_mirror.business_registration WHERE registration_no = ? AND vendor_id = ?)")
+                .params(bizNo, vendorId)
+                .query(Boolean.class)
+                .single();
+    }
+
+    /** 조회에 사용한 번호로 귀속을 다시 확인한다. 번호가 null이면 후보로만 남긴다. */
+    public void register(UUID rfqVendorId, String supplierCode, String bizNo) {
         jdbc.sql(
                         """
                         INSERT INTO venfit.tenant_code_map (tenant_id, map_kind, source_key, source_text, vendor_id, status, confirmed_by, confirmed_at)
@@ -94,7 +110,7 @@ public class RfqSuppliers {
                         SET vendor_id = EXCLUDED.vendor_id, status = EXCLUDED.status, confirmed_by = EXCLUDED.confirmed_by, confirmed_at = EXCLUDED.confirmed_at, updated_at = now()
                         WHERE tenant_code_map.status IN ('CANDIDATE', 'NOT_FOUND') AND tenant_code_map.deleted_at IS NULL AND EXCLUDED.status = 'CONFIRMED'\
                         """)
-                .params(supplier.supplierCode(), bizNo(rfqVendorId), rfqVendorId)
+                .params(supplierCode, bizNo, rfqVendorId)
                 .update();
     }
 

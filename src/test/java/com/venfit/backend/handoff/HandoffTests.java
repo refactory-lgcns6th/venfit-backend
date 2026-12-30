@@ -546,7 +546,7 @@ class HandoffTests {
                                 jdbc.sql(
                                                 """
                                                 INSERT INTO venfit.mail_message (tenant_id, direction, mailbox_id, message_id, rfq_vendor_id, sender, received_at, process_status)
-                                                SELECT tenant_id, 'IN', mailbox_id, ?, rfq_vendor_id, sender, now(), 'LINKED'
+                                                SELECT tenant_id, 'IN', mailbox_id, ?, rfq_vendor_id, sender, received_at + interval '1 minute', 'LINKED'
                                                 FROM venfit.mail_message WHERE mail_message_id = (SELECT mail_message_id FROM venfit.quote WHERE quote_id = ?)\
                                                 """)
                                         .params("<" + UUID.randomUUID() + "@t>", setup.q14())

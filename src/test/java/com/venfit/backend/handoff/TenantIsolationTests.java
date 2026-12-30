@@ -56,7 +56,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     "POST /api/v1/admin/mirror/syncs",
                     "POST /api/v1/admin/signal-permission",
                     "POST /api/v1/auth/logout",
-                    "POST /tools/v1/legal/search"); // 모든 고객사가 함께 쓰는 조문
+                    "POST /tools/v1/legal/search", // 모든 고객사가 함께 쓰는 조문
+                    "POST /tools/v1/web/fetch"); // 공개 웹 페이지
 
     static final String NOTIFICATION_STREAM = "GET /api/v1/notifications/stream";
 

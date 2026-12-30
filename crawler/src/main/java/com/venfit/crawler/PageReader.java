@@ -58,7 +58,8 @@ class PageReader implements AutoCloseable {
     PageReader() {
         this(
                 SystemDefaultDnsResolver.INSTANCE,
-                proxy -> new Socket(),
+                // https는 이 소켓 위에 아래의 TLS 전략으로 암호화를 씌운다.
+                proxy -> new Socket(), // nosemgrep: unencrypted-socket
                 DefaultClientTlsStrategy.createDefault());
     }
 

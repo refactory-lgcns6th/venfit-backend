@@ -1,5 +1,5 @@
 #!/bin/bash
-# 공개하지 않는 DB 설계 SQL(02~04)을 시험용 Flyway 파일로 넣는다. DB 버전이 바뀌면 아래 이름과 CI 시크릿을 함께 바꾼다.
+# 고객사 설치본(02~04)과 후속 증분을 시험용 Flyway 파일로 넣는다. 중앙 DB 파일은 제외한다.
 # 로컬: bash .github/scripts/db-sql.sh <DB 설계 폴더>
 # CI:   v=$(bash .github/scripts/db-sql.sh <DB 설계 폴더> --pack) && printf '%s' "$v" | gh secret set TEST_DB_SQL
 set -euo pipefail
@@ -9,13 +9,20 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || { [ "$#" = 2 ] && [ "$2" != --pack ]; }; 
 fi
 src=$1 out="$(cd "$(dirname "$0")/../.." && pwd)/src/test/resources/db/migration"
 files=(V202612290001__temp_mirror_v60.sql V202612290002__temp_business_v60.sql V202612290003__temp_login_v60.sql)
+increment=V202612300001__quote_snapshot.sql
 check_version() {
   head -n 1 "$1" | grep -qE '^-- Venfit DB v6\.0([[:space:]]|$)' || { echo "DB v6.0 파일을 확인하세요." >&2; exit 1; }
 }
 if [ "$src" = --check ]; then
   [ "$#" = 1 ] || exit 1
   sql=("$out"/*.sql)
-  [ "${#sql[@]}" = 3 ] || { echo "시험용 SQL은 3개여야 합니다." >&2; exit 1; }
+  # 기존 설치본과 증분 적용본을 구분한다. 공식 문서 반영 후 CI 시크릿도 교체한다.
+  if [ -f "$out/$increment" ]; then
+    files+=("$increment")
+  else
+    echo "증분 적용 전 v6.0 설치본입니다." >&2
+  fi
+  [ "${#sql[@]}" = "${#files[@]}" ] || { echo "시험용 SQL 판본을 확인하세요." >&2; exit 1; }
   for name in "${files[@]}"; do check_version "$out/$name"; done
   exit 0
 fi
@@ -26,13 +33,29 @@ for n in 02 03 04; do
   check_version "${matches[0]}"
   inputs+=("${matches[0]}")
 done
-if [ "${2:-}" = --pack ]; then out=$(mktemp -d); trap 'rm -rf "${out:?}"' EXIT; fi
+check_version "$src/migrations/$increment"
+inputs+=("$src/migrations/$increment")
+files+=("$increment")
+stage=$(mktemp -d)
+trap 'rm -rf "${stage:?}"' EXIT
+if [ "${2:-}" = --pack ]; then out=$stage; fi
 mkdir -p "$out"
 if [ "${2:-}" != --pack ] && compgen -G "$out/*.sql" >/dev/null; then
   bash "$0" --check || { echo "기존 파일을 보존했습니다. 새 작업 폴더에서 실행하세요." >&2; exit 1; }
 fi
 for i in "${!files[@]}"; do
   # Flyway가 파일마다 트랜잭션을 연다. 로컬과 CI의 줄바꿈을 통일한다.
-  sed -E 's/\r$//; /^(BEGIN|COMMIT);[[:space:]]*$/d' "${inputs[i]}" > "$out/${files[i]}"
+  name=${files[i]}
+  sed -E 's/\r$//; /^(BEGIN|COMMIT);[[:space:]]*$/d' "${inputs[i]}" > "$stage/$name"
+  if [ "$out" != "$stage" ] && [ -e "$out/$name" ] && ! cmp -s "$out/$name" "$stage/$name"; then
+    echo "기존 이력과 다른 파일입니다. 새 작업 폴더에서 확인하세요." >&2
+    exit 1
+  fi
 done
-[ "${2:-}" != --pack ] || COPYFILE_DISABLE=1 tar --no-xattrs -cJ -C "$out" . | base64
+if [ "${2:-}" = --pack ]; then
+  COPYFILE_DISABLE=1 tar --no-xattrs -cJ -C "$stage" . | base64
+else
+  for name in "${files[@]}"; do
+    [ -e "$out/$name" ] || cp "$stage/$name" "$out/$name"
+  done
+fi

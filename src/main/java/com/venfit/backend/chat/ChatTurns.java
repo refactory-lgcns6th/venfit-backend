@@ -71,7 +71,14 @@ class ChatTurns {
     record Session(UUID conversationId, Channel channel, Instant expiresAt) {}
 
     /** attempt가 0이면 이 요청이 시작한 실행이 아니다. draft는 요청자 채팅에만 있다. */
-    record Turn(UUID turnId, UUID taskRunId, String channel, int attempt, Draft draft) {
+    record Turn(
+            UUID turnId,
+            UUID taskRunId,
+            String channel,
+            int attempt,
+            Draft draft,
+            UUID purchaseRequestId,
+            UUID purchaseRequestLineId) {
 
         boolean mine() {
             return attempt > 0;
@@ -84,7 +91,12 @@ class ChatTurns {
     /** 동의를 물은 턴. event는 scope.consent.required의 내용이다. */
     record ConsentAsked(UUID purchaseRequestId, String event) {}
 
-    private record Conversation(String channel, String status, boolean expired) {}
+    private record Conversation(
+            String channel,
+            String status,
+            boolean expired,
+            UUID purchaseRequestId,
+            UUID purchaseRequestLineId) {}
 
     private record Run(
             UUID taskRunId, String status, String question, int attemptCount, boolean overdue) {}
@@ -114,9 +126,11 @@ class ChatTurns {
         Conversation conversation =
                 jdbc.sql(
                                 """
-                                SELECT channel, status,
-                                       purchase_request_line_id IS NULL AND COALESCE(last_turn_at, created_at) <= now() - make_interval(days => ?) AS expired
-                                FROM venfit.conversation WHERE conversation_id = ? AND tenant_id = ? AND emp_no = ? FOR UPDATE\
+                                SELECT c.channel, c.status, l.purchase_request_id, l.purchase_request_line_id,
+                                       c.purchase_request_line_id IS NULL AND COALESCE(c.last_turn_at, c.created_at) <= now() - make_interval(days => ?) AS expired
+                                FROM venfit.conversation c LEFT JOIN venfit.purchase_request_line l
+                                  ON c.channel = 'BUYER' AND l.tenant_id = c.tenant_id AND l.purchase_request_line_id = c.purchase_request_line_id
+                                WHERE c.conversation_id = ? AND c.tenant_id = ? AND c.emp_no = ? FOR UPDATE OF c\
                                 """)
                         .params(RETENTION_DAYS, conversationId, access.tenantId(), user.empNo())
                         .query(Conversation.class)
@@ -152,7 +166,7 @@ class ChatTurns {
         if (run != null
                 && ("DONE".equals(run.status())
                         || "RUNNING".equals(run.status()) && !run.overdue())) {
-            return new Turn(turnId, run.taskRunId(), conversation.channel(), 0, null);
+            return new Turn(turnId, run.taskRunId(), conversation.channel(), 0, null, null, null);
         }
         if (!"OPEN".equals(conversation.status())) {
             throw new ApiException(ErrorCode.SESSION_READ_ONLY, "끝난 대화입니다. 새 대화를 시작해 주세요.");
@@ -175,7 +189,14 @@ class ChatTurns {
                 Channel.REQUESTER.name().equals(conversation.channel())
                         ? drafts.open(conversationId, taskRunId, user.empNo())
                         : null;
-        return new Turn(turnId, taskRunId, conversation.channel(), attempt, draft);
+        return new Turn(
+                turnId,
+                taskRunId,
+                conversation.channel(),
+                attempt,
+                draft,
+                conversation.purchaseRequestId(),
+                conversation.purchaseRequestLineId());
     }
 
     private UUID create(UUID conversationId, UUID turnId, String text, String empNo) {

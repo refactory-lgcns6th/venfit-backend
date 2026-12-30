@@ -65,7 +65,8 @@ class ChatStreams {
                             turn.turnId(),
                             turn.channel(),
                             text,
-                            draft == null ? null : draft.purchaseRequestId(),
+                            draft == null ? turn.purchaseRequestId() : draft.purchaseRequestId(),
+                            turn.purchaseRequestLineId(),
                             draft == null ? null : draft.versionNo()),
                     trace,
                     relay::accept);

@@ -43,7 +43,6 @@ public class AgentChat {
         this.tokenFile = tokenFile;
     }
 
-    /** 연결된 초안이 없으면 뒤의 둘은 null이고 본문에서 빠진다. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Turn(
             UUID taskRunId,
@@ -52,6 +51,7 @@ public class AgentChat {
             String channel,
             String text,
             UUID purchaseRequestId,
+            UUID purchaseRequestLineId,
             Integer draftVersionNo) {}
 
     public record Event(String type, String data) {}

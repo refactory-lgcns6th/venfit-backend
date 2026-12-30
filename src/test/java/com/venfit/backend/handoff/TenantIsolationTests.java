@@ -171,6 +171,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 "/tools/v1/mail-drafts",
                 "{'kind':'RFQ_MAIL','rfqVendorId':'{rfqVendorId}','subject':'제목','body':'본문'}");
+        BODIES.put(
+                "/tools/v1/purchase-requests/{purchaseRequestId}/draft",
+                "{'versionNo':1,'lines':[{'lineNo':1,'rawText':'시험','missingFields':[]}]}");
     }
 
     @Autowired
@@ -408,6 +411,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 uomPreview
                         || api.contains("/chat/")
                         || api.equals("/tools/v1/sessions")
+                        || api.endsWith("/draft")
                         || api.endsWith("/submit")
                         || api.endsWith("/submission");
         String runKey =
@@ -427,7 +431,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
         return call(
                 MockMvcRequestBuilders.request(method, path(api) + query)
                         .header("Idempotency-Key", key)
-                        .header("If-Match", "h")
+                        .header("If-Match", api.endsWith("/draft") ? "1" : "h")
+                        .header("X-Pr-Id", ids.get("purchaseRequestId"))
                         .header("X-Pr-Line-Id", toolLine)
                         .header("X-Agent-Id", uomPreview ? "intake" : agent)
                         .requestAttr(ToolRun.NAME, run)
@@ -677,7 +682,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         "/tools/v1/quotes/{quoteId}/extract mailMessageId",
                         "{'mailMessageId':'{linkedMailId}'}",
                         "/tools/v1/quotes/{quoteId}/extract rawDocId",
-                        "{'rawDocId':'{rawDocId}'}");
+                        "{'rawDocId':'{rawDocId}'}",
+                        "/tools/v1/purchase-requests/{purchaseRequestId}/draft purchaseRequestLineId",
+                        "{'versionNo':1,'lines':[{'purchaseRequestLineId':'{purchaseRequestLineId}','lineNo':1,'rawText':'시험','missingFields':[]}]}");
 
         /** ID를 확인하는 곳까지 가도록 자료의 상태를 맞추는 SQL. */
         private static final Map<String, List<String>> STATES =
@@ -695,6 +702,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         List.of(
                                 "UPDATE venfit.purchase_request SET deleted_at = now()",
                                 "UPDATE venfit.rfq_vendor SET sent_at = now()"),
+                        "/tools/v1/purchase-requests/{purchaseRequestId}/draft purchaseRequestLineId",
+                        List.of("UPDATE venfit.purchase_request SET status = 'DRAFTING'"),
                         "/tools/v1/mail-drafts basisDraftVersionId",
                         List.of(
                                 "INSERT INTO venfit.draft (tenant_id, kind, rfq_vendor_id, status, current_version_no, basis_draft_version_id) SELECT tenant_id, 'NEGOTIATION_MAIL', rfq_vendor_id, 'WRITING', 0, '{targetVersionId}' FROM venfit.rfq_vendor WHERE rfq_vendor_id = '{rfqVendorId}'"),

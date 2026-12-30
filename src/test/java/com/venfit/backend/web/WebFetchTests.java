@@ -107,6 +107,17 @@ class WebFetchTests extends RfqApiTest {
         assertThat(output).doesNotContain("secretq", "비밀본문");
     }
 
+    @Test
+    void keepsBothVersionsWhenOnlyExtractedTextChanges() {
+        String first = fetch().data().path("storageRef").asString();
+        page("다른 추출문");
+        String second = fetch().data().path("storageRef").asString();
+        assertThat(second).isNotEqualTo(first);
+        assertThat(Path.of("build/test-files", first + "-text")).hasContent("베어링 비밀본문");
+        assertThat(Path.of("build/test-files", second + "-text")).hasContent("다른 추출문");
+        assertThat(fetch().data().path("storageRef").asString()).isEqualTo(second);
+    }
+
     /** 잘린 뒤쪽에 있어도 찾고, 본문은 지우지 않는다. */
     @Test
     void marksCommandsAndCutsLongText() {

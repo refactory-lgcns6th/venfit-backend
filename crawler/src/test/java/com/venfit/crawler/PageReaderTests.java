@@ -21,7 +21,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
-import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
@@ -45,17 +44,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.boot.test.system.CapturedOutput;
-import org.springframework.boot.test.system.OutputCaptureExtension;
 
 /** 이름 풀이와 소켓만 가짜다. 공개 주소로 가는 연결을 이 노트북의 서버로 돌리고, 연결하려던 주소를 적어 둔다. */
 @Timeout(30)
-@ExtendWith(OutputCaptureExtension.class)
 class PageReaderTests {
 
     static final String PUBLIC = "93.184.215.14";
@@ -76,7 +71,7 @@ class PageReaderTests {
         site.setExecutor(threads);
         site.start();
         names("shop.example", PUBLIC);
-        pages = reader(site, null, Duration.ofSeconds(10));
+        pages = reader(site, null);
     }
 
     @AfterEach
@@ -87,7 +82,7 @@ class PageReaderTests {
     }
 
     @Test
-    void readsTheTextAndKeepsTheOriginal(CapturedOutput output) {
+    void readsTheTextAndKeepsTheOriginal() {
         String html =
                 "<html><head><title>부품</title><script>var a = 1;</script></head>"
                         + "<body><!-- 숨김 --><p>알루미나 &amp; 핀</p><table><tr><td>φ6</td><td>99.5%</td></tr></table></body></html>";
@@ -97,10 +92,6 @@ class PageReaderTests {
         assertThat(page.content()).isEqualTo(html.getBytes(StandardCharsets.UTF_8));
         assertThat(page.url()).isEqualTo("http://shop.example/p?q=secret-query");
         assertThat(connected).containsExactly(PUBLIC + ":80");
-        assertThat(output)
-                .contains("shop.example")
-                .contains("OK")
-                .doesNotContain("secret-query", "알루미나");
     }
 
     @ParameterizedTest
@@ -117,6 +108,8 @@ class PageReaderTests {
                 "http://user:pw@shop.example/",
                 "http://@shop.example/",
                 "http://shop.example:8080/",
+                "http://bücher.example:8080/",
+                "http://user@bücher.example/",
                 "https://shop.example:22/",
                 "http://shop.example:0/",
                 "http://127.1/",
@@ -177,6 +170,41 @@ class PageReaderTests {
         redirect("/go", location);
         assertThat(failure("http://shop.example/go")).isEqualTo(reason);
         assertThat(connected).containsExactly(PUBLIC + ":80");
+    }
+
+    @Test
+    void preservesThePathForAQueryOnlyRedirect() {
+        site.createContext(
+                "/catalog/item",
+                x -> {
+                    if ("version=1".equals(x.getRequestURI().getRawQuery())) {
+                        x.getResponseHeaders().add("Location", "?version=2");
+                        answer(x, 302, "text/plain", new byte[0]);
+                    } else {
+                        answer(x, 200, "text/plain", new byte[] {'a'});
+                    }
+                });
+        assertThat(pages.read("http://shop.example/catalog/item?version=1").url())
+                .isEqualTo("http://shop.example/catalog/item?version=2");
+        assertThat(connected).hasSize(2);
+    }
+
+    @Test
+    void connectsUsingTheNormalizedDomain() {
+        names("xn--bcher-kva.example", PUBLIC);
+        serve("/catalog", "text/plain", new byte[] {'a'});
+        assertThat(pages.read("http://bücher.example/catalog").url())
+                .isEqualTo("http://xn--bcher-kva.example/catalog");
+        assertThat(connected).containsExactly(PUBLIC + ":80");
+        assertThat(requests.getFirst().getRequestHeaders().getFirst("Host"))
+                .isEqualTo("xn--bcher-kva.example");
+    }
+
+    @Test
+    void checksAddressesOfTheNormalizedDomain() {
+        names("xn--bcher-kva.example", PUBLIC + ",10.0.0.5");
+        assertThat(failure("http://bücher.example/")).isEqualTo(Reason.ADDRESS_BLOCKED);
+        assertThat(connected).isEmpty();
     }
 
     /** 이름이 그대로여도 넘어간 뒤 다시 풀어 확인한다. */
@@ -259,30 +287,6 @@ class PageReaderTests {
         assertThat(failure("http://shop.example/short")).isEqualTo(Reason.CONNECTION_FAILED);
     }
 
-    /** 끊기지 않게 조금씩 주는 사이트도 전체 시간으로 끊는다. */
-    @Test
-    @Timeout(8)
-    void stopsASlowSite() throws Exception {
-        site.createContext(
-                "/slow",
-                x -> {
-                    x.getResponseHeaders().add("Content-Type", "text/plain");
-                    x.sendResponseHeaders(200, 0);
-                    try (OutputStream out = x.getResponseBody()) {
-                        while (true) {
-                            out.write('.');
-                            out.flush();
-                            Thread.sleep(50);
-                        }
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                    }
-                });
-        try (var hurried = reader(site, null, Duration.ofMillis(500))) {
-            assertThat(failure(hurried, "http://shop.example/slow")).isEqualTo(Reason.TIMEOUT);
-        }
-    }
-
     @ParameterizedTest
     @CsvSource({
         "200, application/pdf, UNSUPPORTED_TYPE",
@@ -325,9 +329,10 @@ class PageReaderTests {
     }
 
     /** 확인한 주소로 연결하면서 인증서는 원래 이름으로 확인한다. */
-    @Test
-    void checksTheCertificateAgainstTheName() throws Exception {
-        SSLContext tls = certificate("shop.example");
+    @ParameterizedTest
+    @CsvSource({"shop.example, shop.example", "bücher.example, xn--bcher-kva.example"})
+    void checksTheCertificateAgainstTheName(String host, String ascii) throws Exception {
+        SSLContext tls = certificate(ascii);
         HttpsServer secure =
                 HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         secure.setHttpsConfigurator(new HttpsConfigurator(tls));
@@ -336,13 +341,14 @@ class PageReaderTests {
                 "/", x -> answer(x, 200, "text/plain", "ok".getBytes(StandardCharsets.UTF_8)));
         secure.start();
         names("other.example", PUBLIC);
-        try (var trusting = reader(secure, tls, Duration.ofSeconds(10));
-                var normal = reader(secure, null, Duration.ofSeconds(10))) {
-            assertThat(trusting.read("https://shop.example/").text()).isEqualTo("ok");
+        names(ascii, PUBLIC);
+        try (var trusting = reader(secure, tls);
+                var normal = reader(secure, null)) {
+            assertThat(trusting.read("https://" + host + "/").text()).isEqualTo("ok");
             assertThat(connected).containsExactly(PUBLIC + ":443");
             assertThat(failure(trusting, "https://other.example/"))
                     .isEqualTo(Reason.CONNECTION_FAILED);
-            assertThat(failure(normal, "https://shop.example/"))
+            assertThat(failure(normal, "https://" + host + "/"))
                     .isEqualTo(Reason.CONNECTION_FAILED);
         } finally {
             secure.stop(0);
@@ -379,7 +385,7 @@ class PageReaderTests {
         return addresses;
     }
 
-    private PageReader reader(HttpServer server, SSLContext trust, Duration limit) {
+    private PageReader reader(HttpServer server, SSLContext trust) {
         var names =
                 new DnsResolver() {
                     @Override
@@ -409,7 +415,7 @@ class PageReaderTests {
         if (trust != null) {
             connections.setTlsSocketStrategy(new DefaultClientTlsStrategy(trust));
         }
-        return new PageReader(names, connections, limit);
+        return new PageReader(names, connections);
     }
 
     private class RecordingSocket extends Socket {

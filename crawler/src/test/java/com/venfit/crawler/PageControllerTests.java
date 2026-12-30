@@ -29,7 +29,7 @@ class PageControllerTests {
 
     @Autowired MockMvc mvc;
 
-    @MockitoBean PageReader pages;
+    @MockitoBean PageReadProcess pages;
 
     @Test
     void givesTheOriginalAndTheText() throws Exception {

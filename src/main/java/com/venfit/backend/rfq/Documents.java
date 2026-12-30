@@ -124,13 +124,17 @@ public class Documents {
     }
 
     /**
-     * T-12. 웹 페이지의 원문과 뽑은 글. 발췌를 글과 대조할 수 있게 나란히 두고 원문의 저장 이름을 돌려준다. 같은 주소에서 같은 내용을 다시 읽으면 처음 기록을
-     * 쓴다.
+     * T-12. 웹 페이지의 원문과 뽑은 글. 발췌를 글과 대조할 수 있게 나란히 두고 원문의 저장 이름을 돌려준다. 주소와 원문, 뽑은 글이 같으면 처음 기록을 쓴다.
      */
     public String addWebPage(String url, byte[] content, String text, Instant capturedAt) {
         String hash = Hashes.sha256(content);
-        String key = "web-" + Hashes.sha256((url + "\n" + hash).getBytes(StandardCharsets.UTF_8));
-        files.save(key + "-text", text.getBytes(StandardCharsets.UTF_8));
+        byte[] extracted = text.getBytes(StandardCharsets.UTF_8);
+        String key =
+                "web-"
+                        + Hashes.sha256(
+                                (url + "\n" + hash + "\n" + Hashes.sha256(extracted))
+                                        .getBytes(StandardCharsets.UTF_8));
+        files.save(key + "-text", extracted);
         files.save(key, content);
         jdbc.sql(
                         """

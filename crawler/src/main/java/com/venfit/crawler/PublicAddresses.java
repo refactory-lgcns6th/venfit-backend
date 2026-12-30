@@ -1,5 +1,6 @@
 package com.venfit.crawler;
 
+import java.net.IDN;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.List;
@@ -44,7 +45,12 @@ class PublicAddresses implements DnsResolver {
 
     @Override
     public InetAddress[] resolve(String host) throws UnknownHostException {
-        InetAddress[] addresses = names.resolve(host);
+        // HttpCore는 퓨니코드 호스트를 유니코드로 풀어서 넘긴다.
+        String name =
+                host.codePoints().anyMatch(c -> c > 127)
+                        ? IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES)
+                        : host;
+        InetAddress[] addresses = names.resolve(name);
         for (InetAddress address : addresses) {
             if (!isPublic(address)) {
                 throw new Blocked();

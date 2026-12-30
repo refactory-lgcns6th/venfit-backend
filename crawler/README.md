@@ -14,7 +14,8 @@ curl -X POST localhost:8092/crawler/v1/fetch -H 'Content-Type: application/json'
 
 - 답: `{data: {url, content, text, fetchedAt}}`. `url`은 넘어간 뒤의 주소, `content`는 원문(Base64), `text`는 뽑은 글이다.
 - 읽는 것: `http`·`https`의 80·443 포트, 공개 주소로만 풀리는 이름, HTML과 일반 텍스트.
-- 상한: 압축을 푼 원문 5MB, 전체 20초, 넘어가기 5번, 동시에 8개.
+- 상한: 압축을 푼 원문 5MB, DNS 조회부터 본문 추출까지 20초, 넘어가기 5번. 요청 접수부터 응답 전송까지 동시에 8개를 처리하며 초과하면 503으로 답한다.
+- 읽기 작업은 별도 JVM에서 실행한다. 20초가 지나면 JVM을 종료하고 임시 파일을 지운다.
 - 확인한 주소로 그대로 연결하고, 넘어갈 때마다 다시 확인한다. 쿠키와 인증 헤더는 쓰지 않는다.
 - 오류: 읽을 수 없는 주소·형식·크기는 422 `VALIDATION_FAILED`, 없는 페이지는 404 `NOT_FOUND`, 그 밖의 실패는 503 `POLICY_UNAVAILABLE`.
 - 로그에는 호스트와 결과만 남긴다. `robots.txt`는 확인하지 않는다.

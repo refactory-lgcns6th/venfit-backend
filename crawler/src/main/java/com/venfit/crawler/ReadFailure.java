@@ -12,7 +12,8 @@ class ReadFailure extends RuntimeException {
         PAGE_NOT_FOUND(404, "NOT_FOUND", "페이지가 없습니다."),
         SITE_ERROR(503, "POLICY_UNAVAILABLE", "사이트가 페이지를 주지 않았습니다."),
         CONNECTION_FAILED(503, "POLICY_UNAVAILABLE", "사이트에 연결하지 못했습니다."),
-        TIMEOUT(503, "POLICY_UNAVAILABLE", "사이트가 제때 답하지 않았습니다.");
+        TIMEOUT(503, "POLICY_UNAVAILABLE", "사이트가 제때 답하지 않았습니다."),
+        BUSY(503, "POLICY_UNAVAILABLE", "웹 탐색 요청이 많습니다. 잠시 뒤 다시 시도해 주세요.");
 
         final int status;
         final String code;

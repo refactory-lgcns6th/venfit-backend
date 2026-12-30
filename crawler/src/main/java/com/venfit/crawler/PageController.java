@@ -12,9 +12,9 @@ class PageController {
 
     record Target(@NotBlank String url) {}
 
-    private final PageReader pages;
+    private final PageReadProcess pages;
 
-    PageController(PageReader pages) {
+    PageController(PageReadProcess pages) {
         this.pages = pages;
     }
 

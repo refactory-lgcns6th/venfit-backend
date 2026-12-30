@@ -47,6 +47,8 @@ spotless {
 
 tasks.named('test') {
 	useJUnitPlatform()
+	dependsOn tasks.named('bootJar')
+	systemProperty 'crawler.test.classpath', sourceSets.test.runtimeClasspath.asPath
 }
 
 // Dockerfile이 고정된 이름으로 복사한다

@@ -7,11 +7,13 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.UUID;
 import org.slf4j.MDC;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /** 백엔드가 준 X-Trace-Id를 로그와 응답에 잇는다. 없거나 형식이 다르면 새로 만든다. */
 @Component
+@Order(1)
 class TraceFilter extends OncePerRequestFilter {
 
     @Override

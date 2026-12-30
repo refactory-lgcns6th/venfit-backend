@@ -2,20 +2,13 @@ package com.venfit.crawler;
 
 import com.venfit.crawler.ReadFailure.Reason;
 import java.io.IOException;
+import java.net.IDN;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
 import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.SystemDefaultDnsResolver;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
@@ -28,13 +21,8 @@ import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.util.Timeout;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Component;
 
 /** 공개 웹 페이지 하나를 읽는다. 넘어갈 때마다 주소를 다시 확인하고, 쿠키와 인증 정보는 보내지도 받지도 않는다. */
-@Component
 class PageReader implements AutoCloseable {
 
     /** content는 압축을 푼 원문, text는 원문에서 뽑은 글, url은 마지막으로 읽은 주소. */
@@ -43,38 +31,22 @@ class PageReader implements AutoCloseable {
     static final int MAX_BYTES = 5 * 1024 * 1024;
     static final int MAX_REDIRECTS = 5;
 
-    /** 동시에 읽는 페이지 수. 원문과 글을 메모리에 두므로 묶어 둔다. */
-    private static final int READERS = 8;
-
     private static final Set<Integer> REDIRECTS = Set.of(301, 302, 303, 307, 308);
     private static final Set<Integer> PORTS = Set.of(-1, 80, 443);
     private static final Set<String> HTML = Set.of("text/html", "application/xhtml+xml");
 
-    private static final Logger log = LoggerFactory.getLogger(PageReader.class);
-
-    private final ExecutorService readers = Executors.newFixedThreadPool(READERS);
     private final CloseableHttpClient client;
-    private final Duration limit;
 
-    @Autowired
     PageReader() {
-        this(
-                SystemDefaultDnsResolver.INSTANCE,
-                PoolingHttpClientConnectionManagerBuilder.create(),
-                Duration.ofSeconds(20));
+        this(SystemDefaultDnsResolver.INSTANCE, PoolingHttpClientConnectionManagerBuilder.create());
     }
 
-    PageReader(
-            DnsResolver names,
-            PoolingHttpClientConnectionManagerBuilder connections,
-            Duration limit) {
-        this.limit = limit;
+    PageReader(DnsResolver names, PoolingHttpClientConnectionManagerBuilder connections) {
         client =
                 HttpClients.custom()
                         .setConnectionManager(
                                 connections
                                         .setDnsResolver(new PublicAddresses(names))
-                                        .setMaxConnPerRoute(READERS)
                                         .setDefaultConnectionConfig(
                                                 ConnectionConfig.custom()
                                                         .setConnectTimeout(Timeout.ofSeconds(3))
@@ -94,48 +66,11 @@ class PageReader implements AutoCloseable {
     }
 
     Page read(String url) {
-        var current = new AtomicReference<HttpGet>();
-        String result = "OK";
-        // 한 바이트씩 늦게 주는 사이트와 늦은 이름 풀이까지 전체 시간으로 끊는다
-        Future<Page> page = readers.submit(() -> follow(url, current));
-        try {
-            return page.get(limit.toMillis(), TimeUnit.MILLISECONDS);
-        } catch (ExecutionException e) {
-            result = e.getCause() instanceof ReadFailure f ? f.reason.name() : "ERROR";
-            throw e.getCause() instanceof ReadFailure f
-                    ? f
-                    : new IllegalStateException(e.getCause());
-        } catch (TimeoutException e) {
-            result = Reason.TIMEOUT.name();
-            throw new ReadFailure(Reason.TIMEOUT);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            result = Reason.TIMEOUT.name();
-            throw new ReadFailure(Reason.TIMEOUT);
-        } finally {
-            page.cancel(true);
-            HttpGet last = current.get();
-            if (last != null) {
-                last.cancel();
-            }
-            log.info("웹 페이지 읽기: host={}, result={}", host(last), result);
-        }
-    }
-
-    private static String host(HttpGet request) {
-        return request == null ? "-" : request.getAuthority().getHostName();
-    }
-
-    private Page follow(String url, AtomicReference<HttpGet> current) {
         URI at = allowed(URI.create(""), url);
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             var request = new HttpGet(at);
             request.setHeader("Accept", "text/html,application/xhtml+xml,text/plain");
             request.setHeader("Accept-Language", "ko,en");
-            current.set(request);
-            if (Thread.currentThread().isInterrupted()) {
-                throw new ReadFailure(Reason.TIMEOUT);
-            }
             try {
                 ClassicHttpResponse response = client.executeOpen(null, request, null);
                 int status = response.getCode();
@@ -163,19 +98,44 @@ class PageReader implements AutoCloseable {
         throw new ReadFailure(Reason.TOO_MANY_REDIRECTS);
     }
 
-    private static URI allowed(URI base, String url) {
+    static URI allowed(URI base, String url) {
         try {
-            URI uri = base.resolve(new URI(url.strip()));
+            URI location = new URI(url.strip());
+            URI uri =
+                    location.getScheme() == null
+                                    && location.getRawAuthority() == null
+                                    && location.getRawPath().isEmpty()
+                                    && location.getRawQuery() != null
+                            ? new URI(base.toASCIIString().split("[?#]", 2)[0] + location)
+                            : base.resolve(location);
             String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.ROOT);
+            String authority = uri.getRawAuthority();
             if (!Set.of("http", "https").contains(scheme)
-                    || uri.getHost() == null
-                    || uri.getRawAuthority().contains("@")
-                    || !PORTS.contains(uri.getPort())) {
+                    || authority == null
+                    || authority.contains("@")) {
+                throw new ReadFailure(Reason.URL_NOT_ALLOWED);
+            }
+            if (uri.getHost() == null && authority.codePoints().anyMatch(c -> c > 127)) {
+                int colon = authority.indexOf(':');
+                String name = colon < 0 ? authority : authority.substring(0, colon);
+                String port = colon < 0 ? "" : authority.substring(colon);
+                uri =
+                        new URI(
+                                scheme
+                                        + "://"
+                                        + IDN.toASCII(name, IDN.USE_STD3_ASCII_RULES)
+                                        + port
+                                        + uri.getRawPath()
+                                        + (uri.getRawQuery() == null
+                                                ? ""
+                                                : "?" + uri.getRawQuery()));
+            }
+            if (uri.getHost() == null || !PORTS.contains(uri.getPort())) {
                 throw new ReadFailure(Reason.URL_NOT_ALLOWED);
             }
             // # 뒤를 떼고 한글 경로는 %로 바꾼다
             return new URI(uri.toASCIIString().split("#", 2)[0]);
-        } catch (URISyntaxException e) {
+        } catch (URISyntaxException | IllegalArgumentException e) {
             throw new ReadFailure(Reason.URL_NOT_ALLOWED);
         }
     }
@@ -200,7 +160,6 @@ class PageReader implements AutoCloseable {
 
     @Override
     public void close() throws IOException {
-        readers.shutdownNow();
         client.close();
     }
 }

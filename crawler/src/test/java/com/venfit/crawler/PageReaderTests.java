@@ -1,0 +1,496 @@
+package com.venfit.crawler;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
+import com.venfit.crawler.ReadFailure.Reason;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketAddress;
+import java.net.UnknownHostException;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyStore;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.zip.GZIPOutputStream;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
+import org.apache.hc.client5.http.DnsResolver;
+import org.apache.hc.client5.http.SchemePortResolver;
+import org.apache.hc.client5.http.impl.io.DefaultHttpClientConnectionOperator;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.client5.http.io.HttpClientConnectionOperator;
+import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
+import org.apache.hc.client5.http.ssl.TlsSocketStrategy;
+import org.apache.hc.core5.http.config.RegistryBuilder;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+
+/** 이름 풀이와 소켓만 가짜다. 공개 주소로 가는 연결을 이 노트북의 서버로 돌리고, 연결하려던 주소를 적어 둔다. */
+@Timeout(30)
+@ExtendWith(OutputCaptureExtension.class)
+class PageReaderTests {
+
+    static final String PUBLIC = "93.184.215.14";
+
+    final Map<String, ArrayDeque<String>> dns = new ConcurrentHashMap<>();
+    final List<String> connected = new CopyOnWriteArrayList<>();
+    final List<HttpExchange> requests = new CopyOnWriteArrayList<>();
+    final ExecutorService threads = Executors.newCachedThreadPool();
+
+    @TempDir Path dir;
+
+    HttpServer site;
+    PageReader pages;
+
+    @BeforeEach
+    void start() throws Exception {
+        site = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        site.setExecutor(threads);
+        site.start();
+        names("shop.example", PUBLIC);
+        pages = reader(site, null, Duration.ofSeconds(10));
+    }
+
+    @AfterEach
+    void stop() throws Exception {
+        pages.close();
+        site.stop(0);
+        threads.shutdownNow();
+    }
+
+    @Test
+    void readsTheTextAndKeepsTheOriginal(CapturedOutput output) {
+        String html =
+                "<html><head><title>부품</title><script>var a = 1;</script></head>"
+                        + "<body><!-- 숨김 --><p>알루미나 &amp; 핀</p><table><tr><td>φ6</td><td>99.5%</td></tr></table></body></html>";
+        serve("/p", "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8));
+        PageReader.Page page = pages.read("http://shop.example/p?q=secret-query#part");
+        assertThat(page.text()).isEqualTo("부품 알루미나 & 핀 φ6 99.5%");
+        assertThat(page.content()).isEqualTo(html.getBytes(StandardCharsets.UTF_8));
+        assertThat(page.url()).isEqualTo("http://shop.example/p?q=secret-query");
+        assertThat(connected).containsExactly(PUBLIC + ":80");
+        assertThat(output)
+                .contains("shop.example")
+                .contains("OK")
+                .doesNotContain("secret-query", "알루미나");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "file:///etc/passwd",
+                "ftp://shop.example/a",
+                "jar:http://shop.example/a!/b",
+                "//shop.example/a",
+                "/a",
+                "",
+                "http://",
+                "http://user@shop.example/",
+                "http://user:pw@shop.example/",
+                "http://@shop.example/",
+                "http://shop.example:8080/",
+                "https://shop.example:22/",
+                "http://shop.example:0/",
+                "http://127.1/",
+                "http://shop.example\\@10.0.0.1/",
+                "http://shop.example/a b"
+            })
+    void refusesOtherSchemesPortsAndUserInfo(String url) {
+        assertThat(failure(url)).isEqualTo(Reason.URL_NOT_ALLOWED);
+        assertThat(connected).isEmpty();
+    }
+
+    /** 숫자 주소는 실제 이름 풀이를 거쳐 다른 표기(10진수)까지 본다. */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "http://127.0.0.1/",
+                "http://2130706433/",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://[::1]/",
+                "http://[::ffff:10.0.0.1]/",
+                "https://[fd00:ec2::254]/"
+            })
+    void refusesInternalAddresses(String url) {
+        assertThat(failure(url)).isEqualTo(Reason.ADDRESS_BLOCKED);
+        assertThat(connected).isEmpty();
+    }
+
+    @Test
+    void refusesANameWithBothPublicAndInternalAddresses() {
+        names("mixed.example", PUBLIC + ",10.0.0.5");
+        assertThat(failure("http://mixed.example/")).isEqualTo(Reason.ADDRESS_BLOCKED);
+        assertThat(connected).isEmpty();
+    }
+
+    /** 확인할 때 한 번만 풀고 그 주소로 연결한다. 두 번째부터 내부 주소를 주는 이름도 내부로 가지 않는다. */
+    @Test
+    void connectsToTheCheckedAddressEvenIfTheNameChanges() {
+        names("rebind.example", PUBLIC, "127.0.0.1");
+        serve("/a", "text/plain", "ok".getBytes(StandardCharsets.UTF_8));
+        assertThat(pages.read("http://rebind.example/a").text()).isEqualTo("ok");
+        assertThat(connected).containsExactly(PUBLIC + ":80");
+        assertThat(failure("http://rebind.example/a")).isEqualTo(Reason.ADDRESS_BLOCKED);
+        assertThat(connected).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "http://10.0.0.1/, ADDRESS_BLOCKED",
+        "http://inside.example/, ADDRESS_BLOCKED",
+        "//169.254.169.254/latest, ADDRESS_BLOCKED",
+        "http://shop.example:8080/, URL_NOT_ALLOWED",
+        "file:///etc/passwd, URL_NOT_ALLOWED",
+        "http://user@shop.example/, URL_NOT_ALLOWED",
+        "http://bad host/, URL_NOT_ALLOWED"
+    })
+    void checksEveryRedirect(String location, Reason reason) {
+        names("inside.example", "192.168.0.10");
+        redirect("/go", location);
+        assertThat(failure("http://shop.example/go")).isEqualTo(reason);
+        assertThat(connected).containsExactly(PUBLIC + ":80");
+    }
+
+    /** 이름이 그대로여도 넘어간 뒤 다시 풀어 확인한다. */
+    @Test
+    void checksTheSameNameAgainAfterARedirect() {
+        names("rebind.example", PUBLIC, "10.0.0.1");
+        redirect("/go", "/next");
+        assertThat(failure("http://rebind.example/go")).isEqualTo(Reason.ADDRESS_BLOCKED);
+        assertThat(connected).hasSize(1);
+    }
+
+    @Test
+    void followsAFewRedirectsWithoutCookies() {
+        for (int i = 1; i <= 6; i++) {
+            redirect("/r" + i, i == 6 ? "/end" : "/r" + (i + 1));
+        }
+        serve("/end", "text/plain", "끝".getBytes(StandardCharsets.UTF_8));
+        assertThat(pages.read("http://shop.example/r2").url()).isEqualTo("http://shop.example/end");
+        assertThat(requests).hasSize(6);
+        assertThat(failure("http://shop.example/r1")).isEqualTo(Reason.TOO_MANY_REDIRECTS);
+        assertThat(requests)
+                .allSatisfy(x ->
+                        assertThat(x.getRequestHeaders())
+                                .doesNotContainKeys(
+                                        "Cookie", "Authorization", "Upgrade", "Referer"));
+    }
+
+    @Test
+    void acceptsAPageOfExactlyTheLimit() {
+        serve("/max", "text/plain", new byte[PageReader.MAX_BYTES]);
+        assertThat(pages.read("http://shop.example/max").content()).hasSize(PageReader.MAX_BYTES);
+    }
+
+    /** 길이를 알 수 없고 끝나지 않는 응답. 남은 것을 받으려고 기다리지 않는다. */
+    @Test
+    @Timeout(8)
+    void stopsAnEndlessResponse() {
+        site.createContext(
+                "/endless",
+                x -> {
+                    x.getResponseHeaders().add("Content-Type", "text/plain");
+                    x.sendResponseHeaders(200, 0);
+                    try (OutputStream out = x.getResponseBody()) {
+                        while (true) {
+                            out.write(new byte[8192]);
+                        }
+                    }
+                });
+        assertThat(failure("http://shop.example/endless")).isEqualTo(Reason.TOO_LARGE);
+    }
+
+    @Test
+    void countsTheSizeAfterDecompression() throws IOException {
+        var small = new ByteArrayOutputStream();
+        try (var gzip = new GZIPOutputStream(small)) {
+            gzip.write(new byte[PageReader.MAX_BYTES + 1]);
+        }
+        assertThat(small.size()).isLessThan(100_000);
+        site.createContext(
+                "/bomb",
+                x -> {
+                    x.getResponseHeaders().add("Content-Encoding", "gzip");
+                    answer(x, 200, "text/html", small.toByteArray());
+                });
+        assertThat(failure("http://shop.example/bomb")).isEqualTo(Reason.TOO_LARGE);
+    }
+
+    /** 적은 길이보다 짧게 주고 끊으면 읽은 만큼을 원문으로 삼지 않는다. */
+    @Test
+    void refusesAResponseShorterThanItsLength() {
+        site.createContext(
+                "/short",
+                x -> {
+                    x.getResponseHeaders().add("Content-Type", "text/plain");
+                    x.sendResponseHeaders(200, 1000);
+                    x.getResponseBody().write(new byte[10]);
+                    x.getResponseBody().flush();
+                    x.close();
+                });
+        assertThat(failure("http://shop.example/short")).isEqualTo(Reason.CONNECTION_FAILED);
+    }
+
+    /** 끊기지 않게 조금씩 주는 사이트도 전체 시간으로 끊는다. */
+    @Test
+    @Timeout(8)
+    void stopsASlowSite() throws Exception {
+        site.createContext(
+                "/slow",
+                x -> {
+                    x.getResponseHeaders().add("Content-Type", "text/plain");
+                    x.sendResponseHeaders(200, 0);
+                    try (OutputStream out = x.getResponseBody()) {
+                        while (true) {
+                            out.write('.');
+                            out.flush();
+                            Thread.sleep(50);
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+        try (var hurried = reader(site, null, Duration.ofMillis(500))) {
+            assertThat(failure(hurried, "http://shop.example/slow")).isEqualTo(Reason.TIMEOUT);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "200, application/pdf, UNSUPPORTED_TYPE",
+        "200, image/png, UNSUPPORTED_TYPE",
+        "200, '', UNSUPPORTED_TYPE",
+        "404, text/html, PAGE_NOT_FOUND",
+        "410, text/html, PAGE_NOT_FOUND",
+        "401, text/html, SITE_ERROR",
+        "403, text/html, SITE_ERROR",
+        "429, text/html, SITE_ERROR",
+        "500, text/html, SITE_ERROR",
+        "302, text/html, SITE_ERROR"
+    })
+    void reportsWhyAPageCannotBeRead(int status, String type, Reason reason) {
+        site.createContext(
+                "/x", x -> answer(x, status, type, "<p>x</p>".getBytes(StandardCharsets.UTF_8)));
+        assertThat(failure("http://shop.example/x")).isEqualTo(reason);
+    }
+
+    @Test
+    void reportsANameThatDoesNotExist() {
+        assertThat(failure("http://nowhere.example/")).isEqualTo(Reason.CONNECTION_FAILED);
+    }
+
+    /** '똠'은 EUC-KR에 없고 CP949에만 있다. */
+    @ParameterizedTest
+    @CsvSource({
+        "text/html; charset=euc-kr, ''",
+        "text/html; charset=ks_c_5601-1987, ''",
+        "text/html, <meta charset='euc-kr'>",
+        "text/html, '<meta http-equiv=\"Content-Type\" content=\"text/html; charset=euc-kr\">'",
+        "text/html, ''",
+        "text/html; charset=utf-8, ''",
+        "text/plain; charset=euc-kr, ''",
+        "text/plain, ''"
+    })
+    void readsKoreanPagesInOldCharsets(String type, String meta) {
+        serve("/ko", type, (meta + "똠 알루미나 세라믹").getBytes(Charset.forName("x-windows-949")));
+        assertThat(pages.read("http://shop.example/ko").text()).isEqualTo("똠 알루미나 세라믹");
+    }
+
+    /** 확인한 주소로 연결하면서 인증서는 원래 이름으로 확인한다. */
+    @Test
+    void checksTheCertificateAgainstTheName() throws Exception {
+        SSLContext tls = certificate("shop.example");
+        HttpsServer secure =
+                HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        secure.setHttpsConfigurator(new HttpsConfigurator(tls));
+        secure.setExecutor(threads);
+        secure.createContext(
+                "/", x -> answer(x, 200, "text/plain", "ok".getBytes(StandardCharsets.UTF_8)));
+        secure.start();
+        names("other.example", PUBLIC);
+        try (var trusting = reader(secure, tls, Duration.ofSeconds(10));
+                var normal = reader(secure, null, Duration.ofSeconds(10))) {
+            assertThat(trusting.read("https://shop.example/").text()).isEqualTo("ok");
+            assertThat(connected).containsExactly(PUBLIC + ":443");
+            assertThat(failure(trusting, "https://other.example/"))
+                    .isEqualTo(Reason.CONNECTION_FAILED);
+            assertThat(failure(normal, "https://shop.example/"))
+                    .isEqualTo(Reason.CONNECTION_FAILED);
+        } finally {
+            secure.stop(0);
+        }
+    }
+
+    private Reason failure(String url) {
+        return failure(pages, url);
+    }
+
+    private static Reason failure(PageReader pages, String url) {
+        return catchThrowableOfType(ReadFailure.class, () -> pages.read(url)).reason;
+    }
+
+    /** 부를 때마다 다음 답(쉼표로 나눈 주소)을 주고 마지막 답은 되풀이한다. */
+    private void names(String host, String... answers) {
+        dns.put(host, new ArrayDeque<>(List.of(answers)));
+    }
+
+    private InetAddress[] lookup(String host) throws UnknownHostException {
+        if (!host.endsWith(".example")) {
+            return InetAddress.getAllByName(host); // 숫자 주소만 온다
+        }
+        ArrayDeque<String> answers = dns.get(host);
+        if (answers == null) {
+            throw new UnknownHostException();
+        }
+        String[] ips = (answers.size() > 1 ? answers.poll() : answers.peek()).split(",");
+        var addresses = new InetAddress[ips.length];
+        for (int i = 0; i < addresses.length; i++) {
+            addresses[i] =
+                    InetAddress.getByAddress(host, InetAddress.getByName(ips[i]).getAddress());
+        }
+        return addresses;
+    }
+
+    private PageReader reader(HttpServer server, SSLContext trust, Duration limit) {
+        var names =
+                new DnsResolver() {
+                    @Override
+                    public InetAddress[] resolve(String host) throws UnknownHostException {
+                        return lookup(host);
+                    }
+
+                    @Override
+                    public String resolveCanonicalHostname(String host) {
+                        return host;
+                    }
+                };
+        var connections =
+                new PoolingHttpClientConnectionManagerBuilder() {
+                    @Override
+                    protected HttpClientConnectionOperator createConnectionOperator(
+                            SchemePortResolver ports, DnsResolver resolver, TlsSocketStrategy tls) {
+                        return new DefaultHttpClientConnectionOperator(
+                                proxy -> new RecordingSocket(server.getAddress()),
+                                ports,
+                                resolver,
+                                RegistryBuilder.<TlsSocketStrategy>create()
+                                        .register("https", tls)
+                                        .build());
+                    }
+                };
+        if (trust != null) {
+            connections.setTlsSocketStrategy(new DefaultClientTlsStrategy(trust));
+        }
+        return new PageReader(names, connections, limit);
+    }
+
+    private class RecordingSocket extends Socket {
+
+        private final SocketAddress server;
+
+        RecordingSocket(SocketAddress server) {
+            this.server = server;
+        }
+
+        @Override
+        public void connect(SocketAddress address, int timeout) throws IOException {
+            var asked = (InetSocketAddress) address;
+            connected.add(asked.getAddress().getHostAddress() + ":" + asked.getPort());
+            super.connect(server, timeout);
+        }
+    }
+
+    private void serve(String path, String type, byte[] body) {
+        site.createContext(path, x -> answer(x, 200, type, body));
+    }
+
+    private void redirect(String path, String location) {
+        site.createContext(
+                path,
+                x -> {
+                    x.getResponseHeaders().add("Location", location);
+                    x.getResponseHeaders().add("Set-Cookie", "id=1; Path=/");
+                    answer(x, 302, "text/html", new byte[0]);
+                });
+    }
+
+    private void answer(HttpExchange x, int status, String type, byte[] body) throws IOException {
+        requests.add(x);
+        if (!type.isEmpty()) {
+            x.getResponseHeaders().add("Content-Type", type);
+        }
+        x.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);
+        x.getResponseBody().write(body);
+        x.close();
+    }
+
+    private SSLContext certificate(String host) throws Exception {
+        Path file = dir.resolve("site.p12");
+        int exit =
+                new ProcessBuilder(
+                                Path.of(System.getProperty("java.home"), "bin", "keytool")
+                                        .toString(),
+                                "-genkeypair",
+                                "-alias",
+                                "site",
+                                "-keyalg",
+                                "EC",
+                                "-dname",
+                                "CN=" + host,
+                                "-ext",
+                                "san=dns:" + host,
+                                "-storetype",
+                                "PKCS12",
+                                "-storepass",
+                                "test-only",
+                                "-keystore",
+                                file.toString())
+                        .inheritIO()
+                        .start()
+                        .waitFor();
+        assertThat(exit).isZero();
+        char[] password = "test-only".toCharArray();
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        try (var in = Files.newInputStream(file)) {
+            store.load(in, password);
+        }
+        KeyStore trusted = KeyStore.getInstance("PKCS12");
+        trusted.load(null, null);
+        trusted.setCertificateEntry("site", store.getCertificate("site"));
+        var keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keys.init(store, password);
+        var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        trust.init(trusted);
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(keys.getKeyManagers(), trust.getTrustManagers(), null);
+        return context;
+    }
+}

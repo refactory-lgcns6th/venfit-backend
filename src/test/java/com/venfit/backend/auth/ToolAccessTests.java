@@ -382,6 +382,39 @@ class ToolAccessTests {
         }
     }
 
+    /** T-09는 명세의 호출자에게만 답한다. */
+    @ParameterizedTest
+    @CsvSource({
+        "P20101, CHAT, buyer, true",
+        "P20101, CHAT, recommendation, true",
+        "P20101, CHAT, metadata, true",
+        "P20101, FINAL_REVIEW, handoff, true",
+        "SYSTEM, VENDOR_RECOMMEND, metadata, true",
+        "P20101, CHAT, requester, false",
+        "P20101, CHAT, intake, false",
+        "P20101, CHAT, quotation, false",
+        "P20101, CHAT, negotiation, false",
+        "SYSTEM, QUOTE_EXTRACT, event, false"
+    })
+    void vendorMetaAnswersOnlyItsCallers(String actor, String task, String agent, boolean allowed)
+            throws Exception {
+        String kind = "SYSTEM".equals(actor) ? "ERP_EVENT" : "USER_ACTION";
+        var result =
+                mvc.perform(
+                        onToolPort(
+                                get("/tools/v1/vendors/1014/meta?metaCodes=company_name")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run("RUNNING", actor, LINE, kind, task))
+                                        .header("X-Agent-Id", agent)
+                                        .header("X-Pr-Line-Id", LINE)));
+        if (allowed) {
+            result.andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.values[0].value").value("유니진공"));
+        } else {
+            refused(result, 403, "ACTION_NOT_ALLOWED");
+        }
+    }
+
     /** 인증을 거친 도구가 실제로 답하는지. 자동 작업은 로그인한 직원이 없어도 된다. */
     @Test
     void theToolAnswersBothTheEmployeesRunAndTheAutomaticRun() throws Exception {
@@ -433,6 +466,8 @@ class ToolAccessTests {
                                 "[POST] [/tools/v1/runs/{taskRunId}/finish]",
                                 List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE"),
                                 "[GET] [/tools/v1/erp/suppliers/{businessRegNo}/transactions]",
+                                List.of("VENDOR_RECOMMEND"),
+                                "[GET] [/tools/v1/vendors/{vendorId}/meta]",
                                 List.of("VENDOR_RECOMMEND"),
                                 "[PUT] [/tools/v1/eval-runs/{evalRunId}/vendors/{vendorId}]",
                                 List.of("VENDOR_RECOMMEND"),

@@ -1,5 +1,6 @@
 package com.venfit.backend.purchase;
 
+import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
@@ -25,10 +26,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -38,7 +41,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 구매요청 초안의 발급, 조회, 저장과 품목행 삭제. 버전 비교(lock)와 상태 판정(saved)은 초안을 고치는 모든 API가 함께 쓴다. */
+/** 구매요청 초안의 발급, 조회, 저장과 품목행 수정·삭제. 버전 비교(lock)와 상태 판정(saved)은 초안을 고치는 모든 API가 함께 쓴다. */
 @Service
 public class PrDrafts {
 
@@ -106,6 +109,22 @@ public class PrDrafts {
             @NotNull List<String> missingFields) {}
 
     record Specs(List<String> category, List<@NotNull @Valid Spec> specList) {}
+
+    /**
+     * U-011의 본문. 보내지 않은 항목은 null이고, null이나 빈 값을 보낸 항목은 빈 Optional이라 거절한다. record로 받으면 보내지 않은 항목도 빈
+     * Optional이 된다.
+     */
+    @JsonAutoDetect(fieldVisibility = JsonAutoDetect.Visibility.ANY)
+    static class Change {
+        Optional<@NotBlank String> itemName;
+        Optional<@NotNull @Valid Specs> specs;
+        Optional<@NotNull @Positive @Digits(integer = 15, fraction = 3) BigDecimal> requestedQty;
+        Optional<@NotBlank String> requestedUom;
+        Optional<@NotNull LocalDate> requestedDeliveryDate;
+    }
+
+    record Changed(
+            UUID purchaseRequestId, int versionNo, DetailLine line, List<String> needsReconfirm) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Spec(
@@ -334,6 +353,98 @@ public class PrDrafts {
                 List.of((String[]) rs.getArray("reconfirm_fields").getArray()));
     }
 
+    /** U-011. 보낸 항목은 저장된 값과 같아도 요청자가 확인한 것이다. */
+    @Transactional
+    Changed changeLine(UUID id, UUID lineId, String requester, String ifMatch, Change change) {
+        record Kept(int lineNo, String rawText) {}
+        Kept kept =
+                jdbc.sql(
+                                "SELECT line_no, raw_text FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? AND purchase_request_line_id = ?")
+                        .params(access.tenantId(), id, lineId)
+                        .query(Kept.class)
+                        .optional()
+                        .orElseThrow(RfqLines::notFound);
+        lock(id, requester, ifMatch);
+        Set<String> confirmed =
+                Stream.of(
+                                change.itemName == null ? null : "itemName",
+                                change.specs == null ? null : "specs",
+                                change.requestedQty == null ? null : "requestedQty",
+                                change.requestedUom == null ? null : "requestedUom",
+                                change.requestedDeliveryDate == null
+                                        ? null
+                                        : "requestedDeliveryDate")
+                        .filter(Objects::nonNull)
+                        .collect(Collectors.toSet());
+        if (confirmed.isEmpty()) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "고칠 항목을 보내 주세요.");
+        }
+        Specs specs = value(change.specs);
+        if (specs != null && (blank(specs) || hasNul(specs))) {
+            throw invalid("specs");
+        }
+        var line =
+                new SaveLine(
+                        lineId,
+                        kept.lineNo(),
+                        kept.rawText(),
+                        checkedText("itemName", value(change.itemName)),
+                        specs,
+                        value(change.requestedQty),
+                        checkedText("requestedUom", value(change.requestedUom)),
+                        value(change.requestedDeliveryDate),
+                        null,
+                        List.of());
+        Draft draft = write(id, lineId, List.of(line), confirmed);
+        DetailLine after =
+                read(id, requester).lines().stream()
+                        .filter(l -> l.purchaseRequestLineId().equals(lineId))
+                        .findFirst()
+                        .orElseThrow();
+        return new Changed(id, draft.versionNo(), after, after.needsReconfirm());
+    }
+
+    private static <T> T value(Optional<T> sent) {
+        return sent == null ? null : sent.orElse(null);
+    }
+
+    private static String checkedText(String field, String value) {
+        if (hasNul(value)) {
+            throw invalid(field);
+        }
+        return value;
+    }
+
+    /** PostgreSQL은 NUL 문자를 저장하지 못한다. */
+    private static boolean hasNul(String value) {
+        return value != null && value.indexOf(0) >= 0;
+    }
+
+    private boolean hasNul(Specs specs) {
+        JsonNode node = json.valueToTree(specs);
+        return hasNul(node);
+    }
+
+    private static boolean hasNul(JsonNode node) {
+        if (node.isString()) {
+            return hasNul(node.asString());
+        }
+        if (node.isObject()) {
+            return node.properties().stream()
+                    .anyMatch(field -> hasNul(field.getKey()) || hasNul(field.getValue()));
+        }
+        return node.valueStream().anyMatch(PrDrafts::hasNul);
+    }
+
+    /** 답이 없는 규격이 섞였거나 분류도 규격도 없다. 초안 조회는 분류가 없으면 빈 목록을 주므로 빈 분류만으로는 거절하지 않는다. */
+    private static boolean blank(Specs specs) {
+        int sent = specs.specList() == null ? 0 : specs.specList().size();
+        return answers(specs).size() < sent
+                || sent == 0
+                        && (specs.category() == null
+                                || specs.category().stream().allMatch(c -> text(c) == null));
+    }
+
     /** U-012. 행은 지우지 않고 종료한다. */
     @Transactional
     Draft deleteLine(UUID id, UUID lineId, String requester, String ifMatch) {
@@ -386,6 +497,11 @@ public class PrDrafts {
         if (lock(id, run.actor(), ifMatch) != request.versionNo()) {
             throw stale();
         }
+        return write(id, headerLineId, request.lines(), Set.of());
+    }
+
+    /** confirmed는 값이 그대로여도 확인한 것으로 볼 항목이다. */
+    private Draft write(UUID id, UUID headerLineId, List<SaveLine> sent, Set<String> confirmed) {
         List<Line> lines =
                 jdbc.sql(
                                 """
@@ -410,7 +526,7 @@ public class PrDrafts {
                         .single();
         var numbers = new HashSet<Integer>();
         var targets = new HashSet<UUID>();
-        for (SaveLine line : request.lines()) {
+        for (SaveLine line : sent) {
             if (!numbers.add(line.lineNo())) {
                 throw invalid("lineNo");
             }
@@ -418,7 +534,7 @@ public class PrDrafts {
             if (old != null) {
                 targets.add(old.id());
             }
-            write(id, old, line, unconfirmed);
+            write(id, old, line, unconfirmed, confirmed);
         }
         // 헤더는 하나뿐이라 여러 행을 함께 고칠 때는 그중 하나면 된다
         if (headerLineId == null && !targets.isEmpty()) {
@@ -504,11 +620,15 @@ public class PrDrafts {
 
     /** 새 품목행을 넣는다. 부른 쪽이 lock과 saved를 함께 부른다. */
     void add(UUID id, SaveLine line) {
-        write(id, null, line, Map.of());
+        write(id, null, line, Map.of(), Set.of());
     }
 
     private void write(
-            UUID id, Line old, SaveLine sent, Map<UUID, Map<String, Set<String>>> unconfirmed) {
+            UUID id,
+            Line old,
+            SaveLine sent,
+            Map<UUID, Map<String, Set<String>>> unconfirmed,
+            Set<String> confirmed) {
         String itemName = kept(text(sent.itemName()), old == null ? null : old.itemName());
         BigDecimal qty = kept(sent.requestedQty(), old == null ? null : old.requestedQty());
         String uom = kept(text(sent.requestedUom()), old == null ? null : old.requestedUom());
@@ -547,7 +667,8 @@ public class PrDrafts {
                             renamed ? null : unconfirmed.get(old.id()),
                             oldSpecs,
                             specs,
-                            json.valueToTree(new Specs(null, answers(sent.specs()))));
+                            json.valueToTree(new Specs(null, answers(sent.specs()))),
+                            confirmed.contains("specs"));
             unconfirmed.put(old.id(), specsLeft);
         }
         List<String> reconfirm =
@@ -562,7 +683,8 @@ public class PrDrafts {
                                 uom,
                                 date,
                                 code,
-                                reselect);
+                                reselect,
+                                confirmed);
         // 이미 있던 규격의 값이나 분류만 바뀌면 빠진 규격은 여전히 누락이다. 품목이 바뀌면 남은 규격은 재확인하고 누락은 에이전트가 다시 판단한다
         boolean specsMissing =
                 sent.missingFields().contains("specs")
@@ -687,7 +809,8 @@ public class PrDrafts {
 
     /**
      * 요청자가 다시 확인할 항목. 품목이 바뀌면 이전 품목의 규격·수량·단위가 들어가고, 저장된 값과 다른 값을 받은 항목만 빠진다. 같은 값은 에이전트가 되보낸 것과
-     * 요청자의 확인을 구분할 수 없어 남긴다. 품목코드는 U-014만 뺀다. 지워진 값은 재확인이 아니라 누락이다.
+     * 요청자의 확인을 구분할 수 없어 남긴다. 요청자가 직접 보낸 confirmed는 같은 값이어도 빠진다. 품목코드는 U-014만 뺀다. 지워진 값은 재확인이 아니라
+     * 누락이다.
      */
     private static List<String> reconfirm(
             Line old,
@@ -698,7 +821,8 @@ public class PrDrafts {
             String uom,
             LocalDate date,
             String code,
-            boolean reselect) {
+            boolean reselect,
+            Set<String> confirmed) {
         var fields = new LinkedHashSet<String>(List.of(old.reconfirmFields().split(",")));
         if (renamed) {
             fields.addAll(List.of("specs", "requestedQty", "requestedUom"));
@@ -708,8 +832,9 @@ public class PrDrafts {
         }
         fields.removeIf(field ->
                 switch (field) {
-                    case "itemName" -> itemName == null || !itemName.equals(old.itemName());
                     case "specs" -> specsConfirmed;
+                    case String f when confirmed.contains(f) -> true;
+                    case "itemName" -> itemName == null || !itemName.equals(old.itemName());
                     case "requestedQty" -> qty == null || !same(qty, old.requestedQty());
                     case "requestedUom" -> uom == null || !uom.equals(old.requestedUom());
                     case "requestedDeliveryDate" ->
@@ -722,15 +847,20 @@ public class PrDrafts {
 
     /**
      * 이전 품목에서 물려받아 아직 확인하지 않은 규격. 규격 이름마다 남은 부분(value, unit 등)을 적는다. 저장된 것과 다른 값을 받은 규격에서 이번에 보낸
-     * 부분만 빠진다. 맞는 기록이 없으면 저장된 규격 전부를 확인 전으로 본다.
+     * 부분만 빠진다. 요청자가 직접 보냈으면(confirmed) 같은 값이어도 빠진다. 맞는 기록이 없으면 저장된 규격 전부를 확인 전으로 본다.
      */
     private static Map<String, Set<String>> unconfirmed(
-            Map<String, Set<String>> recorded, JsonNode old, JsonNode specs, JsonNode sent) {
+            Map<String, Set<String>> recorded,
+            JsonNode old,
+            JsonNode specs,
+            JsonNode sent,
+            boolean confirmed) {
         Map<String, Set<String>> all = parts(old);
         Map<String, Set<String>> left = recorded == null ? all : common(all, recorded);
         left = common(left.isEmpty() ? all : left, parts(specs));
         left.forEach((name, parts) -> {
-            if (named(specs, name).noneMatch(s -> has(entries(old), s))) {
+            if (confirmed && named(sent, name).findAny().isPresent()
+                    || named(specs, name).noneMatch(s -> has(entries(old), s))) {
                 parts.removeIf(part -> named(sent, name).allMatch(s -> Spec.filled(s.get(part))));
             }
         });

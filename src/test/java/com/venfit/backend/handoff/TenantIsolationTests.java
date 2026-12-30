@@ -425,6 +425,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         || api.contains("/chat/")
                         || api.equals("/tools/v1/sessions")
                         || api.endsWith("/draft")
+                        || api.contains("/purchase-requests/{purchaseRequestId}/lines/")
                         || api.endsWith("/submit")
                         || api.endsWith("/submission");
         String runKey =

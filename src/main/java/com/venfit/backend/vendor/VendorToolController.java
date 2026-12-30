@@ -10,21 +10,25 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.format.annotation.DateTimeFormat.ISO;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 업체 조회 도구 API. */
+/** 업체 조회와 평가 저장 도구 API. */
 @RestController
 @RequestMapping("/tools/v1")
 class VendorToolController {
 
     private final TradeHistory trades;
+    private final Evaluations evaluations;
 
-    VendorToolController(TradeHistory trades) {
+    VendorToolController(TradeHistory trades, Evaluations evaluations) {
         this.trades = trades;
+        this.evaluations = evaluations;
     }
 
     /** T-08 */
@@ -40,5 +44,17 @@ class VendorToolController {
             @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate to) {
         return new Data<>(trades.forAgent(run, lineId, businessRegNo, itemCode, from, to));
+    }
+
+    /** T-13 */
+    @ToolCallers(value = Agent.RECOMMENDATION, systemTasks = "VENDOR_RECOMMEND")
+    @PutMapping("/eval-runs/{evalRunId}/vendors/{vendorId}")
+    Data<Evaluations.Saved> saveEvaluation(
+            @RequestAttribute(ToolRun.NAME) ToolRun run,
+            @RequestHeader("X-Pr-Line-Id") UUID lineId,
+            @PathVariable UUID evalRunId,
+            @PathVariable long vendorId,
+            @RequestBody Evaluations.Evaluation evaluation) {
+        return new Data<>(evaluations.save(run, lineId, evalRunId, vendorId, evaluation));
     }
 }

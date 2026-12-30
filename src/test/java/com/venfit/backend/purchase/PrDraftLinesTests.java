@@ -3,6 +3,7 @@ package com.venfit.backend.purchase;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.CurrentUser.Role;
@@ -21,12 +22,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import tools.jackson.databind.JsonNode;
 
-/** U-010 초안 조회와 U-012 품목행 삭제. 제출과 겹치는 경우는 PrSubmissionTests가 본다. */
+/** U-010 초안 조회와 U-011 품목행 수정, U-012 품목행 삭제. 제출과 겹치는 경우는 PrSubmissionTests가 본다. */
 class PrDraftLinesTests extends RfqApiTest {
 
     private static final String PR =
             "/api/v1/purchase-requests/10000000-0000-4000-8000-000000000001";
     private static final String SECOND = "10000000-0000-4000-8000-000000000012";
+
+    private static final String QTY = "{'requestedQty':5}";
 
     @MockitoSpyBean Access access;
 
@@ -168,6 +171,7 @@ class PrDraftLinesTests extends RfqApiTest {
         String missing = "/api/v1/purchase-requests/" + UUID.randomUUID();
         assertThat(answer(read(missing + "/draft"))).isEqualTo("404 NOT_FOUND");
         assertThat(remove(missing, LINE, "1")).isEqualTo("404 NOT_FOUND");
+        assertThat(answer(change(missing, LINE, "1", QTY))).isEqualTo("404 NOT_FOUND");
 
         jdbc.sql("UPDATE venfit.purchase_request SET tenant_id = gen_random_uuid()").update();
         refused("404 NOT_FOUND");
@@ -186,6 +190,7 @@ class PrDraftLinesTests extends RfqApiTest {
                         """);
         String before = all();
         assertThat(remove(other, 1)).isEqualTo("404 NOT_FOUND");
+        assertThat(answer(change(PR, other, "0", QTY))).isEqualTo("404 NOT_FOUND");
         assertThat(remove(UUID.randomUUID().toString(), 1)).isEqualTo("404 NOT_FOUND");
         // 버전이 오래됐거나 이미 등록했어도 대상이 없는 것이 먼저다
         assertThat(remove(other, 0)).isEqualTo("404 NOT_FOUND");
@@ -269,6 +274,7 @@ class PrDraftLinesTests extends RfqApiTest {
         String before = all();
         for (String ifMatch : List.of("0", "2", "x")) {
             assertThat(remove(PR, SECOND, ifMatch)).isEqualTo("409 VERSION_MISMATCH");
+            assertThat(answer(change(PR, SECOND, ifMatch, QTY))).isEqualTo("409 VERSION_MISMATCH");
         }
         assertThat(all()).isEqualTo(before);
 
@@ -293,12 +299,20 @@ class PrDraftLinesTests extends RfqApiTest {
         jdbc.sql("UPDATE venfit.purchase_request SET status = ?").param(status).update();
         String before = all();
         assertThat(remove(SECOND, 1)).isEqualTo("409 DRAFT_NOT_EDITABLE");
+        assertThat(answer(change(PR, SECOND, "1", QTY))).isEqualTo("409 DRAFT_NOT_EDITABLE");
         assertThat(all()).isEqualTo(before);
     }
 
     @ParameterizedTest
-    @CsvSource({"REJECTED, 200 2", "NOT_PROCESSED, 200 2", "UNKNOWN, 409 DRAFT_NOT_EDITABLE"})
-    void refusedSubmissionCanLoseALine(String result, String answer) {
+    @CsvSource({
+        "REJECTED, 200 2, true",
+        "NOT_PROCESSED, 200 2, true",
+        "UNKNOWN, 409 DRAFT_NOT_EDITABLE, true",
+        "REJECTED, 200 2, false",
+        "NOT_PROCESSED, 200 2, false",
+        "UNKNOWN, 409 DRAFT_NOT_EDITABLE, false"
+    })
+    void refusedSubmissionCanBeChanged(String result, String answer, boolean edit) {
         jdbc.sql(
                         "UPDATE venfit.purchase_request SET status = 'CORRECTION_WAIT', request_key = 'k1'")
                 .update();
@@ -309,7 +323,132 @@ class PrDraftLinesTests extends RfqApiTest {
                         """)
                 .param(result)
                 .update();
-        assertThat(remove(SECOND, 1)).isEqualTo(answer);
+        assertThat(edit ? answer(change(PR, SECOND, "1", QTY)) : remove(SECOND, 1))
+                .isEqualTo(answer);
+    }
+
+    /** 보낸 항목만 바뀌고, 수량을 바꾸면 코드는 남고 환산값만 지워진다. */
+    @Test
+    void changesOnlyWhatWasSent() {
+        String other = row(SECOND);
+        var before = read(PR + "/draft").data().path("lines").get(0);
+        var reply = change(PR, LINE, "\"1\"", "{'requestedDeliveryDate':'2027-02-03'}");
+        assertThat(reply.data().propertyNames())
+                .containsExactlyInAnyOrder(
+                        "purchaseRequestId", "versionNo", "line", "needsReconfirm");
+        var line = reply.data().path("line");
+        assertThat(line.path("requestedDeliveryDate").asString()).isEqualTo("2027-02-03");
+        assertThat(line.path("lineStatus").asString()).isEqualTo("READY");
+        for (String field : before.propertyNames()) {
+            if (!field.equals("requestedDeliveryDate")) {
+                assertThat(line.path(field)).as(field).isEqualTo(before.path(field));
+            }
+        }
+
+        line = changed(2, QTY);
+        assertThat(line.path("requestedQty").asString()).isEqualTo("5.000");
+        assertThat(line.path("requestedUom").asString()).isEqualTo("BOX");
+        assertThat(line.path("erpItemCode")).isEqualTo(before.path("erpItemCode"));
+        for (String gone : List.of("erpQty", "erpUom", "conversionEvidence")) {
+            assertThat(line.path(gone).isNull()).as(gone).isTrue();
+        }
+        assertThat(line.path("needsReconfirm")).hasToString("[\"erpItemCode\"]");
+        assertThat(line.path("missingFields")).hasToString("[]");
+        assertThat(line.path("lineStatus").asString()).isEqualTo("NEEDS_ANSWER");
+        assertThat(row(SECOND)).isEqualTo(other);
+        assertThat(remove(SECOND, 3)).isEqualTo("200 4");
+        assertThat(write(PR + "/submit", key(), Map.of("confirmedVersionNo", 4)).code())
+                .isEqualTo("MISSING_REQUIRED");
+        assertThat(ADAPTER.calls).isEmpty();
+    }
+
+    /** 품목이 바뀌면 이전 값을 다시 확인받고, 같은 값을 보내도 확인으로 본다. */
+    @Test
+    void replacedItemIsReconfirmedFieldByField() {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.purchase_request_line SET specs = '{"category":[],"specList":[{"specName":"재질","categorical":"황동"},{"specName":"지름","value":8,"unit":"mm"}]}'
+                        WHERE line_no = 1\
+                        """)
+                .update();
+        var line = changed(1, "{'itemName':'다른 품목','requestedUom':'BOX'}");
+        assertThat(line.path("erpItemCode").isNull()).isTrue();
+        assertThat(line.path("erpQty").isNull()).isTrue();
+        assertThat(line.path("termId").isNull()).isTrue();
+        assertThat(line.path("requestedQty").asString()).isEqualTo("2.000");
+        assertThat(line.path("missingFields")).hasToString("[\"erpItemCode\"]");
+        assertThat(line.path("needsReconfirm")).hasToString("[\"specs\",\"requestedQty\"]");
+
+        assertThat(changed(2, "{'requestedQty':2}").path("needsReconfirm"))
+                .hasToString("[\"specs\"]");
+        // 보낸 규격만 확인한 것이다. 단위를 빼고 보내면 단위는 아직 확인하지 않았다
+        String brass = "{'specName':'재질','categorical':'황동'}";
+        assertThat(
+                        changed(
+                                        3,
+                                        "{'specs':{'specList':["
+                                                + brass
+                                                + ",{'specName':'지름','value':8}]}}")
+                                .path("needsReconfirm"))
+                .hasToString("[\"specs\"]");
+        line = changed(4, "{'specs':{'category':[],'specList':[{'specName':'지름','unit':'mm'}]}}");
+        assertThat(line.path("needsReconfirm")).hasToString("[]");
+        assertThat(line.path("specs").path("specList").size()).isEqualTo(2);
+        assertThat(line.path("lineStatus").asString()).isEqualTo("ITEM_LOOKUP_WAIT");
+        assertThat(value("SELECT resume_point::text FROM venfit.purchase_request"))
+                .isEqualTo("null");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{}",
+                "{'itemName':null}",
+                "{'itemName':' '}",
+                "{'specs':null}",
+                "{'specs':{}}",
+                "{'specs':{'category':[],'specList':[]}}",
+                "{'specs':{'specList':[{'specName':'재질'}]}}",
+                "{'specs':{'specList':[{'specName':' ','value':1}]}}",
+                "{'requestedQty':null}",
+                "{'requestedQty':''}",
+                "{'requestedQty':0}",
+                "{'requestedQty':1.0001}",
+                "{'requestedQty':'많이'}",
+                "{'requestedUom':''}",
+                "{'requestedDeliveryDate':null}",
+                "{'requestedDeliveryDate':''}",
+                "{'requestedDeliveryDate':'2027-02-30'}",
+                "{'requestedQty':5,'requestedUom':null}"
+            })
+    void emptyOrWrongValueChangesNothing(String body) {
+        String before = all();
+        assertThat(answer(change(PR, LINE, "1", body))).isEqualTo("422 VALIDATION_FAILED");
+        assertThat(all()).isEqualTo(before);
+    }
+
+    @Test
+    void refusedValueNamesItsField() {
+        assertThat(change(PR, LINE, "1", "{'requestedQty':0}").body().toString())
+                .contains("requestedQty");
+    }
+
+    /** 같은 버전으로 다른 행을 고쳐도 한 건만 저장된다. */
+    @Test
+    void onlyOneOfTheChangesAtTheSameTimeIsKept() {
+        var changes =
+                Stream.of(LINE, SECOND, LINE, SECOND)
+                        .map(line ->
+                                CompletableFuture.supplyAsync(
+                                        () -> answer(change(PR, line, "1", QTY))))
+                        .toList();
+        assertThat(changes.stream().map(CompletableFuture::join))
+                .containsExactlyInAnyOrder(
+                        "200 2",
+                        "409 VERSION_MISMATCH",
+                        "409 VERSION_MISMATCH",
+                        "409 VERSION_MISMATCH");
+        assertThat(count("purchase_request_line WHERE requested_qty = 5")).isEqualTo(1);
     }
 
     /** 서로 다른 행을 지워도 같은 버전이면 한 건만 반영돼 초안이 비지 않는다. */
@@ -331,6 +470,24 @@ class PrDraftLinesTests extends RfqApiTest {
     private void refused(String answer) {
         assertThat(answer(read(PR + "/draft"))).isEqualTo(answer);
         assertThat(remove(SECOND, 1)).isEqualTo(answer);
+        assertThat(answer(change(PR, SECOND, "1", QTY))).isEqualTo(answer);
+    }
+
+    private JsonNode changed(int version, String body) {
+        var reply = change(PR, LINE, Integer.toString(version), body);
+        assertThat(reply.status()).as(reply.toString()).isEqualTo(200);
+        assertThat(reply.data().path("versionNo").asInt()).isEqualTo(version + 1);
+        assertThat(reply.data().path("needsReconfirm"))
+                .isEqualTo(reply.data().path("line").path("needsReconfirm"));
+        return reply.data().path("line");
+    }
+
+    private Reply change(String request, String line, String ifMatch, String body) {
+        return call(
+                patch(request + "/lines/" + line)
+                        .header("If-Match", ifMatch)
+                        .contentType("application/json")
+                        .content(body.replace('\'', '"')));
     }
 
     private String remove(String line, int version) {

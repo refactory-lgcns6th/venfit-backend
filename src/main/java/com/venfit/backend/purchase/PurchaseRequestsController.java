@@ -12,6 +12,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -67,6 +68,22 @@ class PurchaseRequestsController {
     @GetMapping("/purchase-requests/{purchaseRequestId}/draft")
     Data<PrDrafts.Detail> draft(@PathVariable UUID purchaseRequestId) {
         return new Data<>(drafts.read(purchaseRequestId, drafts.requester()));
+    }
+
+    /** U-011 */
+    @PatchMapping("/purchase-requests/{purchaseRequestId}/lines/{purchaseRequestLineId}")
+    Data<PrDrafts.Changed> changeLine(
+            @PathVariable UUID purchaseRequestId,
+            @PathVariable UUID purchaseRequestLineId,
+            @RequestHeader("If-Match") String ifMatch,
+            @Valid @RequestBody PrDrafts.Change request) {
+        return new Data<>(
+                drafts.changeLine(
+                        purchaseRequestId,
+                        purchaseRequestLineId,
+                        drafts.requester(),
+                        ifMatch,
+                        request));
     }
 
     /** U-012 */

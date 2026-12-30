@@ -380,7 +380,7 @@ public class PrDrafts {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "고칠 항목을 보내 주세요.");
         }
         Specs specs = value(change.specs);
-        if (specs != null && blank(specs)) {
+        if (specs != null && (blank(specs) || hasNul(specs))) {
             throw invalid("specs");
         }
         var line =
@@ -388,10 +388,10 @@ public class PrDrafts {
                         lineId,
                         kept.lineNo(),
                         kept.rawText(),
-                        value(change.itemName),
+                        checkedText("itemName", value(change.itemName)),
                         specs,
                         value(change.requestedQty),
-                        value(change.requestedUom),
+                        checkedText("requestedUom", value(change.requestedUom)),
                         value(change.requestedDeliveryDate),
                         null,
                         List.of());
@@ -406,6 +406,18 @@ public class PrDrafts {
 
     private static <T> T value(Optional<T> sent) {
         return sent == null ? null : sent.orElse(null);
+    }
+
+    private String checkedText(String field, String value) {
+        if (hasNul(value)) {
+            throw invalid(field);
+        }
+        return value;
+    }
+
+    /** PostgreSQL은 NUL 문자를 저장하지 못한다. */
+    private boolean hasNul(Object value) {
+        return json.writeValueAsString(value).contains("\\u0000");
     }
 
     /** 답이 없는 규격이 섞였거나 분류도 규격도 없다. 초안 조회는 분류가 없으면 빈 목록을 주므로 빈 분류만으로는 거절하지 않는다. */

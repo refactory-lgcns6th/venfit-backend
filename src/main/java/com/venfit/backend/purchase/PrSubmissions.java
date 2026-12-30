@@ -195,7 +195,11 @@ class PrSubmissions {
     private record Verification(boolean absent, PrDetail detail) {}
 
     private record Check(
-            UUID executionId, String status, String rejectReason, OffsetDateTime lastCheckedAt) {}
+            UUID executionId,
+            String status,
+            String rejectReason,
+            OffsetDateTime lastCheckedAt,
+            int retryCount) {}
 
     Submitted submit(UUID id, String key, int version) {
         String requester = requester();
@@ -229,8 +233,27 @@ class PrSubmissions {
         UUID id = request.purchaseRequestId();
         String token = access.erpToken(true);
         List<Line> lines = lines(id, false);
-        // ERP를 조회하는 사이에 취소가 접수됐을 수 있다
-        tx.executeWithoutResult(status -> refuseCancelled(owned(id, requester, true)));
+        boolean started =
+                Boolean.TRUE.equals(
+                        tx.execute(status -> {
+                            Request current = owned(id, requester, true);
+                            refuseCancelled(current);
+                            if (!"RESULT_WAIT".equals(current.status())
+                                    || pending(current, executionId) == null) {
+                                return false;
+                            }
+                            jdbc.sql(
+                                            """
+                                            UPDATE venfit.execution SET retry_count = retry_count + 1, updated_at = now()
+                                            WHERE tenant_id = ? AND execution_id = ?
+                                            """)
+                                    .params(access.tenantId(), executionId)
+                                    .update();
+                            return true;
+                        }));
+        if (!started) {
+            return;
+        }
         try {
             Pr receipt = erp.createPr(token, request.requestKey(), body(requester, lines)).data();
             if (receipt != null) {
@@ -403,7 +426,11 @@ class PrSubmissions {
             detail.put("reason", reason);
         }
         UUID id = request.purchaseRequestId();
-        for (Line line : lines(id, false)) {
+        List<Line> activeLines = lines(id, false);
+        if (activeLines.isEmpty()) {
+            records.requestStatus(requester, id, request.status(), to, detail);
+        }
+        for (Line line : activeLines) {
             records.add(
                     "STATUS_CHANGED",
                     "USER",
@@ -590,7 +617,7 @@ class PrSubmissions {
             Map<Integer, String> refs) {
         tx.executeWithoutResult(status -> {
             Request request = owned(id, requester, true);
-            if (!awaiting(request, executionId)) {
+            if (pending(request, executionId) == null) {
                 return;
             }
             jdbc.sql(
@@ -688,7 +715,9 @@ class PrSubmissions {
             Map<String, Object> detail) {
         tx.executeWithoutResult(status -> {
             Request request = owned(id, requester, true);
-            if (!awaiting(request, executionId)) {
+            Check pending = pending(request, executionId);
+            // 재전송을 시작한 뒤에는 원 제출의 거절만으로 미처리를 확정할 수 없다.
+            if (pending == null || pending.retryCount() > 0) {
                 return;
             }
             boolean cancelled = request.cancelRequested() && "CORRECTION_WAIT".equals(state);
@@ -721,18 +750,22 @@ class PrSubmissions {
         return check != null && ExecutionStatus.NOT_PROCESSED.name().equals(check.status());
     }
 
-    private boolean awaiting(Request request, UUID executionId) {
+    private Check pending(Request request, UUID executionId) {
         if (!List.of("SUBMITTING", "RESULT_WAIT").contains(request.status())) {
-            return false;
+            return null;
         }
         Check check = check(request);
-        return check != null && executionId.equals(check.executionId());
+        return check != null
+                        && executionId.equals(check.executionId())
+                        && List.of("STARTED", "UNKNOWN").contains(check.status())
+                ? check
+                : null;
     }
 
     private Check check(Request request) {
         return jdbc.sql(
                         """
-                        SELECT execution_id, status, result ->> 'rejectReason' AS reject_reason, last_checked_at
+                        SELECT execution_id, status, result ->> 'rejectReason' AS reject_reason, last_checked_at, retry_count
                         FROM venfit.execution WHERE tenant_id = ? AND action = 'ERP_PR_CREATE'
                           AND target_type = 'PURCHASE_REQUEST' AND target_id = ? AND request_key = ?
                         """)

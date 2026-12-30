@@ -936,6 +936,14 @@ class ToolAccessTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status.purchaseRequestId").value(REQUEST))
                 .andExpect(jsonPath("$.data.candidates").doesNotExist());
+        for (String field : List.of("erpPrNo", "itemName")) {
+            rejected(
+                    mvc.perform(
+                            requesterStatusTool(direct, REQUEST, REQUEST, "")
+                                    .queryParam(field, "검색\0값")),
+                    400,
+                    "INVALID_QUERY");
+        }
 
         // 초안이 연결된 채팅: 조건 없으면 초안 상태, 조건 있으면 본인 등록 요청만 검색한다
         UUID draft = otherRequest();
@@ -1170,6 +1178,24 @@ class ToolAccessTests {
                 "NOT_FOUND");
         rejected(
                 mvc.perform(buyerStatusTool(buyerRun, "buyer", LINE, otherTenant.toString(), "")),
+                404,
+                "NOT_FOUND");
+        UUID otherRequestLine = insertStatusLine(otherEmp, 1, "다른 요청 품목");
+        rejected(
+                mvc.perform(
+                        buyerStatusTool(
+                                buyerRun,
+                                "buyer",
+                                otherRequestLine.toString(),
+                                otherEmp.toString(),
+                                "")),
+                404,
+                "NOT_FOUND");
+        UUID sameRequestLine = insertStatusLine(UUID.fromString(REQUEST), 2, "같은 요청의 다른 품목");
+        rejected(
+                mvc.perform(
+                        buyerStatusTool(
+                                buyerRun, "buyer", sameRequestLine.toString(), REQUEST, "")),
                 404,
                 "NOT_FOUND");
         UUID generalBuyerRun = chat("BUYER", null, null, "P20101");

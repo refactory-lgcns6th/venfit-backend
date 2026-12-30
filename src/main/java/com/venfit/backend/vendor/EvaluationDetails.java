@@ -48,7 +48,7 @@ class EvaluationDetails {
                         ), criteria AS (
                             SELECT n, COALESCE(c ->> 'criterionKey', c ->> 'key') AS key,
                                    COALESCE(c ->> 'criterionSource', c ->> 'source') AS source,
-                                   COALESCE(c ->> 'metaCode', c ->> 'meta_code') AS meta_code, c -> 'value' AS value
+                                   COALESCE(NULLIF(c ->> 'metaCode', ''), NULLIF(c ->> 'meta_code', '')) AS meta_code, c -> 'value' AS value
                             FROM run r CROSS JOIN LATERAL jsonb_array_elements(
                                 CASE WHEN jsonb_typeof(r.criteria) = 'array' THEN r.criteria ELSE '[]'::jsonb END
                             ) WITH ORDINALITY x (c, n)

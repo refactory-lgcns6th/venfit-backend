@@ -1512,8 +1512,9 @@ class EvaluationTests extends RfqApiTest {
         criteria(
                 """
                 [{"key": "SPEC_1", "source": "PR_EXTRA", "meta_code": "product_spec", "importance": "REQUIRED", "value": {"specName": "호칭", "value": 8, "unit": "mm"}},
-                 {"key": "SPEC_2", "source": "PR_EXTRA", "meta_code": "product_spec", "importance": "REFERENCE", "value": {"specName": "재질", "categorical": "황동"}},
-                 {"key": "CAPABILITY", "source": "BASE", "importance": "REFERENCE"}]
+                 {"key": "SPEC_2", "source": "PR_EXTRA", "metaCode": "", "meta_code": "product_spec", "importance": "REFERENCE", "value": {"specName": "재질", "categorical": "황동"}},
+                 {"key": "CAPABILITY", "source": "BASE", "importance": "REFERENCE"},
+                 {"key": "ZERO", "source": "BASE", "metaCode": "", "meta_code": "", "importance": "REFERENCE"}]
                 """);
         var spec = judgment("SPEC_1", "MET", true);
         spec.put("evidenceIds", List.of("7208"));
@@ -1551,7 +1552,7 @@ class EvaluationTests extends RfqApiTest {
                 .isEqualTo(
                         json.readTree(
                                 """
-                                [{"criterionKey": "CAPABILITY", "reason": "NO_RESULT"}, {"criterionKey": "SPEC_2", "reason": "NOT_TRIED", "needed": "product_spec"}]
+                                [{"criterionKey": "CAPABILITY", "reason": "NO_RESULT"}, {"criterionKey": "SPEC_2", "reason": "NOT_TRIED", "needed": "product_spec"}, {"criterionKey": "ZERO", "reason": "NOT_TRIED"}]
                                 """));
         var judged = saved.at("/judgments/1");
         assertThat(judged.path("criterionKey").asString()).isEqualTo("SPEC_1");

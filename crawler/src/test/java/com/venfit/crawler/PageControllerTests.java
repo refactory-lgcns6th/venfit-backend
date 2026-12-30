@@ -1,6 +1,8 @@
 package com.venfit.crawler;
 
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -29,13 +31,13 @@ class PageControllerTests {
 
     @Autowired MockMvc mvc;
 
-    @MockitoBean PageReadProcess pages;
+    @MockitoBean PageReads pages;
 
     @Test
     void givesTheOriginalAndTheText() throws Exception {
         byte[] content = "<p>핀</p>".getBytes(StandardCharsets.UTF_8);
         Instant now = Instant.now();
-        Mockito.when(pages.read("http://shop.example/"))
+        Mockito.when(pages.read(eq("http://shop.example/"), any()))
                 .thenReturn(new PageReader.Page("http://shop.example/", content, "핀", now));
         mvc.perform(
                         post("/crawler/v1/fetch")
@@ -60,7 +62,8 @@ class PageControllerTests {
     })
     void failuresUseTheCommonFormat(
             ReadFailure.Reason reason, int status, String code, String field) throws Exception {
-        Mockito.when(pages.read("http://shop.example/")).thenThrow(new ReadFailure(reason));
+        Mockito.when(pages.read(eq("http://shop.example/"), any()))
+                .thenThrow(new ReadFailure(reason));
         mvc.perform(
                         post("/crawler/v1/fetch")
                                 .contentType("application/json")

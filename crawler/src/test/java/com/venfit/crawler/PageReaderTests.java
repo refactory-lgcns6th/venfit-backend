@@ -15,6 +15,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +40,7 @@ import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuil
 import org.apache.hc.client5.http.io.HttpClientConnectionOperator;
 import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
 import org.apache.hc.client5.http.ssl.TlsSocketStrategy;
+import org.apache.hc.core5.concurrent.ComplexCancellable;
 import org.apache.hc.core5.http.config.RegistryBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -87,7 +89,7 @@ class PageReaderTests {
                 "<html><head><title>부품</title><script>var a = 1;</script></head>"
                         + "<body><!-- 숨김 --><p>알루미나 &amp; 핀</p><table><tr><td>φ6</td><td>99.5%</td></tr></table></body></html>";
         serve("/p", "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8));
-        PageReader.Page page = pages.read("http://shop.example/p?q=secret-query#part");
+        PageReader.Page page = read(pages, "http://shop.example/p?q=secret-query#part");
         assertThat(page.text()).isEqualTo("부품 알루미나 & 핀 φ6 99.5%");
         assertThat(page.content()).isEqualTo(html.getBytes(StandardCharsets.UTF_8));
         assertThat(page.url()).isEqualTo("http://shop.example/p?q=secret-query");
@@ -149,7 +151,7 @@ class PageReaderTests {
     void connectsToTheCheckedAddressEvenIfTheNameChanges() {
         names("rebind.example", PUBLIC, "127.0.0.1");
         serve("/a", "text/plain", "ok".getBytes(StandardCharsets.UTF_8));
-        assertThat(pages.read("http://rebind.example/a").text()).isEqualTo("ok");
+        assertThat(read(pages, "http://rebind.example/a").text()).isEqualTo("ok");
         assertThat(connected).containsExactly(PUBLIC + ":80");
         assertThat(failure("http://rebind.example/a")).isEqualTo(Reason.ADDRESS_BLOCKED);
         assertThat(connected).hasSize(1);
@@ -184,7 +186,7 @@ class PageReaderTests {
                         answer(x, 200, "text/plain", new byte[] {'a'});
                     }
                 });
-        assertThat(pages.read("http://shop.example/catalog/item?version=1").url())
+        assertThat(read(pages, "http://shop.example/catalog/item?version=1").url())
                 .isEqualTo("http://shop.example/catalog/item?version=2");
         assertThat(connected).hasSize(2);
     }
@@ -193,7 +195,7 @@ class PageReaderTests {
     void connectsUsingTheNormalizedDomain() {
         names("xn--bcher-kva.example", PUBLIC);
         serve("/catalog", "text/plain", new byte[] {'a'});
-        assertThat(pages.read("http://bücher.example/catalog").url())
+        assertThat(read(pages, "http://bücher.example/catalog").url())
                 .isEqualTo("http://xn--bcher-kva.example/catalog");
         assertThat(connected).containsExactly(PUBLIC + ":80");
         assertThat(requests.getFirst().getRequestHeaders().getFirst("Host"))
@@ -222,7 +224,8 @@ class PageReaderTests {
             redirect("/r" + i, i == 6 ? "/end" : "/r" + (i + 1));
         }
         serve("/end", "text/plain", "끝".getBytes(StandardCharsets.UTF_8));
-        assertThat(pages.read("http://shop.example/r2").url()).isEqualTo("http://shop.example/end");
+        assertThat(read(pages, "http://shop.example/r2").url())
+                .isEqualTo("http://shop.example/end");
         assertThat(requests).hasSize(6);
         assertThat(failure("http://shop.example/r1")).isEqualTo(Reason.TOO_MANY_REDIRECTS);
         assertThat(requests)
@@ -235,7 +238,7 @@ class PageReaderTests {
     @Test
     void acceptsAPageOfExactlyTheLimit() {
         serve("/max", "text/plain", new byte[PageReader.MAX_BYTES]);
-        assertThat(pages.read("http://shop.example/max").content()).hasSize(PageReader.MAX_BYTES);
+        assertThat(read(pages, "http://shop.example/max").content()).hasSize(PageReader.MAX_BYTES);
     }
 
     /** 길이를 알 수 없고 끝나지 않는 응답. 남은 것을 받으려고 기다리지 않는다. */
@@ -325,7 +328,7 @@ class PageReaderTests {
     })
     void readsKoreanPagesInOldCharsets(String type, String meta) {
         serve("/ko", type, (meta + "똠 알루미나 세라믹").getBytes(Charset.forName("x-windows-949")));
-        assertThat(pages.read("http://shop.example/ko").text()).isEqualTo("똠 알루미나 세라믹");
+        assertThat(read(pages, "http://shop.example/ko").text()).isEqualTo("똠 알루미나 세라믹");
     }
 
     /** 확인한 주소로 연결하면서 인증서는 원래 이름으로 확인한다. */
@@ -344,7 +347,7 @@ class PageReaderTests {
         names(ascii, PUBLIC);
         try (var trusting = reader(secure, tls);
                 var normal = reader(secure, null)) {
-            assertThat(trusting.read("https://" + host + "/").text()).isEqualTo("ok");
+            assertThat(read(trusting, "https://" + host + "/").text()).isEqualTo("ok");
             assertThat(connected).containsExactly(PUBLIC + ":443");
             assertThat(failure(trusting, "https://other.example/"))
                     .isEqualTo(Reason.CONNECTION_FAILED);
@@ -360,7 +363,11 @@ class PageReaderTests {
     }
 
     private static Reason failure(PageReader pages, String url) {
-        return catchThrowableOfType(ReadFailure.class, () -> pages.read(url)).reason;
+        return catchThrowableOfType(ReadFailure.class, () -> read(pages, url)).reason;
+    }
+
+    private static PageReader.Page read(PageReader pages, String url) {
+        return pages.read(PageReader.allowed(URI.create(""), url), new ComplexCancellable());
     }
 
     /** 부를 때마다 다음 답(쉼표로 나눈 주소)을 주고 마지막 답은 되풀이한다. */

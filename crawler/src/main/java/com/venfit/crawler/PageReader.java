@@ -17,12 +17,15 @@ import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.concurrent.ComplexCancellable;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.util.Timeout;
+import org.springframework.stereotype.Component;
 
 /** 공개 웹 페이지 하나를 읽는다. 넘어갈 때마다 주소를 다시 확인하고, 쿠키와 인증 정보는 보내지도 받지도 않는다. */
+@Component
 class PageReader implements AutoCloseable {
 
     /** content는 압축을 푼 원문, text는 원문에서 뽑은 글, url은 마지막으로 읽은 주소. */
@@ -47,6 +50,7 @@ class PageReader implements AutoCloseable {
                         .setConnectionManager(
                                 connections
                                         .setDnsResolver(new PublicAddresses(names))
+                                        .setMaxConnPerRoute(FetchLimit.MAX_ACTIVE)
                                         .setDefaultConnectionConfig(
                                                 ConnectionConfig.custom()
                                                         .setConnectTimeout(Timeout.ofSeconds(3))
@@ -65,13 +69,16 @@ class PageReader implements AutoCloseable {
                         .build();
     }
 
-    Page read(String url) {
-        URI at = allowed(URI.create(""), url);
+    Page read(URI at, ComplexCancellable connection) {
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             var request = new HttpGet(at);
             request.setHeader("Accept", "text/html,application/xhtml+xml,text/plain");
             request.setHeader("Accept-Language", "ko,en");
+            connection.setDependency(request);
             try {
+                if (connection.isCancelled()) {
+                    throw new ReadFailure(Reason.TIMEOUT);
+                }
                 ClassicHttpResponse response = client.executeOpen(null, request, null);
                 int status = response.getCode();
                 if (REDIRECTS.contains(status) && response.containsHeader("Location")) {

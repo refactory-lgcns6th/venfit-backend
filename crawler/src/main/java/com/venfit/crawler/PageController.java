@@ -3,6 +3,7 @@ package com.venfit.crawler;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -12,14 +13,16 @@ class PageController {
 
     record Target(@NotBlank String url) {}
 
-    private final PageReadProcess pages;
+    private final PageReads pages;
 
-    PageController(PageReadProcess pages) {
+    PageController(PageReads pages) {
         this.pages = pages;
     }
 
     @PostMapping("/crawler/v1/fetch")
-    Data<PageReader.Page> fetch(@Valid @RequestBody Target target) {
-        return new Data<>(pages.read(target.url()));
+    Data<PageReader.Page> fetch(
+            @Valid @RequestBody Target target,
+            @RequestAttribute(FetchLimit.SLOT) FetchLimit.Slot slot) {
+        return new Data<>(pages.read(target.url(), slot));
     }
 }

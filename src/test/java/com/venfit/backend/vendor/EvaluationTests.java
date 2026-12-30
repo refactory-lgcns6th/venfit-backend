@@ -8,13 +8,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,6 +39,9 @@ class EvaluationTests extends RfqApiTest {
     @Autowired TransactionTemplate tx;
 
     private ToolRun run;
+
+    /** saveJudgment가 보내는 적용 범위. null이면 업체 전체다. */
+    private Object appliesTo;
 
     @BeforeEach
     void openEvaluation() {
@@ -81,17 +88,20 @@ class EvaluationTests extends RfqApiTest {
                         """
                         DELETE FROM common_mirror.metadata_fact WHERE fact_id = 7208;
                         DELETE FROM common_mirror.certification WHERE certification_id IN (7208, 7209);
+                        DELETE FROM common_mirror.site_capability WHERE site_capability_id = 7208;
                         DELETE FROM common_mirror.financial_record WHERE financial_record_id = 7208;
                         DELETE FROM common_mirror.product_spec WHERE product_spec_id = 900000001;
                         DELETE FROM common_mirror.graph_schema_version WHERE graph_schema_version_id = 900000001;
                         DELETE FROM common_mirror.supply_relation WHERE source_id = 900000001;
                         DELETE FROM common_mirror.source_vendor WHERE source_id = 900000001;
+                        DELETE FROM common_mirror.site WHERE site_id IN (7208, 7209);
                         DELETE FROM common_mirror.business_status WHERE evidence_id = 900000001 OR business_status_id BETWEEN 9014 AND 9016;
                         DELETE FROM common_mirror.business_registration WHERE evidence_id = 900000001 AND vendor_id BETWEEN 7201 AND 7207 OR registration_no = '0000009016';
                         DELETE FROM common_mirror.vendor WHERE vendor_id BETWEEN 7201 AND 7207;
                         DELETE FROM common_mirror.evidence WHERE evidence_id BETWEEN 7200 AND 7208;
                         DELETE FROM common_mirror.listing_item WHERE listing_id = 900000001;
                         DELETE FROM common_mirror.listing WHERE listing_id = 900000001;
+                        DELETE FROM common_mirror.product WHERE product_id IN (7201, 7208);
                         DELETE FROM venfit.vendor_meta; DELETE FROM venfit.local_evidence; DELETE FROM venfit.eval_evidence;
                         DELETE FROM venfit.app_config WHERE config_key = 'mirror/applied/aurora';
                         """)
@@ -542,9 +552,9 @@ class EvaluationTests extends RfqApiTest {
                                 """
                                 WITH e AS (INSERT INTO venfit.local_evidence (tenant_id, source_url, snippet, checked_at)
                                            VALUES (?::uuid, 'https://example.invalid', '발췌', now()) RETURNING tenant_id, evidence_id)
-                                INSERT INTO venfit.vendor_meta (tenant_id, vendor_id, meta_code, value, valid_until, evidence_id,
+                                INSERT INTO venfit.vendor_meta (tenant_id, vendor_id, meta_code, value, site_ref, valid_until, evidence_id,
                                     meta_version, collection_origin, reuse_pr_id, revoked_at)
-                                SELECT tenant_id, ?, 'cert', '{}', ?::date, evidence_id, %s FROM e RETURNING evidence_id::text
+                                SELECT tenant_id, ?, 'cert', '{}', '7208', ?::date, evidence_id, %s FROM e RETURNING evidence_id::text
                                 """
                                         .formatted(terms))
                         .params(tenant, vendorId, validUntil)
@@ -606,8 +616,8 @@ class EvaluationTests extends RfqApiTest {
         jdbc.sql(
                         """
                         INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', 7201);
-                        INSERT INTO common_mirror.metadata_fact (fact_id, vendor_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id)
-                            VALUES (7208, 1014, 'official_homepage', 1, 'VENDOR', '"https://example.invalid"', now(), 7208);
+                        INSERT INTO common_mirror.metadata_fact (fact_id, vendor_id, listing_item_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id)
+                            VALUES (7208, 1014, 7201, 'official_homepage', 1, 'VENDOR', '"https://example.invalid"', now(), 7208);
                         """)
                 .update();
         jdbc.sql(
@@ -653,12 +663,15 @@ class EvaluationTests extends RfqApiTest {
         }
     }
 
+    /** 사업장 7208의 경영시스템 인증. 이어지는 saveJudgment도 같은 사업장에 적용한다. */
     private void insertCertificate(String validUntil) {
+        appliesTo = Map.of("siteRef", "7208");
         jdbc.sql(
                         """
                         INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', 7201);
-                        INSERT INTO common_mirror.certification (certification_id, vendor_id, certification_type, certification_name, evidence_id, valid_until)
-                            VALUES (7208, 1014, 'ISO', 'ISO 9001', 7208, %s);
+                        INSERT INTO common_mirror.site (site_id, vendor_id, evidence_id) VALUES (7208, 1014, 900000001);
+                        INSERT INTO common_mirror.certification (certification_id, vendor_id, site_id, certification_type, certification_name, evidence_id, valid_until)
+                            VALUES (7208, 1014, 7208, 'ISO', 'ISO 9001', 7208, %s);
                         """
                                 .formatted(validUntil == null ? "NULL" : "'" + validUntil + "'"))
                 .update();
@@ -671,6 +684,7 @@ class EvaluationTests extends RfqApiTest {
     private Reply saveJudgment(String key, String verdict, String evidenceId) {
         var judgment = judgment(key, verdict, false);
         judgment.put("evidenceIds", List.of(evidenceId));
+        judgment.put("appliesTo", appliesTo);
         return save(1014, with("judgments", List.of(judgment)));
     }
 
@@ -726,6 +740,7 @@ class EvaluationTests extends RfqApiTest {
                 "product_certification, -"
             })
     void customersCertificateObservationIsEvidenceOnlyForUnknown(String code, String validUntil) {
+        appliesTo = Map.of("siteRef", "7208");
         assertThat(local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, validUntil))
                 .isEqualTo(200);
         jdbc.sql("UPDATE venfit.vendor_meta SET meta_code = ?").param(code).update();
@@ -758,13 +773,244 @@ class EvaluationTests extends RfqApiTest {
         insertCertificate(validUntil);
         jdbc.sql(
                         """
-                        INSERT INTO common_mirror.metadata_fact (fact_id, vendor_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id)
-                            VALUES (7208, 1014, 'official_homepage', 1, 'VENDOR', '1', now(), 7208)
+                        INSERT INTO common_mirror.metadata_fact (fact_id, vendor_id, site_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id)
+                            VALUES (7208, 1014, 7208, 'official_homepage', 1, 'VENDOR', '1', now(), 7208)
                         """)
                 .update();
         assertThat(saveJudgment(key, "MET", "7208").status()).isEqualTo(met);
         assertThat(saveJudgment(key, "UNMET", "7208").status()).isEqualTo(unmet);
         assertThat(save(1014, with("reasonEvidenceIds", List.of("7208"))).status()).isEqualTo(200);
+    }
+
+    private void criteria(String criteria) {
+        jdbc.sql("UPDATE venfit.eval_run SET criteria = ?::jsonb").param(criteria).update();
+    }
+
+    /** "충족/미충족/미확인"의 응답 상태. 거절은 모두 근거 오류다. */
+    private String verdicts(String key, String evidenceId) {
+        return Stream.of("MET", "UNMET", "UNKNOWN")
+                .map(verdict -> {
+                    var reply = saveJudgment(key, verdict, evidenceId);
+                    if (reply.status() != 200) {
+                        assertThat(reply.code()).isEqualTo("EVIDENCE_REQUIRED");
+                    }
+                    return "" + reply.status();
+                })
+                .collect(Collectors.joining("/"));
+    }
+
+    @Test
+    void evidenceOfAnotherItemThanTheCriterionIsRefused() {
+        criteria(
+                """
+                [{"criterionKey": "iso9001", "metaCode": "management_certification"}, {"key": "iatf", "meta_code": "management_certification"},
+                 {"criterionKey": "sales", "metaCode": "revenue"}, {"criterionKey": "size"}]
+                """);
+        insertCertificate("2020-01-01");
+        // 항목 코드가 같은 조건 둘을 한 번에 저장한다
+        var both =
+                Stream.of("iso9001", "iatf")
+                        .map(key -> {
+                            var j = judgment(key, "UNMET", false);
+                            j.put("evidenceIds", List.of("7208"));
+                            j.put("appliesTo", appliesTo);
+                            return j;
+                        })
+                        .toList();
+        assertThat(save(1014, with("judgments", both)).status()).isEqualTo(200);
+        assertThat(count("eval_judgment")).isEqualTo(2);
+        assertThat(verdicts("sales", "7208")).isEqualTo("422/422/422");
+        assertThat(verdicts("size", "7208")).isEqualTo("422/200/422"); // 항목 코드가 없는 조건
+        appliesTo = null;
+        assertThat(verdicts("iso9001", "900000001")).isEqualTo("422/422/422");
+        assertThat(verdicts("iatf", "900000001")).isEqualTo("422/422/422");
+        assertThat(verdicts("size", "900000001")).isEqualTo("200/200/200");
+    }
+
+    @Test
+    void criterionKeyMustBeInTheCriteriaOnceTheyAreFilled() {
+        assertThat(saveJudgment("typo", "MET", "900000001").status()).isEqualTo(200);
+        criteria("[{\"criterionKey\": \"size\"}]");
+        for (String verdict : List.of("MET", "UNKNOWN")) {
+            var reply = saveJudgment("typo", verdict, "900000001");
+            assertThat(reply.status()).isEqualTo(422);
+            assertThat(reply.code()).isEqualTo("VALIDATION_FAILED");
+        }
+        assertThat(saveJudgment("size", "MET", "900000001").status()).isEqualTo(200);
+    }
+
+    /** 업체 전체의 자료인지 알 수 없는 관측이다. */
+    @Test
+    void observationOfUnknownScopeIsEvidenceOnlyForUnknown() {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', 7201);
+                        INSERT INTO common_mirror.metadata_fact (fact_id, vendor_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id)
+                            VALUES (7208, 1014, 'official_homepage', 1, 'VENDOR', '1', now(), 7208);
+                        """)
+                .update();
+        assertThat(verdicts("size", "7208")).isEqualTo("422/422/200");
+        assertThat(save(1014, with("reasonEvidenceIds", List.of("7208"))).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+
+        assertThat(local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, null))
+                .isEqualTo(200);
+        jdbc.sql("UPDATE venfit.vendor_meta SET site_ref = NULL").update();
+        String customer = value("SELECT evidence_id FROM venfit.vendor_meta");
+        assertThat(verdicts("size", customer)).isEqualTo("422/422/200");
+        assertThat(save(1014, with("reasonEvidenceIds", List.of(customer))).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+    }
+
+    /** 근거 7208에 자료 종류마다 모델·사업장이 적힌 행을 하나 두고, 그 범위와 같은 appliesTo만 받는지 본다. */
+    @ParameterizedTest
+    @CsvSource(
+            nullValues = "-",
+            delimiter = '|',
+            value = {
+                "site (site_id, vendor_id, address, evidence_id) VALUES (7209, 1014, '주소', 7208) | - | 7209",
+                "site_capability (site_capability_id, evidence_id, site_id, process_name) VALUES (7208, 7208, 7208, '절삭') | - | 7208",
+                "metadata_fact (fact_id, vendor_id, site_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id) VALUES (7208, 1014, 7208, 'x', 1, 'x', '1', now(), 7208) | - | 7208",
+                "metadata_fact (fact_id, vendor_id, listing_item_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id) VALUES (7208, 1014, 7201, 'x', 1, 'x', '1', now(), 7208) | listing_item:7201 | -",
+                "metadata_fact (fact_id, vendor_id, product_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id) VALUES (7208, 1014, 7201, 'x', 1, 'x', '1', now(), 7208) | product:7201 | -",
+                "supply_relation (supply_relation_id, evidence_id, source_id, listing_id, listing_item_id, source_vendor_id, role_code, vendor_id) VALUES (7208, 7208, 900000001, 900000001, 7201, 1014, 'SELLER', 1014) | listing_item:7201 | -",
+                "supply_relation (supply_relation_id, evidence_id, source_id, listing_id, listing_item_id, source_vendor_id, role_code, vendor_id, site_id) VALUES (7208, 7208, 900000001, 900000001, 7201, 1014, 'SELLER', 1014, 7208) | listing_item:7201 | 7208",
+                "product_spec VALUES (900000001, 7200, 900000001, '규격', '값', '범주', '{}', 7208) | listing_item:7200 | -"
+            })
+    void eachKindOfRecordAppliesOnlyToItsOwnModelAndSite(
+            String insert, String product, String site) {
+        prepareScopes(insert.startsWith("product_spec") ? 7200 : 7201);
+        jdbc.sql("INSERT INTO common_mirror." + insert).update();
+        assertScope("7208", product, site, "200/200/200");
+        if (product != null && product.startsWith("listing_item:")) {
+            // 게시 품목이 공통 제품에 연결되면 제품으로만 가리킨다. 번호가 같아도 접두어가 다르면 다른 대상이다
+            String id = product.substring("listing_item:".length());
+            jdbc.sql(
+                            "UPDATE common_mirror.listing_item SET product_id = 7201 WHERE listing_item_id = ?::bigint")
+                    .param(id)
+                    .update();
+            assertScope("7208", "product:7201", site, "200/200/200");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            nullValues = "-",
+            value = {
+                "7208, -, -, -, 7208",
+                "-, 7201, -, listing_item:7201, -",
+                "-, -, 7201, product:7201, -",
+                "7208, -, 7201, product:7201, 7208"
+            })
+    void expiredCertificateAppliesOnlyToItsOwnModelAndSite(
+            Long siteId, Long listingItemId, Long productId, String product, String site) {
+        prepareScopes(7201);
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.certification (certification_id, vendor_id, certification_type, certification_name, evidence_id, valid_until, site_id, listing_item_id, product_id)
+                            VALUES (7208, 1014, 'ISO', 'ISO 9001', 7208, '2020-01-01', ?, ?, ?)
+                        """)
+                .params(siteId, listingItemId, productId)
+                .update();
+        assertScope("7208", product, site, "422/200/422");
+    }
+
+    @Test
+    void customersObservationAppliesOnlyToItsOwnModelAndSite() {
+        assertThat(local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, null))
+                .isEqualTo(200);
+        jdbc.sql("UPDATE venfit.vendor_meta SET product_model_ref = 'product:7201'").update();
+        assertScope(
+                value("SELECT evidence_id FROM venfit.vendor_meta"),
+                "product:7201",
+                "7208",
+                "200/200/200");
+    }
+
+    /** 범위가 빈 인증은 업체 전체의 인증이 아니라 범위를 모르는 인증이다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"2020-01-01", "2999-01-01"})
+    void certificateOfUnknownScopeIsEvidenceOnlyForUnknown(String validUntil) {
+        insertCertificate(validUntil);
+        jdbc.sql(
+                        "UPDATE common_mirror.certification SET site_id = NULL WHERE certification_id = 7208")
+                .update();
+        String unknown = validUntil.startsWith("2020") ? "422" : "200";
+        assertThat(verdicts("cert", "7208")).isEqualTo("422/422/" + unknown);
+        appliesTo = null;
+        assertThat(verdicts("cert", "7208")).isEqualTo("422/422/" + unknown);
+    }
+
+    private void prepareScopes(long listingItemId) {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.product VALUES (7201), (7208);
+                        INSERT INTO common_mirror.graph_schema_version VALUES (900000001, 'T-13');
+                        INSERT INTO common_mirror.site (site_id, vendor_id, evidence_id) VALUES (7208, 1014, 900000001);
+                        INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', %d);
+                        """
+                                .formatted(listingItemId))
+                .update();
+    }
+
+    /** 근거의 범위 그대로이면 expected이고, 생략·다른 제품·다른 사업장·일부만 적은 범위는 미확인 판정까지 거절한다. */
+    private void assertScope(String evidenceId, String product, String site, String expected) {
+        for (String p :
+                Arrays.asList(
+                        null,
+                        "product:7201",
+                        "listing_item:7201",
+                        "listing_item:7200",
+                        "product:7208")) {
+            for (String s : Arrays.asList(null, "7208", "7209")) {
+                var scope = new HashMap<String, Object>();
+                scope.put("productModelRef", p);
+                scope.put("siteRef", s);
+                appliesTo = p == null && s == null ? null : scope;
+                boolean same = Objects.equals(p, product) && Objects.equals(s, site);
+                assertThat(verdicts("cert", evidenceId))
+                        .as(p + "/" + s)
+                        .isEqualTo(same ? expected : "422/422/422");
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{}",
+                "[]",
+                "\"product:1\"",
+                "{\"productModelRef\":null}",
+                "{\"productModelRef\":\"1\"}",
+                "{\"productModelRef\":\"item:1\"}",
+                "{\"productModelRef\":\"product:\"}",
+                "{\"productModelRef\":\"product:1 \"}",
+                "{\"siteRef\":1}",
+                "{\"siteRef\":\"site:1\"}",
+                "{\"siteRef\":\"\"}",
+                "{\"siteRef\":\"1\",\"product\":\"product:1\"}"
+            })
+    void malformedScopeIsAnInputError(String scope) {
+        appliesTo = json.readTree(scope);
+        var reply = saveJudgment("MET", "900000001");
+        assertThat(reply.status()).isEqualTo(422);
+        assertThat(reply.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(count("eval_candidate")).isZero();
+    }
+
+    @Test
+    void savedScopeIsShownInTheRecommendation() {
+        appliesTo = Map.of("productModelRef", "listing_item:7200");
+        assertThat(saveJudgment("MET", "7200").status()).isEqualTo(200);
+        assertThat(
+                        read("/api/v1/purchase-request-lines/" + LINE + "/recommendation")
+                                .data()
+                                .at("/runs/0/vendors/0/judgments/0/appliesTo"))
+                .isEqualTo(json.valueToTree(appliesTo));
+        appliesTo = null;
+        assertThat(saveJudgment("MET", "900000001").status()).isEqualTo(200);
+        assertThat(count("eval_judgment WHERE applies_to IS NULL")).isEqualTo(1);
     }
 
     private void assertOnlyForUnknown(String evidenceId) {
@@ -800,6 +1046,7 @@ class EvaluationTests extends RfqApiTest {
 
         assertThat(local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, null))
                 .isEqualTo(200);
+        appliesTo = Map.of("siteRef", "7208");
         jdbc.sql("UPDATE venfit.vendor_meta SET value = 'null'").update();
         assertOnlyForUnknown(value("SELECT evidence_id FROM venfit.vendor_meta"));
     }
@@ -811,8 +1058,8 @@ class EvaluationTests extends RfqApiTest {
                 .isEqualTo(200);
         jdbc.sql(
                         """
-                        INSERT INTO common_mirror.certification (certification_id, vendor_id, certification_type, certification_name, evidence_id, valid_until)
-                            VALUES (7209, 1014, 'ISO', 'ISO 14001', 7208, '2999-01-01')
+                        INSERT INTO common_mirror.certification (certification_id, vendor_id, site_id, certification_type, certification_name, evidence_id, valid_until)
+                            VALUES (7209, 1014, 7208, 'ISO', 'ISO 14001', 7208, '2999-01-01')
                         """)
                 .update();
         for (String verdict : List.of("MET", "UNMET")) {
@@ -849,8 +1096,8 @@ class EvaluationTests extends RfqApiTest {
         jdbc.sql(
                         """
                         INSERT INTO common_mirror.evidence (evidence_id, source_id, captured_at, locator, listing_item_id) VALUES (7208, 900000001, now(), 'test', 7201);
-                        INSERT INTO common_mirror.metadata_fact (fact_id, vendor_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id)
-                            VALUES (7208, 1014, 'official_homepage', 3, 'VENDOR', '"https://example.invalid"', now(), 7208);
+                        INSERT INTO common_mirror.metadata_fact (fact_id, vendor_id, listing_item_id, meta_code, meta_version, subject_type, value, checked_at, evidence_id)
+                            VALUES (7208, 1014, 7201, 'official_homepage', 3, 'VENDOR', '"https://example.invalid"', now(), 7208);
                         """)
                 .update();
         saved(1014, with("reasonEvidenceIds", List.of("7200", "7208")));

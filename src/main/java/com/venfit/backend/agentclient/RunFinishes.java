@@ -65,6 +65,14 @@ class RunFinishes {
         if ("BUYER_HOLD".equals(reason) && status == Status.STOPPED) {
             return held(taskRunId);
         }
+        if (status == Status.DONE) {
+            // 아래에서 추천 완료를 품목행에 남긴다. 보류처럼 품목행, 실행 순서로 잠가야 서로 기다리지 않는다
+            jdbc.sql(
+                            "SELECT 1 FROM venfit.purchase_request_line l JOIN venfit.task_run t USING (purchase_request_line_id) WHERE t.tenant_id = ? AND t.task_run_id = ? FOR NO KEY UPDATE OF l")
+                    .params(access.tenantId(), taskRunId)
+                    .query(Integer.class)
+                    .list();
+        }
         int changed =
                 jdbc.sql(
                                 """
@@ -143,7 +151,10 @@ class RunFinishes {
                 .single();
     }
 
-    /** 실행이 끝난 뒤 함께 닫을 것. T-13은 업체마다 저장할 뿐이라 추천이 끝났다는 것은 여기서 남기고 담당 구매자에게 알린다(E-03). */
+    /**
+     * 실행이 끝난 뒤 함께 닫을 것. T-13은 업체마다 저장할 뿐이라 추천이 끝났다는 것은 여기서 남기고 담당 구매자에게 알린다(E-03). 업무 기록은 진행 단계의
+     * 근거라서 알림을 보낼 수 없는 품목행에도 남긴다.
+     */
     static void cleanUp(JdbcClient jdbc, UUID taskRunId) {
         jdbc.sql(
                         """
@@ -158,7 +169,25 @@ class RunFinishes {
                         WHERE t.task_run_id = ? AND t.task = 'VENDOR_RECOMMEND'
                           AND e.tenant_id = t.tenant_id AND e.eval_run_id = (t.payload ->> 'evalRunId')::uuid
                           AND e.status NOT IN ('DONE', 'FAILED', 'STOPPED')
-                        RETURNING e.tenant_id, e.eval_run_id, e.purchase_request_line_id, e.status, e.result)
+                        RETURNING e.tenant_id, e.eval_run_id, e.purchase_request_line_id, e.status, e.result, t.task_run_id),
+                        recorded AS (
+                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind, actor, task_run_id,
+                                                        target_type, target_id, detail)
+                        SELECT e.tenant_id, l.purchase_request_id, e.purchase_request_line_id, 'RECOMMEND_DONE', 'AGENT', 'run.finish', e.task_run_id,
+                            'EVAL_RUN', e.eval_run_id,
+                            jsonb_strip_nulls(jsonb_build_object('eval_run_id', e.eval_run_id,
+                                'vendor_ids', (SELECT COALESCE(jsonb_agg(k.vendor_id ORDER BY k.rank, k.vendor_id), '[]') FROM venfit.eval_candidate k
+                                    WHERE k.eval_run_id = e.eval_run_id AND k.status = 'RECOMMENDABLE' AND k.shown_round IS NOT NULL),
+                                'round', (SELECT j.round FROM venfit.eval_judgment j JOIN venfit.eval_candidate k ON k.eval_candidate_id = j.eval_candidate_id
+                                    WHERE k.eval_run_id = e.eval_run_id ORDER BY array_position(ARRAY['CODE', 'FIRST', 'REJUDGE'], j.round) DESC LIMIT 1)))
+                        FROM ended e
+                        JOIN venfit.purchase_request_line l ON l.tenant_id = e.tenant_id AND l.purchase_request_line_id = e.purchase_request_line_id
+                        WHERE e.status = 'DONE'),
+                        recommended AS (
+                        UPDATE venfit.purchase_request_line l SET recommended_at = now(), updated_at = now()
+                        FROM ended e
+                        WHERE e.status = 'DONE' AND l.tenant_id = e.tenant_id AND l.purchase_request_line_id = e.purchase_request_line_id
+                          AND l.recommended_at IS NULL)
                         INSERT INTO venfit.notification (tenant_id, recipient_emp_no, kind, purchase_request_id, target_ref, message, status, event_id)
                         SELECT p.tenant_id, p.buyer_emp_no, 'RECOMMEND_DONE', p.purchase_request_id,
                             jsonb_build_object('purchaseRequestLineIds', jsonb_build_array(l.purchase_request_line_id)),

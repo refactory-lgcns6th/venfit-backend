@@ -30,6 +30,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -118,6 +119,24 @@ class LoginTests {
                 .andExpect(jsonPath("$.data.displayName").value("P20101"))
                 .andExpect(jsonPath("$.data.roles[*]").value("BUYER"))
                 .andExpect(jsonPath("$.data.erpScopes[*]").value("erp.write"));
+    }
+
+    @Nested
+    class RoleAccessTests {
+
+        @Test
+        void employeeWithoutRolesCanSignInReadTheirProfileAndSignOut() throws Exception {
+            IDP.roles = List.of("offline_access");
+            Cookie session = login();
+
+            mvc.perform(get("/api/v1/me").cookie(session))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.empNo").value("P20101"))
+                    .andExpect(jsonPath("$.data.roles").isEmpty())
+                    .andExpect(jsonPath("$.data.erpScopes").isEmpty());
+            mvc.perform(logout(session)).andExpect(status().isNoContent());
+            assertThat(sessionCount()).isZero();
+        }
     }
 
     @ParameterizedTest

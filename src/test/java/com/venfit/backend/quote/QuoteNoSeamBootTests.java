@@ -7,6 +7,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.venfit.backend.IntegrationTest;
 import com.venfit.backend.agentclient.AgentQuoteExtractor;
 import com.venfit.backend.agentclient.AgentQuoteExtractorConfiguration;
+import com.venfit.backend.agentclient.PdfQuoteConverter;
+import com.venfit.backend.agentclient.PdfQuoteConverterConfiguration;
 import java.nio.file.Path;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -26,7 +28,9 @@ import tools.jackson.databind.json.JsonMapper;
         properties = {
             "QUOTE_EXTRACT_ENABLED=false",
             "AGENT_API_URL=http://127.0.0.1:1",
-            "AGENT_API_TOKEN_FILE=unused"
+            "AGENT_API_TOKEN_FILE=unused",
+            "PDF_CONVERTER_URL=http://127.0.0.1:1",
+            "PDF_CONVERTER_TOKEN_FILE=unused"
         })
 class QuoteNoSeamBootTests {
 
@@ -114,5 +118,33 @@ class QuoteNoSeamBootTests {
         configured
                 .withPropertyValues(enabled)
                 .run(c -> assertThat(c).hasSingleBean(AgentQuoteExtractor.class));
+    }
+
+    /** 추출을 켜고 PDF 변환 주소와 전용 토큰 경로가 모두 있어야 R-05 변환기를 등록한다. */
+    @Test
+    void pdfConverterRegistersOnlyWhenEnabledAndConfigured(@TempDir Path dir) {
+        var runner =
+                new ApplicationContextRunner()
+                        .withUserConfiguration(PdfQuoteConverterConfiguration.class)
+                        .withBean(JsonMapper.class, () -> json);
+        String enabled = "venfit.quote.extract-enabled=true";
+        String url = "PDF_CONVERTER_URL=http://127.0.0.1:1";
+        String token = "PDF_CONVERTER_TOKEN_FILE=" + dir.resolve("pdf.token");
+
+        runner.withPropertyValues(enabled)
+                .run(c -> assertThat(c).doesNotHaveBean(QuoteConverter.class));
+        runner.withPropertyValues(enabled, url)
+                .run(c -> assertThat(c).doesNotHaveBean(QuoteConverter.class));
+        runner.withPropertyValues(enabled, token)
+                .run(c -> assertThat(c).doesNotHaveBean(QuoteConverter.class));
+        runner.withPropertyValues(
+                        enabled,
+                        "AGENT_API_URL=http://127.0.0.1:1",
+                        "AGENT_API_TOKEN_FILE=" + dir.resolve("agent.token"))
+                .run(c -> assertThat(c).doesNotHaveBean(QuoteConverter.class));
+        runner.withPropertyValues(url, token)
+                .run(c -> assertThat(c).doesNotHaveBean(QuoteConverter.class));
+        runner.withPropertyValues(enabled, url, token)
+                .run(c -> assertThat(c).hasSingleBean(PdfQuoteConverter.class));
     }
 }

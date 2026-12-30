@@ -424,6 +424,8 @@ class ToolAccessTests {
                                 List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE"),
                                 "[GET] [/tools/v1/erp/suppliers/{businessRegNo}/transactions]",
                                 List.of("VENDOR_RECOMMEND"),
+                                "[POST] [/tools/v1/metadata/collect]",
+                                List.of("VENDOR_RECOMMEND"),
                                 "[POST] [/tools/v1/mail-drafts]",
                                 List.of("REMINDER_DRAFT"),
                                 "[GET] [/tools/v1/rfqs/{rfqId}/replies]",

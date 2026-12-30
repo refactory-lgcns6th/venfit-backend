@@ -148,6 +148,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 "/api/v1/received-messages/{mailMessageId}/candidate-exclusions",
                 "{'rfqVendorId':'{rfqVendorId}','reason':'시험'}");
         BODIES.put(
+                "/tools/v1/metadata/collect",
+                "{'purchaseRequestLineId':'{purchaseRequestLineId}','targets':[{'vendorId':1014,'metaCodes':['product_spec']}],'triggerKind':'AUTO'}");
+        BODIES.put(
                 "/tools/v1/mail-drafts",
                 "{'kind':'RFQ_MAIL','rfqVendorId':'{rfqVendorId}','subject':'제목','body':'본문'}");
     }

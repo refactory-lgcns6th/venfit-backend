@@ -143,10 +143,11 @@ class RunFinishes {
                 .single();
     }
 
-    /** 실행이 끝난 뒤 함께 닫을 것. T-13은 업체마다 저장할 뿐이라 추천이 끝났다는 것은 여기서 남긴다. */
+    /** 실행이 끝난 뒤 함께 닫을 것. T-13은 업체마다 저장할 뿐이라 추천이 끝났다는 것은 여기서 남기고 담당 구매자에게 알린다(E-03). */
     static void cleanUp(JdbcClient jdbc, UUID taskRunId) {
         jdbc.sql(
                         """
+                        WITH ended AS (
                         UPDATE venfit.eval_run e SET status = t.status, stop_reason = t.stop_reason, completed_at = now(), updated_at = now(),
                             result = CASE WHEN t.status <> 'DONE' THEN e.result WHEN c.recommended THEN 'RECOMMENDED' ELSE 'NONE' END,
                             -- shortcut: 후보가 모두 제외된 이유는 정하지 않는다. 여러 이유가 섞일 때의 기준이 정해지면 채운다
@@ -157,6 +158,20 @@ class RunFinishes {
                         WHERE t.task_run_id = ? AND t.task = 'VENDOR_RECOMMEND'
                           AND e.tenant_id = t.tenant_id AND e.eval_run_id = (t.payload ->> 'evalRunId')::uuid
                           AND e.status NOT IN ('DONE', 'FAILED', 'STOPPED')
+                        RETURNING e.tenant_id, e.eval_run_id, e.purchase_request_line_id, e.status, e.result)
+                        INSERT INTO venfit.notification (tenant_id, recipient_emp_no, kind, purchase_request_id, target_ref, message, status, event_id)
+                        SELECT p.tenant_id, p.buyer_emp_no, 'RECOMMEND_DONE', p.purchase_request_id,
+                            jsonb_build_object('purchaseRequestLineIds', jsonb_build_array(l.purchase_request_line_id)),
+                            CASE WHEN e.status = 'FAILED' THEN '업체 추천에 실패했습니다.'
+                                WHEN e.status = 'STOPPED' THEN '업체 추천이 중단됐습니다.'
+                                WHEN e.result = 'NONE' THEN '업체 추천이 끝났지만 추천할 업체가 없습니다.'
+                                ELSE '업체 추천이 끝났습니다.' END,
+                            'PENDING', 'RECOMMEND_DONE/' || e.eval_run_id
+                        FROM ended e
+                        JOIN venfit.purchase_request_line l ON l.tenant_id = e.tenant_id AND l.purchase_request_line_id = e.purchase_request_line_id
+                        JOIN venfit.purchase_request p ON p.tenant_id = l.tenant_id AND p.purchase_request_id = l.purchase_request_id
+                        WHERE p.buyer_emp_no IS NOT NULL AND p.deleted_at IS NULL AND l.closed_at IS NULL
+                        ON CONFLICT DO NOTHING
                         """)
                 .param(taskRunId)
                 .update();

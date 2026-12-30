@@ -458,8 +458,8 @@ public class PrDrafts {
     }
 
     /**
-     * 답한 규격만 이름별로 더하거나 바꾼다. 빠진 규격과 빈 값은 확인된 값을 지우지 않는다. 품목이 바뀌었으면 보낸 규격으로 갈아 끼우고, 규격 값을 보내지 않았으면
-     * 그대로 둔다.
+     * 답한 규격만 이름별로 더하거나 바꾼다. 빠진 규격과 빈 값은 확인된 값을 지우지 않는다. 품목이 바뀌면서 규격 값이 함께 오면 이름을 보낸 규격만 이어받고 나머지 이전
+     * 규격과 분류는 버린다.
      */
     private JsonNode specs(Specs sent, JsonNode old, boolean renamed) {
         if (sent == null) {
@@ -476,11 +476,19 @@ public class PrDrafts {
         if (category.isEmpty() && answered.isEmpty()) {
             return old;
         }
-        Specs base =
-                renamed && !answered.isEmpty() || old == null || !old.isObject()
+        Specs stored =
+                old == null || !old.isObject()
                         ? new Specs(null, null)
                         : json.treeToValue(old, Specs.class);
-        List<Spec> before = base.specList() == null ? List.of() : base.specList();
+        boolean replaced = renamed && !answered.isEmpty();
+        List<Spec> before =
+                stored.specList() == null
+                        ? List.of()
+                        : stored.specList().stream()
+                                .filter(s ->
+                                        !replaced
+                                                || !named(sent.specList(), s.specName()).isEmpty())
+                                .toList();
         // 같은 값을 다시 보내도 바뀐 것으로 보이지 않게 저장된 순서를 지킨다
         var merged = new ArrayList<Spec>();
         Stream.concat(before.stream(), answered.stream())
@@ -498,7 +506,9 @@ public class PrDrafts {
                 });
         var specs =
                 new Specs(
-                        category.isEmpty() && base.category() != null ? base.category() : category,
+                        category.isEmpty() && !replaced && stored.category() != null
+                                ? stored.category()
+                                : category,
                         merged);
         // 저장된 값과 비교할 수 있게 같은 모양으로 읽는다
         return json.readTree(json.writeValueAsString(specs));

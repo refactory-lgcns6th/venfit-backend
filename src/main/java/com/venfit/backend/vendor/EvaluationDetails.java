@@ -71,7 +71,7 @@ class EvaluationDetails {
                                       AND i ->> 'siteRef' IS NOT DISTINCT FROM j.applies_to ->> 'siteRef'
                                   ELSE j.verdict = 'UNKNOWN' END
                         )
-                        SELECT c.trade_snapshot::text AS trades, jsonb_build_object(
+                        SELECT c.trade_snapshot::text AS trades, (jsonb_build_object(
                             'evalCandidateId', c.eval_candidate_id, 'bizStatus', c.biz_status,
                             'bizStatusAsOf', to_char(c.biz_status_as_of AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
                             'erpTradingStatus', c.erp_trading_status,
@@ -111,7 +111,12 @@ class EvaluationDetails {
                                 FROM (SELECT criterion_key AS key, unknown_reason AS reason, meta_code FROM judgments WHERE verdict = 'UNKNOWN'
                                       UNION ALL
                                       SELECT key, 'NOT_TRIED', meta_code FROM criteria WHERE key NOT IN (SELECT criterion_key FROM judgments)) x), '[]'::jsonb)
-                        )::text AS result FROM candidate c
+                        ) || jsonb_strip_nulls(jsonb_build_object( -- 지금의 판정과 추천 사유가 참조하는 근거 중 가장 나중에 저장된 것의 업체명
+                            'vendorNameAtEvaluation', (SELECT e.snapshot ->> 'vendorName' FROM venfit.eval_evidence e
+                                WHERE e.tenant_id = :tenant AND e.eval_candidate_id = c.eval_candidate_id
+                                  AND (e.evidence_ref = ANY (c.reason_evidence_ids) OR e.evidence_ref IN (SELECT ref FROM evidences))
+                                ORDER BY e.saved_at DESC, e.evidence_ref LIMIT 1)
+                        )))::text AS result FROM candidate c
                         """)
                 .param("tenant", access.tenantId())
                 .param("line", lineId)

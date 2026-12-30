@@ -1530,6 +1530,10 @@ class EvaluationTests extends RfqApiTest {
 
         var saved = detail();
         assertThat(saved.path("evalCandidateId").asString()).isEqualTo(candidate);
+        assertThat(saved.path("vendorNameAtEvaluation").asString())
+                .isEqualTo(
+                        value(
+                                "SELECT vendor_name FROM common_mirror.vendor WHERE vendor_id = 1014"));
         assertThat(saved.path("bizStatus").asString()).isEqualTo("계속사업자");
         assertThat(saved.path("bizStatusAsOf").asString()).endsWith("Z");
         assertThat(saved.path("erpTradingStatus").asString()).isEqualTo("TRADABLE");
@@ -1569,6 +1573,7 @@ class EvaluationTests extends RfqApiTest {
                         UPDATE common_mirror.product_spec SET raw_value = '9 mm' WHERE product_spec_id = 900000001;
                         UPDATE common_mirror.evidence SET locator = '바뀐 위치', captured_at = now() + interval '1 day' WHERE evidence_id = 7208;
                         UPDATE common_mirror.business_status SET status_name = '폐업자' WHERE registration_no = '0000001014' AND evidence_id = 900000001;
+                        UPDATE common_mirror.vendor SET vendor_name = '바뀐 업체명' WHERE vendor_id = 1014;
                         """)
                 .update();
         bundle(102);
@@ -1601,6 +1606,24 @@ class EvaluationTests extends RfqApiTest {
         assertThat(detail()).isEqualTo(saved);
     }
 
+    @Test
+    void vendorNameIsTheOneOfTheEvidenceTheCurrentEvaluationUses() {
+        String name = "SELECT vendor_name FROM common_mirror.vendor WHERE vendor_id = 1014";
+        String first = value(name);
+        saved(1014, body(1));
+        assertThat(detail().path("vendorNameAtEvaluation").asString()).isEqualTo(first);
+
+        String rename = "UPDATE common_mirror.vendor SET vendor_name = ? WHERE vendor_id = 1014";
+        jdbc.sql(rename).param("바뀐 업체명").update();
+        saved(1014, body(1));
+        assertThat(detail().path("vendorNameAtEvaluation").asString()).isEqualTo("바뀐 업체명");
+
+        // 처음 이름의 근거를 다시 쓰면, 더 나중에 저장했어도 지금 참조하지 않는 근거의 이름은 쓰지 않는다
+        jdbc.sql(rename).param(first).update();
+        saved(1014, body(1));
+        assertThat(detail().path("vendorNameAtEvaluation").asString()).isEqualTo(first);
+    }
+
     /** 근거 내용과 조건을 저장하지 않던 때의 평가. */
     @Test
     void olderEvaluationIsShownWithoutFillingInCurrentValues() {
@@ -1620,6 +1643,7 @@ class EvaluationTests extends RfqApiTest {
         assertThat(old.path("bizStatusAsOf").isNull()).isTrue();
         assertThat(old.path("specMatches").isEmpty()).isTrue();
         assertThat(old.path("unknownItems").isEmpty()).isTrue();
+        assertThat(old.has("vendorNameAtEvaluation")).isFalse();
     }
 
     @Test

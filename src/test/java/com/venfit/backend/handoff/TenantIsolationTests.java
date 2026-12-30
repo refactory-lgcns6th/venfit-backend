@@ -51,7 +51,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     "POST /api/v1/chat/sessions",
                     "POST /api/v1/admin/mirror/syncs",
                     "POST /api/v1/admin/signal-permission",
-                    "POST /api/v1/auth/logout");
+                    "POST /api/v1/auth/logout",
+                    "POST /tools/v1/legal/search"); // 모든 고객사가 함께 쓰는 조문
 
     /** 시험에 없는 ERP와 에이전트를 부르는 곳까지 가서 503이 나는 API. 다른 API의 503은 실패다. */
     private static final Set<String> NEEDS_SERVER =

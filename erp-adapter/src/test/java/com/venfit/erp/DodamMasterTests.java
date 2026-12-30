@@ -88,7 +88,7 @@ class DodamMasterTests {
                         case "/erp/purchase/sites/IC/purchase-history" ->
                                 """
                                 [{"order_no":"PO1","vendor_code":"V100","ordered_on":"2026-06-20","item_code":"CL-50",
-                                "ordered_qty_milli":10000,"price_basis":"quote","unit_price_minor":2140,"currency":"KRW",
+                                "ordered_qty_milli":10000,"price_basis":"quote","unit_price_minor":918273645,"currency":"KRW",
                                 "received_qty_milli":10000,"last_received_at":"2026-06-22 09:00:00"},
                                 {"order_no":"PO2","vendor_code":"V100","ordered_on":"2026-06-15","item_code":"UNKNOWN",
                                 "ordered_qty_milli":120000,"price_basis":"item","unit_price_minor":4160,"currency":"KRW",
@@ -178,7 +178,7 @@ class DodamMasterTests {
                 .andExpect(jsonPath("$.data.records.length()").value(3))
                 .andExpect(jsonPath("$.data.records[0].itemName").value("헤룰 클램프"))
                 .andExpect(jsonPath("$.data.records[0].qty").value("10.000"))
-                .andExpect(jsonPath("$.data.records[0].unitPrice").value("2140.00"))
+                .andExpect(jsonPath("$.data.records[0].unitPrice").value("918273645.00"))
                 .andExpect(jsonPath("$.data.records[0].leadTimeDays").value(2))
                 .andExpect(
                         jsonPath("$.data.records[0].appliedAt")
@@ -207,6 +207,6 @@ class DodamMasterTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("NONE"));
         assertEquals("/erp/purchase/sites/IC/purchase-history?vendor=V100", paths.get(1));
-        assertFalse(logs.getAll().contains("2140"));
+        assertFalse(logs.getAll().contains("918273645"));
     }
 }

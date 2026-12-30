@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -169,19 +170,14 @@ class Evaluations {
     /** 판정의 appliesTo이면 null은 적지 않은 값이고, 둘 다 null이면 업체 전체다. */
     private record Scope(String productModelRef, String siteRef) {}
 
-    /** 업체 전체의 자료도 아니고 모델·사업장도 없으면 범위를 모르는 자료다. */
+    /** 모델·사업장이 둘 다 null이면 scopeKnown일 때만 업체 전체의 자료다. */
     private record Item(
             String code,
             boolean hasValue,
             Effect effect,
-            boolean vendorWide,
+            boolean scopeKnown,
             String productModelRef,
-            String siteRef) {
-
-        boolean scopeKnown() {
-            return vendorWide || productModelRef != null || siteRef != null;
-        }
-    }
+            String siteRef) {}
 
     /** 저장할 때의 근거. 한 근거에 여러 항목이 있을 수 있어 효력은 항목마다 둔다(effects는 Item의 JSON 배열). */
     private record Evidence(
@@ -471,7 +467,7 @@ class Evaluations {
                                                        ORDER BY checked_at DESC, business_status_id DESC LIMIT 1) s ON true
                                     WHERE b.vendor_id = :vendor AND b.registration_no = COALESCE(:given, b.registration_no)
                                 ), facts (kind, id, code, value, valid_from, valid_until, meta_version, checked_at, effect,
-                                        vendor_wide, listing_item_id, product_id, product_ref, site_ref) AS (
+                                        scope_known, listing_item_id, product_id, product_ref, site_ref) AS (
                                     SELECT 'BASE', evidence_id::text, 'company_name', to_jsonb(vendor_name), NULL::date, NULL::date, NULL::int, NULL::timestamptz, 'VALID', true, NULL::bigint, NULL::bigint, NULL::text, NULL::text
                                     FROM common_mirror.vendor WHERE vendor_id = :vendor
                                     UNION ALL
@@ -480,10 +476,10 @@ class Evaluations {
                                     SELECT 'BASE', status_evidence_id::text, 'business_status', to_jsonb(status_name), NULL, NULL, NULL, checked_at, effect, true, NULL, NULL, NULL, NULL FROM numbers
                                     UNION ALL
                                     SELECT 'BASE', evidence_id::text, CASE WHEN is_head_office THEN 'headquarters_address' ELSE 'site_address' END, to_jsonb(address),
-                                           NULL, NULL, NULL, NULL, 'VALID', false, NULL, NULL, NULL, site_id::text
+                                           NULL, NULL, NULL, NULL, 'VALID', true, NULL, NULL, NULL, site_id::text
                                     FROM common_mirror.site WHERE vendor_id = :vendor
                                     UNION ALL
-                                    SELECT 'BASE', x.evidence_id::text, c.code, to_jsonb(c.value), NULL, NULL, NULL, NULL, 'VALID', false, NULL, NULL, NULL, site_id::text
+                                    SELECT 'BASE', x.evidence_id::text, c.code, to_jsonb(c.value), NULL, NULL, NULL, NULL, 'VALID', true, NULL, NULL, NULL, site_id::text
                                     FROM common_mirror.site_capability x JOIN common_mirror.site s USING (site_id)
                                     CROSS JOIN LATERAL (VALUES ('manufacturing_process', x.process_name), ('processable_material', x.processable_material),
                                         ('production_equipment_type', x.equipment_type), ('production_equipment_spec', x.equipment_spec),
@@ -495,7 +491,7 @@ class Evaluations {
                                            jsonb_build_object('type', certification_type, 'name', certification_name, 'certificateNo', certificate_no),
                                            valid_from, valid_until, NULL, NULL, CASE WHEN valid_until < (now() AT TIME ZONE 'Asia/Seoul')::date THEN 'EXPIRED' ELSE 'UNCONFIRMED' END,
                                            -- 모델·사업장이 비어 있어도 업체 전체의 인증이라는 뜻이 아니다
-                                           false, listing_item_id, product_id, NULL, site_id::text
+                                           num_nonnulls(listing_item_id, product_id, site_id) > 0, listing_item_id, product_id, NULL, site_id::text
                                     FROM common_mirror.certification WHERE vendor_id = :vendor AND (valid_from IS NULL OR valid_from <= (now() AT TIME ZONE 'Asia/Seoul')::date)
                                     UNION ALL
                                     SELECT 'BASE', x.evidence_id::text, c.code,
@@ -507,39 +503,48 @@ class Evaluations {
                                         ('total_liabilities', x.total_liabilities), ('total_equity', x.total_equity)) c (code, amount)
                                     WHERE x.vendor_id = :vendor
                                     UNION ALL
-                                    SELECT 'BASE', evidence_id::text, 'supply_kind', to_jsonb(role_code), NULL, NULL, NULL, NULL, 'VALID', false, listing_item_id, NULL, NULL, site_id::text
+                                    SELECT 'BASE', evidence_id::text, 'supply_kind', to_jsonb(role_code), NULL, NULL, NULL, NULL, 'VALID', true, listing_item_id, NULL, NULL, site_id::text
                                     FROM common_mirror.supply_relation WHERE vendor_id = :vendor
                                     UNION ALL
-                                    SELECT 'BASE', evidence_id::text, meta_code, value, valid_from, valid_until, meta_version, checked_at,
-                                           CASE WHEN meta_code IN ('management_certification', 'product_certification') THEN 'UNCONFIRMED' ELSE 'VALID' END,
-                                           -- subject_type의 값이 정해지지 않아 업체 전체의 자료인지 알 수 없다. 정해지면 이 false만 바꾼다
-                                           false, listing_item_id, product_id, NULL, site_id::text
-                                    FROM common_mirror.metadata_fact WHERE vendor_id = :vendor AND (valid_from IS NULL OR valid_from <= (now() AT TIME ZONE 'Asia/Seoul')::date)
+                                    SELECT 'BASE', m.evidence_id::text, meta_code, value, valid_from, valid_until, meta_version, m.checked_at,
+                                           CASE WHEN meta_code IN ('management_certification', 'product_certification') THEN 'UNCONFIRMED' ELSE COALESCE(n.effect, 'VALID') END,
+                                           -- shortcut: 어느 법인인지 적는 열이 없어 법인의 자료는 범위를 모르는 것으로 본다. 열이 생기면 평가 대상과 대조한다
+                                           CASE subject_type WHEN 'vendor' THEN true WHEN 'corporation' THEN false WHEN 'registered_business' THEN n.registration_no IS NOT NULL
+                                               WHEN 'site' THEN site_id IS NOT NULL WHEN 'item' THEN num_nonnulls(listing_item_id, product_id) > 0
+                                               ELSE num_nonnulls(listing_item_id, product_id, site_id) > 0 END,
+                                           listing_item_id, product_id, NULL, site_id::text
+                                    FROM common_mirror.metadata_fact m LEFT JOIN numbers n ON subject_type = 'registered_business' AND n.registration_no = m.registration_no
+                                    WHERE vendor_id = :vendor AND (subject_type <> 'registered_business' OR m.registration_no IS NULL OR n.registration_no IS NOT NULL)
+                                      AND (valid_from IS NULL OR valid_from <= (now() AT TIME ZONE 'Asia/Seoul')::date)
                                       AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date) AND (reuse_until IS NULL OR reuse_until > now())
                                     UNION ALL
                                     -- 같은 게시 품목을 여러 업체가 공급할 수 있어 품목 근거는 규격에 쓰인 것만 함께 쓴다
-                                    SELECT 'BASE', evidence_id::text, 'product_spec', jsonb_build_object('name', spec_name, 'value', raw_value), NULL, NULL, NULL, NULL, 'VALID', false, listing_item_id, NULL, NULL, NULL
+                                    SELECT 'BASE', evidence_id::text, 'product_spec', jsonb_build_object('name', spec_name, 'value', raw_value), NULL, NULL, NULL, NULL, 'VALID', true, listing_item_id, NULL, NULL, NULL
                                     FROM common_mirror.product_spec
                                     WHERE listing_item_id IN (SELECT listing_item_id FROM common_mirror.supply_relation WHERE vendor_id = :vendor)
                                     UNION ALL
                                     SELECT 'CUSTOMER', evidence_id::text, meta_code, value, NULL, valid_until, meta_version, NULL,
                                            CASE WHEN meta_code IN ('management_certification', 'product_certification') THEN 'UNCONFIRMED' ELSE 'VALID' END,
-                                           false, NULL, NULL, product_model_ref, site_ref
+                                           num_nonnulls(product_model_ref, site_ref) > 0, NULL, NULL, product_model_ref, site_ref
                                     FROM venfit.vendor_meta WHERE tenant_id = :tenant AND vendor_id = :vendor AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date)
                                       AND revoked_at IS NULL AND meta_version IS NOT NULL
                                       AND (collection_origin = 'CUSTOMER' OR collection_origin = 'REQUEST' AND reuse_pr_id =
                                           (SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = :line))
+                                ), scoped AS (
+                                    -- 게시 품목이 공통 제품에 연결돼 있으면 제품으로 적는다
+                                    SELECT f.*, COALESCE(product_ref, 'product:' || COALESCE(f.product_id, i.product_id), 'listing_item:' || f.listing_item_id) AS model_ref
+                                    FROM facts f LEFT JOIN common_mirror.listing_item i ON i.listing_item_id = f.listing_item_id
+                                    WHERE id = ANY (:ids)
                                 ), used AS (
                                     SELECT kind, id,
-                                           -- 값이 없는 항목은 추천 이유와 충족·미충족의 근거로 쓰지 않는다. 게시 품목이 공통 제품에 연결돼 있으면 제품으로 적는다
+                                           -- 값이 없는 항목은 추천 이유와 충족·미충족의 근거로 쓰지 않는다
                                            jsonb_agg(DISTINCT jsonb_build_object('code', code, 'hasValue', COALESCE(jsonb_typeof(value) <> 'null', false), 'effect', effect,
-                                               'vendorWide', vendor_wide, 'siteRef', site_ref, 'productModelRef',
-                                               COALESCE(product_ref, 'product:' || COALESCE(f.product_id, i.product_id), 'listing_item:' || f.listing_item_id))) AS effects,
+                                               'scopeKnown', scope_known, 'siteRef', site_ref, 'productModelRef', model_ref)) AS effects,
                                            string_agg(DISTINCT meta_version::text, ',') AS meta_version,
                                            coalesce(jsonb_agg(DISTINCT jsonb_build_object('code', code, 'value', value, 'validFrom', valid_from, 'validUntil', valid_until,
-                                               'metaVersion', meta_version, 'checkedAt', checked_at)) FILTER (WHERE jsonb_typeof(value) <> 'null'), '[]') AS items
-                                    FROM facts f LEFT JOIN common_mirror.listing_item i ON i.listing_item_id = f.listing_item_id
-                                    WHERE id = ANY (:ids) GROUP BY kind, id
+                                               'metaVersion', meta_version, 'checkedAt', checked_at,
+                                               'scopeKnown', scope_known, 'productModelRef', model_ref, 'siteRef', site_ref)) FILTER (WHERE jsonb_typeof(value) <> 'null'), '[]') AS items
+                                    FROM scoped GROUP BY kind, id
                                 ), sourced AS (
                                     SELECT u.*, a.value ->> 'bundle_version' AS bundle_version, NULL::timestamptz AS checked_at,
                                            jsonb_build_object('sourceUrl', e.source_url, 'locator', e.locator, 'capturedAt', e.captured_at) AS source
@@ -673,7 +678,7 @@ class Evaluations {
             return Exclusion.ERP_LOOKUP_FAILED;
         }
         // 에이전트가 필수가 아니라고 해도 평가 조건에 필수로 적혀 있으면 필수다
-        List<Verdict> required =
+        List<Judgment> judged =
                 Stream.concat(
                                 requiredKeys(evalRunId).stream(),
                                 e.judgments().stream()
@@ -681,12 +686,21 @@ class Evaluations {
                                         .map(Judgment::criterionKey))
                         .distinct()
                         .map(finals::get)
-                        .map(j -> j == null ? Verdict.UNKNOWN : j.verdict())
                         .toList();
-        if (required.contains(Verdict.UNMET)) {
+        if (judged.stream().anyMatch(j -> j != null && j.verdict() == Verdict.UNMET)) {
             return Exclusion.REQUIRED_UNMET;
         }
-        return required.contains(Verdict.UNKNOWN) ? Exclusion.REQUIRED_UNKNOWN : null;
+        if (judged.stream().anyMatch(j -> j == null || j.verdict() == Verdict.UNKNOWN)) {
+            return Exclusion.REQUIRED_UNKNOWN;
+        }
+        // 모델마다 조건을 나눠 충족하면 모두 충족하는 모델이 있는지 모른다. 사업장은 같아야 한다는 기준이 없어 보지 않는다
+        long models =
+                judged.stream()
+                        .map(j -> scope(j.appliesTo()).productModelRef())
+                        .filter(Objects::nonNull)
+                        .distinct()
+                        .count();
+        return models > 1 ? Exclusion.REQUIRED_UNKNOWN : null;
     }
 
     /** 번호가 틀리면 함께 온 영업 상태를 믿지 않는다. */

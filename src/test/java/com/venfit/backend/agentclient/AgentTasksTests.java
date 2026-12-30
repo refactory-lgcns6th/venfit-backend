@@ -385,33 +385,60 @@ class AgentTasksTests extends RfqApiTest {
     /** E-03. 추천이 끝난 품목행마다 담당자에게 한 번만 알리고, 결과를 문구로 구분한다. */
     @ParameterizedTest
     @CsvSource({
-        "DONE, true, 업체 추천이 끝났습니다.",
-        "DONE, false, 업체 추천이 끝났지만 추천할 업체가 없습니다.",
-        "FAILED, false, 업체 추천에 실패했습니다.",
-        "STOPPED, false, 업체 추천이 중단됐습니다."
+        "false, DONE, true, 업체 추천이 끝났습니다.",
+        "false, DONE, false, 업체 추천이 끝났지만 추천할 업체가 없습니다.",
+        "false, FAILED, false, 업체 추천에 실패했습니다.",
+        "false, STOPPED, false, 업체 추천이 중단됐습니다.",
+        "true, DONE, true, 업체 추천이 끝났습니다.",
+        "true, DONE, false, 업체 추천이 끝났지만 추천할 업체가 없습니다.",
+        "true, FAILED, false, 업체 추천에 실패했습니다.",
+        "true, STOPPED, false, 업체 추천이 중단됐습니다."
     })
     void notifiesTheBuyerOnceWhenRecommendationEnds(
-            RunFinishes.Status status, boolean recommended, String message) {
+            boolean rerun, RunFinishes.Status status, boolean recommended, String message) {
         jdbc.sql("DELETE FROM venfit.notification").update();
         jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P20101'").update();
         jdbc.sql("UPDATE venfit.purchase_request_line SET recommended_at = NULL").update();
-        if (!recommended) {
+        if (!rerun && !recommended) {
             jdbc.sql("UPDATE venfit.eval_candidate SET status = 'EXCLUDED', rank = NULL").update();
         }
+        var finishes = new RunFinishes(jdbc, access);
         UUID run = recommendation();
         jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING'").update();
-        var finishes = new RunFinishes(jdbc, access);
+        if (rerun) {
+            finishes.finish(run, RunFinishes.Status.DONE, null);
+            UUID eval = rerunEvaluation(recommended);
+            run = enqueue("RECOMMEND_RERUN", "{\"evalRunId\":\"" + eval + "\"}");
+            jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING' WHERE task_run_id = ?")
+                    .param(run)
+                    .update();
+        }
         finishes.finish(run, status, "TOKEN_LIMIT");
         finishes.finish(run, status, "TOKEN_LIMIT");
         assertThat(
                         jdbc.sql(
-                                        "SELECT recipient_emp_no || ' ' || kind || ' ' || (target_ref -> 'purchaseRequestLineIds' ->> 0) || ' ' || message FROM venfit.notification")
+                                        """
+                                        SELECT n.recipient_emp_no || ' ' || n.kind || ' ' || (n.target_ref -> 'purchaseRequestLineIds' ->> 0) || ' ' || n.message
+                                        FROM venfit.notification n JOIN venfit.task_run t ON n.event_id = 'RECOMMEND_DONE/' || (t.payload ->> 'evalRunId')
+                                        WHERE t.task_run_id = ?
+                                        """)
+                                .param(run)
                                 .query(String.class)
                                 .list())
                 .containsExactly("P20101 RECOMMEND_DONE " + LINE + " " + message);
+        assertThat(count("notification")).isEqualTo(rerun ? 2 : 1);
         int done = status == RunFinishes.Status.DONE ? 1 : 0;
-        assertThat(count("work_record WHERE kind = 'RECOMMEND_DONE'")).isEqualTo(done);
-        assertThat(count("purchase_request_line WHERE recommended_at IS NOT NULL")).isEqualTo(done);
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT count(*) FROM venfit.work_record WHERE kind = 'RECOMMEND_DONE' AND task_run_id = ?")
+                                .param(run)
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(done);
+        assertThat(count("work_record WHERE kind = 'RECOMMEND_DONE'"))
+                .isEqualTo(rerun ? done + 1 : done);
+        assertThat(count("purchase_request_line WHERE recommended_at IS NOT NULL"))
+                .isEqualTo(rerun ? 1 : done);
     }
 
     /** 알림을 받을 담당자가 없거나 품목행이 끝났어도 기록은 남는다. */
@@ -529,6 +556,30 @@ class AgentTasksTests extends RfqApiTest {
                         + value(
                                 "UPDATE venfit.eval_run SET status = 'CANDIDATE_LOOKUP', completed_at = NULL RETURNING eval_run_id")
                         + "\"}");
+    }
+
+    private UUID rerunEvaluation(boolean recommended) {
+        UUID eval =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, parent_run_id, request_key, status, criteria)
+                                SELECT tenant_id, purchase_request_line_id, 'ADDED_CONDITION', eval_run_id, 'rerun', 'RANKING', criteria
+                                FROM venfit.eval_run
+                                RETURNING eval_run_id
+                                """)
+                        .query(UUID.class)
+                        .single();
+        if (recommended) {
+            jdbc.sql(
+                            """
+                            INSERT INTO venfit.eval_candidate (tenant_id, eval_run_id, vendor_id, spec_match, is_existing_supplier, status, rank, shown_round)
+                            SELECT tenant_id, ?, vendor_id, spec_match, is_existing_supplier, status, rank, shown_round
+                            FROM venfit.eval_candidate WHERE rank = 1
+                            """)
+                    .param(eval)
+                    .update();
+        }
+        return eval;
     }
 
     private UUID enqueue(String task, String payload) {

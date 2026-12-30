@@ -12,6 +12,7 @@ import com.venfit.backend.rfq.RfqTargets;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
@@ -71,7 +72,9 @@ class Recommendations {
         }
     }
 
-    record Condition(@NotBlank @Size(max = 200) String text, @NotNull Boolean isRequired) {}
+    record Condition(
+            @NotBlank @Size(max = 200) @Pattern(regexp = "[^\\x00]*") String text,
+            @NotNull Boolean isRequired) {}
 
     record RerunStarted(UUID taskRunId, UUID evalRunId, int metadataCallsRemaining) {}
 
@@ -92,11 +95,11 @@ class Recommendations {
         return find(lineId, null, false);
     }
 
-    /** T-28. 자동 작업은 요청에 평가 실행을 지정하지 않아도 작업에 연결된 평가만 읽는다. */
+    /** T-28. 추천과 재추천 작업은 누가 시작했든 작업에 연결된 평가만 읽는다. */
     @Transactional
     Recommendation readForTool(UUID lineId, UUID evalRunId, UUID headerLineId, ToolRun run) {
         RfqLines.requireSameLine(headerLineId, lineId);
-        if (run.automatic()) {
+        if (Set.of("VENDOR_RECOMMEND", "RECOMMEND_RERUN").contains(run.task())) {
             evalRunId =
                     jdbc.sql(
                                     """
@@ -119,7 +122,7 @@ class Recommendations {
                             .optional()
                             .orElseThrow(RfqLines::notFound);
         }
-        return find(lineId, evalRunId, !run.automatic());
+        return find(lineId, evalRunId, true);
     }
 
     private Recommendation find(UUID lineId, UUID evalRunId, boolean withPrevious) {

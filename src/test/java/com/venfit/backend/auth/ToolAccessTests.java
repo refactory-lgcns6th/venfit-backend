@@ -688,6 +688,27 @@ class ToolAccessTests {
                 .andExpect(jsonPath("$.data.runs[0].evalRunId").value(evalRun.toString()))
                 .andExpect(jsonPath("$.data.runs[0].criteria[0].text").value("빠른 곳"))
                 .andExpect(jsonPath("$.data.runs[0].criteria[0].isAmbiguous").value(true));
+        // 더 최신 실행이 있어도 자기 평가만 받는다
+        String newer =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, parent_run_id, request_key, status, criteria, created_at)
+                                SELECT tenant_id, purchase_request_line_id, 'ADDED_CONDITION', eval_run_id, 'newer', 'RANKING', '[]', now() + interval '2 second'
+                                FROM venfit.eval_run WHERE eval_run_id = ?
+                                RETURNING eval_run_id
+                                """)
+                        .param(evalRun)
+                        .query(String.class)
+                        .single();
+        assertThat(
+                        JsonPath.<List<String>>read(
+                                body(recommendation(run, "recommendation", LINE, "")),
+                                "$.data.runs[*].evalRunId"))
+                .containsExactly(evalRun.toString());
+        rejected(
+                recommendation(run, "recommendation", LINE, "?evalRunId=" + newer),
+                404,
+                "NOT_FOUND");
         finish(run, run, "{\"status\":\"DONE\"}", "recommendation").andExpect(status().isOk());
         assertThat(
                         jdbc.sql(

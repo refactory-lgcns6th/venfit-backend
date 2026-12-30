@@ -88,6 +88,7 @@ class RecommendationRerunTests extends RfqApiTest {
                 "{\"conditions\":[],\"removeCriterionKeys\":[\"STABILITY\"]}",
                 "{\"conditions\":[],\"removeCriterionKeys\":[\"없는 키\"]}",
                 "{\"conditions\":[null]}",
+                "{\"conditions\":[{\"text\":\"a\\u0000b\",\"isRequired\":true}]}",
                 "{\"conditions\":[{\"text\":\" \",\"isRequired\":true}]}",
                 "{\"conditions\":[{\"text\":\"당일 출고\"}]}"
             })
@@ -122,6 +123,19 @@ class RecommendationRerunTests extends RfqApiTest {
         assertThat(write(RERUN, key, add("b", true)).code()).isEqualTo("IDEMPOTENCY_CONFLICT");
         assertThat(count("eval_run")).isEqualTo(2);
         assertThat(count("task_run WHERE task = 'RECOMMEND_RERUN'")).isEqualTo(1);
+    }
+
+    @Test
+    void theSameKeyOnAnotherLineConflicts() {
+        String other =
+                value(
+                        "INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, line_status) SELECT tenant_id, purchase_request_id, 2, '둘째 행', 'REGISTERED' FROM venfit.purchase_request_line RETURNING purchase_request_line_id");
+        String key = key();
+        assertThat(write(RERUN, key, add("a", true)).status()).isEqualTo(202);
+        var refused = write(RERUN.replace(LINE, other), key, add("a", true));
+        assertThat(refused.status()).isEqualTo(409);
+        assertThat(refused.code()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(count("eval_run")).isEqualTo(2);
     }
 
     @Test

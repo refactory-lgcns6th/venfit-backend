@@ -1,5 +1,6 @@
 package com.venfit.backend.erpclient;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.backend.common.Data;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -112,7 +113,8 @@ public interface ErpClient {
             String standardName,
             String spec,
             String orderUnit,
-            PackageRule packageRule) {}
+            PackageRule packageRule,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Integer orderUnitDecimals) {}
 
     record PackageRule(String unit, String qty) {}
 

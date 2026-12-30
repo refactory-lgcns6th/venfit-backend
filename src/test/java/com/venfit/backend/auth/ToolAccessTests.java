@@ -434,6 +434,8 @@ class ToolAccessTests {
                                 List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE"),
                                 "[GET] [/tools/v1/erp/suppliers/{businessRegNo}/transactions]",
                                 List.of("VENDOR_RECOMMEND"),
+                                "[PUT] [/tools/v1/eval-runs/{evalRunId}/vendors/{vendorId}]",
+                                List.of("VENDOR_RECOMMEND"),
                                 "[POST] [/tools/v1/mail-drafts]",
                                 List.of("REMINDER_DRAFT"),
                                 "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
@@ -727,6 +729,173 @@ class ToolAccessTests {
         jdbc.sql("DELETE FROM venfit_auth.login_session").update();
         erpQuery = null;
         refused(items(run), 401, "AUTH_REQUIRED");
+        assertThat(erpQuery).isNull();
+    }
+
+    @Test
+    void uomPreviewUsesTheStoredQuantityAndLeavesTheDraftUntouched() throws Exception {
+        var run = conversionRun();
+        String before = stored();
+        String item =
+                """
+                {"itemCode":"A","orderUnit":"EA","packageRule":{"unit":"BOX","qty":"10.000"}}
+                """;
+        conversionItem(item);
+        conversion(
+                        run,
+                        """
+                        {"itemCode":"A","requestedQty":"99.000","requestedUom":"EA"}
+                        """)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.erpQty").value("30.000"))
+                .andExpect(jsonPath("$.data.erpUom").value("EA"))
+                .andExpect(jsonPath("$.data.conversionEvidence.kind").value("ERP_PACK"))
+                .andExpect(jsonPath("$.data.conversionEvidence.itemCode").value("A"))
+                .andExpect(jsonPath("$.data.conversionEvidence.fromUnit").value("BOX"))
+                .andExpect(jsonPath("$.data.conversionEvidence.toUnit").value("EA"))
+                .andExpect(jsonPath("$.data.conversionEvidence.conversionFactor").value("10.000"));
+        assertThat(erpQuery).isEqualTo("code=A");
+        assertThat(SignedJWT.parse(erpToken).getJWTClaimsSet().getStringClaim("empNo"))
+                .isEqualTo("M20101");
+        assertThat(stored()).isEqualTo(before);
+
+        conversionItem(
+                """
+                {"itemCode":"A","orderUnit":"BOX"}
+                """);
+        conversion(run, "{\"itemCode\":\"A\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.erpQty").value("3.000"))
+                .andExpect(jsonPath("$.data.erpUom").value("BOX"))
+                .andExpect(jsonPath("$.data.conversionEvidence.kind").value("ERP_PACK"))
+                .andExpect(jsonPath("$.data.conversionEvidence.conversionFactor").value("1.000"));
+        assertThat(stored()).isEqualTo(before);
+    }
+
+    @Test
+    void uomPreviewUsesManualInputOnlyWithoutAnApplicableErpRule() throws Exception {
+        var run = conversionRun();
+        String before = stored();
+        String manual =
+                """
+                {"itemCode":"A","manualConversion":{"quantityPerUnit":%s,"unit":"%s"}}
+                """;
+        conversionItem("{\"itemCode\":\"A\",\"orderUnit\":\"EA\"}");
+        rejected(conversion(run, "{\"itemCode\":\"A\"}"), 422, "CONVERSION_UNKNOWN");
+        conversion(run, manual.formatted("\"100.000\"", "EA"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.erpQty").value("300.000"))
+                .andExpect(jsonPath("$.data.erpUom").value("EA"))
+                .andExpect(jsonPath("$.data.conversionEvidence.kind").value("REQUESTER_ANSWER"))
+                .andExpect(jsonPath("$.data.conversionEvidence.conversionFactor").value("100.000"));
+        for (String invalid :
+                List.of("100.000", "\"100\"", "\"0.000\"", "\"-1.000\"", "\"1.0001\"")) {
+            rejected(conversion(run, manual.formatted(invalid, "EA")), 422, "VALIDATION_FAILED");
+        }
+        rejected(conversion(run, manual.formatted("\"100.000\"", "BOX")), 422, "VALIDATION_FAILED");
+        conversionItem(
+                """
+                {"itemCode":"A","orderUnit":"EA","packageRule":{"unit":"PALLET","qty":"10.000"}}
+                """);
+        rejected(conversion(run, "{\"itemCode\":\"A\"}"), 422, "CONVERSION_UNKNOWN");
+        rejected(conversion(run, manual.formatted("\"100.000\"", "EA")), 422, "VALIDATION_FAILED");
+        conversionItem(
+                """
+                {"itemCode":"A","orderUnit":"EA","packageRule":{"unit":"BOX","qty":"10.000"}}
+                """);
+        rejected(conversion(run, manual.formatted("\"100.000\"", "EA")), 422, "VALIDATION_FAILED");
+        conversionItem(
+                """
+                {"itemCode":"A","orderUnit":"BOX"}
+                """);
+        rejected(conversion(run, manual.formatted("\"100.000\"", "BOX")), 422, "VALIDATION_FAILED");
+        assertThat(stored()).isEqualTo(before);
+    }
+
+    @Test
+    void uomPreviewRequiresExactPrecisionAndKeepsLookupFailuresDistinct() throws Exception {
+        var run = conversionRun();
+        String before = stored();
+        String selection = "{\"itemCode\":\"A\"}";
+        rejected(conversion(run, selection), 422, "ITEM_NOT_FOUND");
+        String item =
+                """
+                {"itemCode":"A","orderUnit":"EA","packageRule":{"unit":"BOX","qty":"0.125"}%s}
+                """;
+        erp(
+                200,
+                "{\"data\":{\"result\":\"MULTIPLE\",\"items\":[%s,%s]}}"
+                        .formatted(item.formatted(""), item.formatted("")));
+        rejected(conversion(run, selection), 422, "ITEM_AMBIGUOUS");
+        erp(503, "{\"error\":{\"code\":\"ERP_UNAVAILABLE\",\"message\":\"x\",\"details\":[]}}");
+        rejected(conversion(run, selection), 503, "ERP_UNAVAILABLE");
+        erp(200, "{\"data\":{\"result\":\"NONE\"}}");
+        rejected(conversion(run, selection), 503, "ERP_UNAVAILABLE");
+        for (String precision : List.of("", ",\"orderUnitDecimals\":2")) {
+            conversionItem(item.formatted(precision));
+            rejected(conversion(run, selection), 422, "CONVERSION_UNKNOWN");
+        }
+        conversionItem(item.formatted(",\"orderUnitDecimals\":3"));
+        conversion(run, selection)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.erpQty").value("0.375"));
+        assertThat(stored()).isEqualTo(before);
+    }
+
+    @Test
+    void uomPreviewChecksTheRunAndLineBeforeLookingUpTheItem() throws Exception {
+        var run = conversionRun();
+        String selection = "{\"itemCode\":\"A\"}";
+        String before = stored();
+        refused(
+                conversion(chat("REQUESTER", otherRequest().toString(), null), selection),
+                404,
+                "NOT_FOUND");
+        refused(
+                mvc.perform(conversionTool(run, LINE, "quotation", selection)),
+                403,
+                "ACTION_NOT_ALLOWED");
+        rejected(
+                mvc.perform(conversionTool(run, UUID.randomUUID().toString(), "intake", selection)),
+                404,
+                "NOT_FOUND");
+        assertThat(stored()).isEqualTo(before);
+
+        var otherLine =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.purchase_request_line
+                                    (tenant_id, purchase_request_id, line_no, raw_text, line_status)
+                                SELECT tenant_id, purchase_request_id, 2, '다른 품목', 'DRAFT'
+                                FROM venfit.purchase_request WHERE purchase_request_id = ?::uuid
+                                RETURNING purchase_request_line_id
+                                """)
+                        .param(REQUEST)
+                        .query(UUID.class)
+                        .single();
+        refused(
+                conversion(chat("REQUESTER", REQUEST, otherLine.toString()), selection),
+                404,
+                "NOT_FOUND");
+
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'LINE_DELETED'")
+                .update();
+        rejected(conversion(run, selection), 409, "LINE_CLOSED");
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET requester_emp_no = 'M99999' WHERE purchase_request_id = ?::uuid")
+                .param(REQUEST)
+                .update();
+        refused(conversion(run, selection), 404, "NOT_FOUND");
+        jdbc.sql(
+                        """
+                        UPDATE venfit.purchase_request
+                        SET requester_emp_no = 'M20101', tenant_id = '00000000-0000-4000-8000-0000000000c2'
+                        WHERE purchase_request_id = ?::uuid
+                        """)
+                .param(REQUEST)
+                .update();
+        refused(conversion(run, selection), 404, "NOT_FOUND");
         assertThat(erpQuery).isNull();
     }
 
@@ -1496,6 +1665,42 @@ class ToolAccessTests {
     private static void erp(int status, String answer) {
         erpStatus = status;
         erpAnswer = answer;
+    }
+
+    private UUID conversionRun() {
+        requesterLogin("REQUESTER");
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET status = 'DRAFTING', requester_emp_no = 'M20101'")
+                .update();
+        jdbc.sql(
+                        """
+                        UPDATE venfit.purchase_request_line
+                        SET requested_qty = 3.000, requested_uom = 'BOX', line_status = 'QTY_HOLD',
+                            hold_reason = 'CONVERSION_UNKNOWN'
+                        """)
+                .update();
+        return chat("REQUESTER", REQUEST, LINE);
+    }
+
+    private static void conversionItem(String item) {
+        erp(200, "{\"data\":{\"result\":\"SINGLE\",\"items\":[%s]}}".formatted(item));
+    }
+
+    private ResultActions conversion(UUID run, String body) throws Exception {
+        return mvc.perform(conversionTool(run, LINE, "intake", body));
+    }
+
+    private MockHttpServletRequestBuilder conversionTool(
+            UUID run, String pathLine, String agent, String body) {
+        return onToolPort(
+                post("/tools/v1/purchase-request-lines/" + pathLine + "/uom-conversion")
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Pr-Id", REQUEST)
+                        .header("X-Pr-Line-Id", LINE)
+                        .header("X-Agent-Id", agent)
+                        .contentType("application/json")
+                        .content(body));
     }
 
     private void requesterLogin(String... roles) {

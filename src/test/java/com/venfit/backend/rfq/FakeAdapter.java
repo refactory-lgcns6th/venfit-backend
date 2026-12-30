@@ -201,7 +201,7 @@ public class FakeAdapter {
         if (path.equals("/erp/v1/items")) {
             data(
                     ex,
-                    "{\"result\":\"FOUND\",\"items\":[{\"itemCode\":\"MAT-100110\",\"orderUnit\":\""
+                    "{\"result\":\"SINGLE\",\"items\":[{\"itemCode\":\"MAT-100110\",\"orderUnit\":\""
                             + orderUnit
                             + "\"}]}");
         } else if (last.equals("transactions")) {

@@ -33,6 +33,7 @@ class AgentTasks {
     private static final Map<String, Set<String>> INPUTS =
             Map.of(
                     "VENDOR_RECOMMEND", Set.of("evalRunId"),
+                    "EVIDENCE_COLLECT", Set.of("evalRunId", "targets"),
                     "RFQ_DRAFT", Set.of("rfqId", "rfqVendorIds"),
                     "REMINDER_DRAFT", Set.of("rfqVendorIds"),
                     "REINQUIRY_DRAFT", Set.of("draftId", "rfqVendorId", "missingFields"),

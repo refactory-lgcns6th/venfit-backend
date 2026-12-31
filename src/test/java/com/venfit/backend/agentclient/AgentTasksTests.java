@@ -75,6 +75,7 @@ class AgentTasksTests extends RfqApiTest {
             quoteCharacter = '`',
             value = {
                 "VENDOR_RECOMMEND|{\"evalRunId\":\"a\"}",
+                "EVIDENCE_COLLECT|{\"evalRunId\":\"a\",\"targets\":[]}",
                 "RFQ_DRAFT|{\"rfqId\":\"a\",\"rfqVendorIds\":[\"b\",\"c\"]}",
                 "REMINDER_DRAFT|{\"rfqVendorIds\":[\"b\"]}",
                 "REINQUIRY_DRAFT|{\"draftId\":\"a\",\"rfqVendorId\":\"b\",\"missingFields\":[\"납기\"]}",

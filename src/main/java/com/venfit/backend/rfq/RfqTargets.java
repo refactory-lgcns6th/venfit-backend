@@ -26,6 +26,25 @@ public class RfqTargets {
                  AND c.detail -> 'vendor_ids' @> to_jsonb(v.vendor_id)))\
             """;
 
+    /** 평가 실행 r의 순위에 대체 모델의 결과가 들어 있는지. 근거 보강은 이전 실행의 순위를 복사해 시작하므로 이전 실행까지 본다. */
+    public static final String FALLBACK_RANKED =
+            """
+            EXISTS (
+                WITH RECURSIVE ranked AS (
+                    SELECT r.eval_run_id, r.trigger, r.parent_run_id
+                    UNION ALL
+                    SELECT p.eval_run_id, p.trigger, p.parent_run_id
+                    FROM ranked c JOIN venfit.eval_run p ON p.eval_run_id = c.parent_run_id AND p.tenant_id = r.tenant_id
+                    WHERE c.trigger = 'EVIDENCE_REQUEST'
+                )
+                SELECT 1 FROM ranked k JOIN venfit.task_run t ON t.payload ->> 'evalRunId' = k.eval_run_id::text
+                JOIN venfit.llm_usage u ON u.task_run_id = t.task_run_id AND u.tenant_id = t.tenant_id
+                WHERE t.tenant_id = r.tenant_id AND t.purchase_request_line_id = r.purchase_request_line_id
+                  AND t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_MORE', 'RECOMMEND_RERUN', 'EVIDENCE_COLLECT')
+                  AND u.judgment_name = 'vendor_rank' AND u.status = 'PASS' AND u.is_fallback_model
+            )\
+            """;
+
     private final RfqRepository rfqs;
     private final RfqVendorRepository vendors;
     private final JdbcClient jdbc;
@@ -87,21 +106,15 @@ public class RfqTargets {
         boolean fallbackNeedsAck =
                 jdbc.sql(
                                 """
-                                SELECT e.fallback_ack_at IS NULL AND EXISTS (
-                                    SELECT 1 FROM venfit.task_run t JOIN venfit.llm_usage u
-                                      ON u.task_run_id = t.task_run_id AND u.tenant_id = t.tenant_id
-                                    WHERE t.tenant_id = e.tenant_id AND t.purchase_request_line_id = e.purchase_request_line_id
-                                      AND t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_MORE', 'RECOMMEND_RERUN')
-                                      AND t.payload ->> 'evalRunId' = e.eval_run_id::text
-                                      AND u.judgment_name = 'vendor_rank' AND u.status = 'PASS' AND u.is_fallback_model
-                                )
-                                FROM venfit.eval_candidate c JOIN venfit.eval_run e
-                                  ON e.eval_run_id = c.eval_run_id AND e.tenant_id = c.tenant_id
+                                SELECT r.fallback_ack_at IS NULL AND %s
+                                FROM venfit.eval_candidate c JOIN venfit.eval_run r
+                                  ON r.eval_run_id = c.eval_run_id AND r.tenant_id = c.tenant_id
                                 WHERE c.eval_candidate_id = ? AND c.vendor_id = ?
-                                  AND e.tenant_id = ? AND e.purchase_request_line_id = ?
-                                  AND e.status = 'DONE' AND e.result = 'RECOMMENDED'
+                                  AND r.tenant_id = ? AND r.purchase_request_line_id = ?
+                                  AND r.status = 'DONE' AND r.result = 'RECOMMENDED'
                                   AND c.status = 'RECOMMENDABLE' AND c.shown_round IS NOT NULL\
-                                """)
+                                """
+                                        .formatted(FALLBACK_RANKED))
                         .params(
                                 choice.evalCandidateId(),
                                 choice.vendorId(),

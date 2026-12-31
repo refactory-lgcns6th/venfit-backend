@@ -6,10 +6,12 @@ import com.venfit.backend.negotiation.NegotiationSupport.Quote;
 import com.venfit.backend.rfq.NegotiationMailRules;
 import java.math.BigDecimal;
 import java.text.Normalizer;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -82,11 +84,19 @@ public class NegotiationMailChecks implements NegotiationMailRules {
                         .param(targetVersionId)
                         .query(BigDecimal.class)
                         .single();
-        if (namesOther(rfqVendorId, text) || quotesOther(rfqVendorId, target, text)) {
+        Predicate<String> names = otherNames(rfqVendorId);
+        Predicate<String> amounts = otherAmounts(rfqVendorId, target);
+        if (names.test(text) || amounts.test(text)) {
+            Predicate<String> other = names.or(amounts);
+            List<String> fields = new ArrayList<>();
+            if (other.test(normal(subject))) {
+                fields.add("subject");
+            }
+            if (other.test(normal(body))) {
+                fields.add("body");
+            }
             throw new ApiException(
-                    ErrorCode.VALIDATION_FAILED,
-                    "다른 업체의 이름이나 금액은 넣을 수 없습니다.",
-                    List.of("subject", "body"));
+                    ErrorCode.VALIDATION_FAILED, "다른 업체의 이름이나 금액은 넣을 수 없습니다.", fields);
         }
         // 애매하면 법률 검토를 거치게 한다.
         return support.validQuote(rfqVendorId)
@@ -119,7 +129,7 @@ public class NegotiationMailChecks implements NegotiationMailRules {
                 .toList();
     }
 
-    private boolean namesOther(UUID rfqVendorId, String text) {
+    private Predicate<String> otherNames(UUID rfqVendorId) {
         var parties =
                 jdbc.sql(
                                 """
@@ -136,17 +146,21 @@ public class NegotiationMailChecks implements NegotiationMailRules {
                         .map(p -> company(p.name()))
                         .findFirst()
                         .orElse("");
-        return parties.stream()
-                .filter(p -> !p.mine())
-                .map(p -> company(p.name()))
-                .filter(n -> !n.isEmpty())
-                .anyMatch(n -> {
-                    // 이 업체의 이름 안에 다른 업체의 이름이 들어 있을 수 있다. 두 이름이 똑같으면 글만 보고 가릴 수 없어, 받는 업체를 부른 정상 메일이
-                    // 막히지 않게 통과시킨다.
-                    String rest =
-                            mine.contains(n) ? written(mine).matcher(text).replaceAll(" | ") : text;
-                    return written(n).matcher(TAX.matcher(rest).replaceAll(" | ")).find();
-                });
+        return text ->
+                parties.stream()
+                        .filter(p -> !p.mine())
+                        .map(p -> company(p.name()))
+                        .filter(n -> !n.isEmpty())
+                        .anyMatch(n -> {
+                            // 이 업체의 이름 안에 다른 업체의 이름이 들어 있을 수 있다. 두 이름이 똑같으면 글만 보고 가릴 수 없어, 받는 업체를
+                            // 부른 정상 메일이
+                            // 막히지 않게 통과시킨다.
+                            String rest =
+                                    mine.contains(n)
+                                            ? written(mine).matcher(text).replaceAll(" | ")
+                                            : text;
+                            return written(n).matcher(TAX.matcher(rest).replaceAll(" | ")).find();
+                        });
     }
 
     /**
@@ -180,7 +194,7 @@ public class NegotiationMailChecks implements NegotiationMailRules {
                                 : ""));
     }
 
-    private boolean quotesOther(UUID rfqVendorId, BigDecimal target, String text) {
+    private Predicate<String> otherAmounts(UUID rfqVendorId, BigDecimal target) {
         var others = new HashSet<BigDecimal>();
         var allowed = new HashSet<BigDecimal>();
         allowed.add(target.stripTrailingZeros());
@@ -201,9 +215,10 @@ public class NegotiationMailChecks implements NegotiationMailRules {
                     }
                 });
         others.removeAll(allowed);
-        return MailPrices.amounts(text).stream()
-                .map(BigDecimal::stripTrailingZeros)
-                .anyMatch(others::contains);
+        return text ->
+                MailPrices.amounts(text).stream()
+                        .map(BigDecimal::stripTrailingZeros)
+                        .anyMatch(others::contains);
     }
 
     /** 전각 숫자와 ㈜ 같은 글자를 풀고 보이지 않는 글자를 지워 같은 글자로 만든다. */

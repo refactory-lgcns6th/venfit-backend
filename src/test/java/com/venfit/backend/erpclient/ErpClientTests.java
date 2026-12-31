@@ -134,6 +134,8 @@ class ErpClientTests {
                             assertThat(e.code()).isEqualTo(ErrorCode.VALIDATION_FAILED);
                             assertThat(e.details())
                                     .containsExactly("MAIL_CLOSED", "RFQ_INPUT_INVALID");
+                            // 어댑터의 사유는 응답의 필드 이름으로 나가지 않는다
+                            assertThat(e.fields()).isEmpty();
                         });
         assertCode(() -> erp.mail("t", "html"), ErrorCode.MAIL_UNAVAILABLE);
     }

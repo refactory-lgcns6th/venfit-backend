@@ -28,12 +28,15 @@ class ToolLineHeaderTests {
         "GET, purchase-request-lines/{id}/recommendation",
         "POST, rfq-vendors/{id}/negotiation-targets",
         "POST, legal/search",
+        "POST, web/fetch",
         "POST, mail-drafts/{id}/legal-reviews",
         "POST, purchase-request-lines/{id}/final-reviews",
         "POST, purchase-request-lines/{id}/erp-transfer-drafts",
         "POST, rfq-vendors/{id}/negotiation-target-range",
         "GET, purchase-request-lines/{id}/work-records",
         "GET, erp/suppliers/{id}/transactions",
+        "POST, metadata/collect",
+        "GET, vendors/1014/meta",
         "PUT, eval-runs/{id}/vendors/1014"
     })
     void lineHeaderIsRequired(String method, String path) throws Exception {
@@ -46,6 +49,6 @@ class ToolLineHeaderTests {
                                 .contentType("application/json")
                                 .content("{}"))
                 .andExpect(status().isUnprocessableContent())
-                .andExpect(jsonPath("$.error.details[0]").value("X-Pr-Line-Id"));
+                .andExpect(jsonPath("$.error.details[0].field").value("X-Pr-Line-Id"));
     }
 }

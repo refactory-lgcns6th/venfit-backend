@@ -97,6 +97,29 @@ public class WorkRecords {
                 .single();
     }
 
+    public void requestStatus(
+            String actor,
+            UUID purchaseRequestId,
+            String from,
+            String to,
+            Map<String, Object> detail) {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, kind, actor_kind, actor, target_type, target_id,
+                                                        from_status, to_status, detail)
+                        VALUES (?, ?, 'STATUS_CHANGED', 'USER', ?, 'PURCHASE_REQUEST', ?, ?, ?, ?::jsonb)
+                        """)
+                .params(
+                        access.tenantId(),
+                        purchaseRequestId,
+                        actor,
+                        purchaseRequestId,
+                        from,
+                        to,
+                        json.writeValueAsString(detail))
+                .update();
+    }
+
     /** 업체 상태가 바뀐 기록. */
     public void vendorStatus(
             String actorKind,

@@ -514,7 +514,7 @@ public class Replies {
     }
 
     // shortcut: 입력 검사기가 없어 글자만 뽑아 길이를 제한한다. 검사기가 생기면 통과한 본문만 준다.
-    private static String safeText(String text) {
+    public static String safeText(String text) {
         if (text.length() <= MAX_TEXT) {
             return text;
         }

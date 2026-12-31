@@ -309,7 +309,8 @@ public class QuoteComparisons {
                         ? req.assumedOrderDate()
                         : LocalDate.now(QuoteSupport.KST);
         if (req != null && req.calendarKey() != null && req.calendarKey().indexOf('\0') >= 0) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.", List.of("calendarKey"));
         }
         String requestedKey =
                 (req != null && req.calendarKey() != null && !req.calendarKey().isBlank())

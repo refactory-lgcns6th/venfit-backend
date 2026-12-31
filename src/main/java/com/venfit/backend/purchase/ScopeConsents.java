@@ -147,7 +147,7 @@ public class ScopeConsents {
         }
         // PostgreSQL은 NUL 글자를 받지 못한다
         if (asked == null
-                || NulChars.in(json.readTree(event))
+                || NulChars.in(json.valueToTree(asked))
                 || !validator.validate(asked).isEmpty()) {
             throw RfqLines.notFound();
         }

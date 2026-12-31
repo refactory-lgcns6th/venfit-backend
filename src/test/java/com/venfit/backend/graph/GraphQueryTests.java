@@ -65,9 +65,9 @@ class GraphQueryTests {
                 "MATCH (n) CALL { RETURN 1 AS x } RETURN x",
                 "MATCH (n) LOAD/**/CSV FROM $url AS line RETURN line",
                 "MATCH (n) LOAD\u00a0CSV FROM $url AS line RETURN line",
-                "MATCH (n) // x\rCALL db.labels() YIELD label RETURN label",
+                "MATCH (n) WITH n // x\rCALL db.info() YIELD name\nRETURN name",
                 "MATCH (n) WHERE n.x = '\\\\' CALL db.labels() YIELD label RETURN '1'",
-                "MATCH (n) WHERE n.x = '\\u0027 CALL db.labels() YIELD label RETURN '1'",
+                "MATCH (n) WHERE n.x = '\\u0027 CALL db.info() YIELD name WITH name //'\nRETURN 1",
                 "MATCH (n) RETURN n; MATCH (m) RETURN m"
             })
     void otherQueriesAreRejected(String query) {

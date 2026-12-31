@@ -4,6 +4,7 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -147,9 +148,15 @@ public class RfqLines {
 
     /** 요청 키는 UUID다. 붙임표가 있든 없든 같은 키로 보고, ERP로 넘기는 모양(16진수 32자)으로 맞춘다. */
     public static String key(String idempotencyKey) {
+        return key(idempotencyKey, "Idempotency-Key");
+    }
+
+    /** field는 이 키를 받은 헤더나 필드의 이름이다. */
+    public static String key(String idempotencyKey, String field) {
         String key = idempotencyKey.strip().replace("-", "").toLowerCase(Locale.ROOT);
         if (!key.matches("[0-9a-f]{32}")) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key는 UUID입니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "Idempotency-Key는 UUID입니다.", List.of(field));
         }
         return key;
     }

@@ -342,6 +342,9 @@ public class Quotes {
                         .param(rfqVendorId)
                         .update();
             }
+            if (blocked) {
+                support.notifyValidation(created, tenantId);
+            }
             if (rawDocId != null) {
                 enqueueExtract(
                         "MAIL_RECEIVED",
@@ -394,10 +397,13 @@ public class Quotes {
         if (req != null
                 && req.mailMessageId() != null
                 && !req.mailMessageId().equals(ctx.mailMessageId())) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "견적에 연결된 메일과 요청 메일이 다릅니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED,
+                    "견적에 연결된 메일과 요청 메일이 다릅니다.",
+                    List.of("mailMessageId"));
         }
         if (req != null) {
-            rejectNul(req.mdStorageRef());
+            rejectNul(req.mdStorageRef(), "mdStorageRef");
         }
         // PDF를 바꾸기 전에 시작한 추출이 늦게 와도 바뀐 PDF의 값으로 저장하지 않는다.
         Source source = loadSource(quoteId, tenantId);
@@ -407,10 +413,7 @@ public class Quotes {
                     ErrorCode.VALIDATION_FAILED, "읽은 PDF가 지금 고른 견적서가 아닙니다.", List.of("rawDocId"));
         }
         if (source.selectionRequired()) {
-            throw new ApiException(
-                    ErrorCode.VALIDATION_FAILED,
-                    "PDF가 여러 개라 담당자가 견적서를 골라야 합니다.",
-                    List.of("rawDocId"));
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF가 여러 개라 담당자가 견적서를 골라야 합니다.");
         }
         if (readDocId == null && source.pdfs().size() > 1) {
             throw new ApiException(
@@ -452,7 +455,7 @@ public class Quotes {
             throw new ApiException(
                     ErrorCode.VALIDATION_FAILED,
                     "견적서 첨부를 아직 읽지 않아 값을 확정할 수 없습니다.",
-                    List.of("mdStorageRef"));
+                    source.mdRawDocId() == null ? List.of("mdStorageRef") : List.of());
         }
 
         String itemCode =
@@ -495,13 +498,17 @@ public class Quotes {
                         .params(ctx.rfqVendorId(), tenantId)
                         .query(Integer.class)
                         .optional();
-                jdbc.sql(
-                                """
-                                UPDATE venfit.quote SET status = 'EXTRACT_FAILED', updated_at = clock_timestamp()
-                                WHERE quote_id = ? AND tenant_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED') AND raw_doc_id IS NOT DISTINCT FROM ?\
-                                """)
-                        .params(quoteId, tenantId, source.rawDocId())
-                        .update();
+                int updated =
+                        jdbc.sql(
+                                        """
+                                        UPDATE venfit.quote SET status = 'EXTRACT_FAILED', updated_at = clock_timestamp()
+                                        WHERE quote_id = ? AND tenant_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED') AND raw_doc_id IS NOT DISTINCT FROM ?\
+                                        """)
+                                .params(quoteId, tenantId, source.rawDocId())
+                                .update();
+                if (updated == 1) {
+                    support.notifyValidation(quoteId, tenantId);
+                }
             });
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE, "견적 추출 중 오류가 발생했습니다.", e);
@@ -509,7 +516,15 @@ public class Quotes {
 
         rejectNulInExtracted(extracted);
         return tx.execute(txStatus ->
-                saveVerified(quoteId, tenantId, ctx, source, mailBody, markdown, extracted));
+                saveVerified(
+                        quoteId,
+                        tenantId,
+                        ctx,
+                        source,
+                        readDocId != null,
+                        mailBody,
+                        markdown,
+                        extracted));
     }
 
     /** U-070: 견적판 상세 조회. */
@@ -621,9 +636,10 @@ public class Quotes {
             UUID rfqVendorId, ConfirmLatestQuoteRequest req) {
         CurrentUser buyer = support.requireBuyer();
         if (req == null || req.quoteId() == null) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "확정할 견적 ID가 필요합니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "확정할 견적 ID가 필요합니다.", List.of("quoteId"));
         }
-        rejectNul(req.reason());
+        rejectNul(req.reason(), "reason");
         String reason =
                 (req.reason() == null || req.reason().isBlank()) ? null : req.reason().trim();
         UUID tenantId = support.tenantId();
@@ -666,7 +682,9 @@ public class Quotes {
         QuoteTarget target = loadQuoteTarget(req.quoteId(), rfqVendorId, tenantId);
         if (isLateBlocked(target.lateDecision())) {
             throw new ApiException(
-                    ErrorCode.VALIDATION_FAILED, "기한 후 반영 결정 대기 또는 거절된 견적은 최신 견적으로 확정할 수 없습니다.");
+                    ErrorCode.VALIDATION_FAILED,
+                    "기한 후 반영 결정 대기 또는 거절된 견적은 최신 견적으로 확정할 수 없습니다.",
+                    List.of("quoteId"));
         }
 
         boolean ambiguous = isVendorVersionAmbiguous(rfqVendorId);
@@ -684,7 +702,8 @@ public class Quotes {
         if (!"VERSION_CONFIRM_WAIT".equals(prevStatus)
                 && !"VALID".equals(prevStatus)
                 && !"INCOMPLETE".equals(prevStatus)) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "최신 견적으로 선택할 수 없는 상태입니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "최신 견적으로 선택할 수 없는 상태입니다.", List.of("quoteId"));
         }
 
         // 같은 업체의 나머지 확인된 견적은 SUPERSEDED로 정리한다. 읽지 못한 견적도 담당자가 원문을 보고 정한 것이라 함께 정리하고, 기한 뒤 결정 대기와 아직
@@ -745,6 +764,7 @@ public class Quotes {
                         row.quoteId(),
                         tenantId)
                 .update();
+        support.notifyValidation(row.quoteId(), tenantId);
 
         if (eval.valid()) {
             updateVendorForLatestValid(rfqVendorId, row.quoteId(), target.receivedAt());
@@ -814,7 +834,7 @@ public class Quotes {
         if (req.reason() == null || req.reason().isBlank()) {
             throw new ApiException(ErrorCode.REASON_REQUIRED, "사유를 입력해 주세요.");
         }
-        rejectNul(req.reason());
+        rejectNul(req.reason(), "reason");
         UUID tenantId = support.tenantId();
 
         support.lockLine(ref.lineId(), buyer.empNo());
@@ -853,8 +873,7 @@ public class Quotes {
         }
         QuoteTarget target = loadQuoteTarget(quoteId, ref.rfqVendorId(), tenantId);
         if (!quoteId.equals(currentOf(quoteId))) {
-            throw new ApiException(
-                    ErrorCode.VALIDATION_FAILED, "PDF를 바꿔 새 견적으로 대체된 견적입니다.", List.of("quoteId"));
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF를 바꿔 새 견적으로 대체된 견적입니다.");
         }
         String previous = target.lateDecision();
         if (previous == null) {
@@ -984,6 +1003,9 @@ public class Quotes {
                                 : eval.missingFields().toArray(String[]::new),
                         quoteId)
                 .update();
+        if (!row.status().equals(decision.status())) {
+            support.notifyValidation(quoteId, support.tenantId());
+        }
     }
 
     /** 같은 회신에서 PDF만 바꾼 견적판 모두. 반영 결정은 앞 판에 기록돼 있을 수 있다. */
@@ -1138,8 +1160,7 @@ public class Quotes {
     /** 대체된 견적의 추출 작업이 다시 오면 앞 PDF의 값을 지금 값처럼 주지 않는다. */
     private void rejectReplaced(UUID quoteId) {
         if (!quoteId.equals(currentOf(quoteId))) {
-            throw new ApiException(
-                    ErrorCode.VALIDATION_FAILED, "PDF를 바꿔 새 견적으로 대체된 견적입니다.", List.of("rawDocId"));
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "PDF를 바꿔 새 견적으로 대체된 견적입니다.");
         }
     }
 
@@ -1183,9 +1204,7 @@ public class Quotes {
                         current, req.rawDocId(), loadQuoteRow(current, tenantId).status());
             }
             throw new ApiException(
-                    ErrorCode.VALIDATION_FAILED,
-                    "PDF를 바꿔 새 견적으로 대체된 견적입니다. 새 견적에서 골라 주세요.",
-                    List.of("quoteId"));
+                    ErrorCode.VALIDATION_FAILED, "PDF를 바꿔 새 견적으로 대체된 견적입니다. 새 견적에서 골라 주세요.");
         }
         // 읽지 못한 견적은 같은 PDF로도 다시 읽게 한다.
         if (req.rawDocId().equals(source.rawDocId()) && !"EXTRACT_FAILED".equals(previousStatus)) {
@@ -1443,7 +1462,9 @@ public class Quotes {
                     validUntil = next;
                 }
                 case "itemMatch" -> itemMatchPatch = p;
-                default -> throw new ApiException(ErrorCode.VALIDATION_FAILED, "알 수 없는 견적 항목입니다.");
+                default ->
+                        throw new ApiException(
+                                ErrorCode.VALIDATION_FAILED, "알 수 없는 견적 항목입니다.", List.of("name"));
             }
         }
 
@@ -1648,6 +1669,7 @@ public class Quotes {
                 row.status(),
                 decision.status(),
                 workDetail);
+        support.notifyValidation(quoteId, tenantId);
 
         if (validChanged || anyValueChanged) {
             tasks.enqueue(
@@ -1670,27 +1692,27 @@ public class Quotes {
 
     private static List<ValidatedPatch> validateFieldPatches(PatchFieldsRequest req) {
         if (req == null || req.fields() == null || req.fields().isEmpty()) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "수정할 견적 항목이 필요합니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "수정할 견적 항목이 필요합니다.", List.of("fields"));
         }
         Set<String> seen = new HashSet<>();
         List<ValidatedPatch> out = new ArrayList<>(req.fields().size());
         for (FieldPatch item : req.fields()) {
             if (item == null || item.name() == null || !PATCHABLE_FIELDS.contains(item.name())) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "알 수 없는 견적 항목입니다.");
+                throw new ApiException(
+                        ErrorCode.VALIDATION_FAILED, "알 수 없는 견적 항목입니다.", List.of("name"));
             }
-            rejectNul(item.name());
-            rejectNul(item.status());
+            rejectNul(item.name(), "name");
+            rejectNul(item.status(), "status");
             if (!seen.add(item.name())) {
                 throw new ApiException(
-                        ErrorCode.VALIDATION_FAILED,
-                        "같은 항목을 중복해서 보낼 수 없습니다.",
-                        List.of(item.name()));
+                        ErrorCode.VALIDATION_FAILED, "같은 항목을 중복해서 보낼 수 없습니다.", List.of("name"));
             }
             if (!"MISMATCH".equals(item.status()) && !"BUYER_CONFIRMED".equals(item.status())) {
                 throw new ApiException(
-                        ErrorCode.VALIDATION_FAILED, "허용되지 않는 상태입니다.", List.of(item.name()));
+                        ErrorCode.VALIDATION_FAILED, "허용되지 않는 상태입니다.", List.of("status"));
             }
-            rejectNul(item.evidence());
+            rejectNul(item.evidence(), "evidence");
             if (item.evidence() == null || item.evidence().isBlank()) {
                 throw new ApiException(
                         ErrorCode.EVIDENCE_REQUIRED, "근거가 필요합니다.", List.of(item.name()));
@@ -1698,20 +1720,20 @@ public class Quotes {
             String evidence = item.evidence().trim();
             if (evidence.length() > 1000) {
                 throw new ApiException(
-                        ErrorCode.VALIDATION_FAILED, "근거는 최대 1,000자입니다.", List.of(item.name()));
+                        ErrorCode.VALIDATION_FAILED, "근거는 최대 1,000자입니다.", List.of("evidence"));
             }
             if ("MISMATCH".equals(item.status())) {
                 if (item.value() != null) {
                     throw new ApiException(
                             ErrorCode.VALIDATION_FAILED,
                             "불일치 표시에는 값을 함께 보낼 수 없습니다.",
-                            List.of(item.name()));
+                            List.of("value"));
                 }
                 out.add(new ValidatedPatch(item.name(), "MISMATCH", null, null, evidence));
                 continue;
             }
             if (item.value() instanceof String s) {
-                rejectNul(s);
+                rejectNul(s, "value");
             }
             if (item.value() == null || (item.value() instanceof String s && s.isBlank())) {
                 throw new ApiException(
@@ -1736,7 +1758,7 @@ public class Quotes {
                     throw new ApiException(
                             ErrorCode.VALIDATION_FAILED,
                             "itemMatch 값은 true만 허용됩니다.",
-                            List.of(name));
+                            List.of("value"));
                 }
                 yield new ParsedValue(Boolean.TRUE, Boolean.TRUE);
             }
@@ -1744,7 +1766,9 @@ public class Quotes {
                 BigDecimal val = tryParseWonAmount(raw, false);
                 if (val == null) {
                     throw new ApiException(
-                            ErrorCode.VALIDATION_FAILED, "원화 최종 금액 형식이 올바르지 않습니다.", List.of(name));
+                            ErrorCode.VALIDATION_FAILED,
+                            "원화 최종 금액 형식이 올바르지 않습니다.",
+                            List.of("value"));
                 }
                 yield new ParsedValue(val, QuoteSupport.money(val));
             }
@@ -1752,7 +1776,7 @@ public class Quotes {
                 BigDecimal val = tryParseWonAmount(raw, true);
                 if (val == null) {
                     throw new ApiException(
-                            ErrorCode.VALIDATION_FAILED, "원화 단가 형식이 올바르지 않습니다.", List.of(name));
+                            ErrorCode.VALIDATION_FAILED, "원화 단가 형식이 올바르지 않습니다.", List.of("value"));
                 }
                 yield new ParsedValue(val, QuoteSupport.money(val));
             }
@@ -1760,7 +1784,7 @@ public class Quotes {
                 BigDecimal val = tryParsePositiveQty(raw);
                 if (val == null) {
                     throw new ApiException(
-                            ErrorCode.VALIDATION_FAILED, "수량 형식이 올바르지 않습니다.", List.of(name));
+                            ErrorCode.VALIDATION_FAILED, "수량 형식이 올바르지 않습니다.", List.of("value"));
                 }
                 yield new ParsedValue(val, QuoteSupport.qty(val));
             }
@@ -1770,42 +1794,42 @@ public class Quotes {
                     throw new ApiException(
                             ErrorCode.VALIDATION_FAILED,
                             "납기 일수는 1~3650 사이의 정수여야 합니다.",
-                            List.of(name));
+                            List.of("value"));
                 }
                 yield new ParsedValue(val, val);
             }
             case "leadTimeBasis" -> {
                 if (!(raw instanceof String s)) {
                     throw new ApiException(
-                            ErrorCode.VALIDATION_FAILED, "납기 기준 형식이 올바르지 않습니다.", List.of(name));
+                            ErrorCode.VALIDATION_FAILED, "납기 기준 형식이 올바르지 않습니다.", List.of("value"));
                 }
                 String trimmed = s.trim();
                 if (!"BUSINESS_DAYS".equals(trimmed) && !"CALENDAR_DAYS".equals(trimmed)) {
                     throw new ApiException(
                             ErrorCode.VALIDATION_FAILED,
                             "납기 기준은 BUSINESS_DAYS 또는 CALENDAR_DAYS여야 합니다.",
-                            List.of(name));
+                            List.of("value"));
                 }
                 yield new ParsedValue(trimmed, trimmed);
             }
             case "deliveryDate", "validUntil" -> {
                 if (!(raw instanceof String s)) {
                     throw new ApiException(
-                            ErrorCode.VALIDATION_FAILED, "날짜 형식이 올바르지 않습니다.", List.of(name));
+                            ErrorCode.VALIDATION_FAILED, "날짜 형식이 올바르지 않습니다.", List.of("value"));
                 }
                 LocalDate d = tryParseDateInRange(s);
                 if (d == null) {
                     throw new ApiException(
                             ErrorCode.VALIDATION_FAILED,
                             "날짜는 2000-01-01~2100-12-31 범위의 YYYY-MM-DD 형식이어야 합니다.",
-                            List.of(name));
+                            List.of("value"));
                 }
                 yield new ParsedValue(d, d.toString());
             }
             default -> {
                 if (!(raw instanceof String s) || s.isBlank()) {
                     throw new ApiException(
-                            ErrorCode.VALIDATION_FAILED, "문자열 값이 필요합니다.", List.of(name));
+                            ErrorCode.VALIDATION_FAILED, "문자열 값이 필요합니다.", List.of("value"));
                 }
                 String trimmed = s.trim();
                 yield new ParsedValue(trimmed, trimmed);
@@ -1919,9 +1943,10 @@ public class Quotes {
         }
     }
 
-    private static void rejectNul(String value) {
+    private static void rejectNul(String value, String... field) {
         if (value != null && value.indexOf('\0') >= 0) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.", List.of(field));
         }
     }
 
@@ -2064,6 +2089,7 @@ public class Quotes {
             UUID tenantId,
             QuoteContext ctx,
             Source source,
+            boolean suppliedRawDocId,
             String mailBody,
             String markdown,
             Extracted extracted) {
@@ -2085,7 +2111,7 @@ public class Quotes {
             throw new ApiException(
                     ErrorCode.VALIDATION_FAILED,
                     "읽는 동안 담당자가 견적서 PDF를 바꿨습니다. 바뀐 PDF로 다시 추출해 주세요.",
-                    List.of("rawDocId"));
+                    suppliedRawDocId ? List.of("rawDocId") : List.of());
         }
         if (isExtracted(current.status())) {
             rejectReplaced(quoteId);
@@ -2390,6 +2416,7 @@ public class Quotes {
                         quoteId,
                         tenantId)
                 .update();
+        support.notifyValidation(quoteId, tenantId);
 
         if (decision.updateVendorAsLatest()) {
             updateVendorForLatestValid(ctx.rfqVendorId(), quoteId, ctx.receivedAt());

@@ -162,7 +162,13 @@ class LegalSearchTests {
         }
         asked = null;
         assertThatThrownBy(() -> find("가".repeat(50_001), Map.of()))
-                .isInstanceOf(ApiException.class);
+                .isInstanceOfSatisfying(
+                        ApiException.class, e -> assertThat(e.details()).containsExactly("query"));
+        assertThatThrownBy(() -> find("가", Map.of("text", "나".repeat(50_001))))
+                .isInstanceOfSatisfying(
+                        ApiException.class, e -> assertThat(e.details()).containsExactly("facts"));
+        assertThatThrownBy(() -> find("가".repeat(30_000), Map.of("text", "나".repeat(30_000))))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.fields()).isEmpty());
         assertThat(asked).isNull();
     }
 

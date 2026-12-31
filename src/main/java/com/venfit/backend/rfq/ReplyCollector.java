@@ -127,13 +127,15 @@ public class ReplyCollector {
                 }
                 changed(vendor.rfqVendorId())
                         .forEach(now -> {
-                            changeStatus(
-                                    now.rfqVendorId(),
-                                    now.purchaseRequestLineId(),
-                                    now.status(),
-                                    now.next());
-                            if ("NO_REPLY".equals(now.next())) {
+                            boolean updated =
+                                    changeStatus(
+                                            now.rfqVendorId(),
+                                            now.purchaseRequestLineId(),
+                                            now.status(),
+                                            now.next());
+                            if (updated && "NO_REPLY".equals(now.next())) {
                                 closeReminders(now.rfqVendorId());
+                                notifyNoReply(now.rfqVendorId());
                             }
                         });
             });
@@ -171,17 +173,43 @@ public class ReplyCollector {
     }
 
     /** 그사이 다른 상태가 됐으면 두고, 바꿨을 때만 기록한다. */
-    void changeStatus(UUID rfqVendorId, UUID lineId, String from, String to) {
-        tx.executeWithoutResult(t -> {
-            lines.lock(lineId);
-            if (jdbc.sql(
-                                    "UPDATE venfit.rfq_vendor SET status = ?, updated_at = now() WHERE rfq_vendor_id = ? AND status = ?")
-                            .params(to, rfqVendorId, from)
-                            .update()
-                    == 1) {
-                records.vendorStatus("SYSTEM", SYSTEM, lineId, rfqVendorId, from, to, Map.of());
-            }
-        });
+    boolean changeStatus(UUID rfqVendorId, UUID lineId, String from, String to) {
+        return Boolean.TRUE.equals(
+                tx.execute(t -> {
+                    lines.lock(lineId);
+                    boolean updated =
+                            jdbc.sql(
+                                                    "UPDATE venfit.rfq_vendor SET status = ?, updated_at = now() WHERE rfq_vendor_id = ? AND status = ?")
+                                            .params(to, rfqVendorId, from)
+                                            .update()
+                                    == 1;
+                    if (updated) {
+                        records.vendorStatus(
+                                "SYSTEM", SYSTEM, lineId, rfqVendorId, from, to, Map.of());
+                    }
+                    return updated;
+                }));
+    }
+
+    private void notifyNoReply(UUID rfqVendorId) {
+        // 품목행 잠금 안에서 담당자가 바뀌었어도 같은 기한의 알림은 한 건만 만든다.
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.notification (tenant_id, recipient_emp_no, kind, purchase_request_id, target_ref, message, status, event_id)
+                        SELECT p.tenant_id, p.buyer_emp_no, 'REPLY_STATUS', p.purchase_request_id,
+                               jsonb_build_object('purchaseRequestLineIds', jsonb_build_array(l.purchase_request_line_id)),
+                               '회신 기한까지 답이 없는 업체가 있습니다.', 'PENDING', e.event_id
+                        FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+                        JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = r.purchase_request_line_id
+                        JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
+                        CROSS JOIN LATERAL (SELECT 'REPLY_STATUS/' || r.rfq_id || '/' || EXTRACT(EPOCH FROM v.reply_deadline) AS event_id) e
+                        WHERE v.rfq_vendor_id = ? AND p.buyer_emp_no IS NOT NULL
+                          AND NOT EXISTS (SELECT 1 FROM venfit.notification n
+                                          WHERE n.tenant_id = p.tenant_id AND n.event_id = e.event_id AND n.kind = 'REPLY_STATUS')
+                        ON CONFLICT DO NOTHING\
+                        """)
+                .param(rfqVendorId)
+                .update();
     }
 
     private String cursorKey() {

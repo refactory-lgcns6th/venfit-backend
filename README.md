@@ -29,7 +29,9 @@
    bash .github/scripts/db-sql.sh --check
    ```
 
-   02·03·04를 시험용 Flyway 판본 `202612290001`부터 `202612290003`까지 순서대로 만든다. 생성한 SQL은 커밋하지 않는다. CI는 같은 도구의 `--pack`으로 만든 `TEST_DB_SQL`을 사용한다. 판본이 다르면 빌드 전에 중단한다.
+   02·03·04로 기존 판본 `202612290001`부터 `202612290003`까지 만들고 비공개 증분 `202612300001`을 이어서 넣는다. 기존 파일과 내용이 다르면 덮어쓰지 않고 중단한다. 생성한 SQL은 커밋하지 않는다.
+
+   CI는 같은 도구의 `--pack`으로 만든 `TEST_DB_SQL`을 사용한다. 공식 문서 반영 후 시크릿을 새 패키지로 교체한다. `--check`는 전환 중 기존 세 파일도 식별한다. 기존 패키지로 통과한 CI는 증분 적용을 검증하지 않는다.
 
 5. **빌드와 시험**: 시험은 `venfit_test`에 붙으므로 DB가 떠 있어야 한다. `SPRING_DATASOURCE_URL` 환경 변수를 만들어 두었다면 먼저 지운다. 남아 있으면 시험이 그 DB의 데이터를 바꾼다.
 
@@ -83,6 +85,11 @@
 
 - `DOCUMENTS_BUCKET`에 버킷 이름을 설정하면 S3에 저장하고, 첨부는 5분짜리 서명 URL로 302 응답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
 - 비워 두면 폴더(`venfit.files.dir`, 기본 `/tmp/venfit`)에 저장하고 백엔드가 직접 내려준다. 노트북에서만 쓴다.
+
+## 웹 페이지 읽기
+
+- T-12는 웹 탐색 서비스([`crawler/`](crawler/README.md))를 불러 페이지를 읽고, 원문과 뽑은 글을 위 "메일 원문과 첨부"와 같은 곳에 저장한다.
+- `CRAWLER_URL`에 웹 탐색 서비스 주소를 넣는다. 기본값은 `http://127.0.0.1:8092`이고, 서비스가 없으면 T-12만 503으로 답한다.
 
 ## 법령 검색
 
@@ -158,7 +165,9 @@
 
 ## DB 스키마
 
-스키마는 Flyway만 바꾼다. `src/main/resources/db/migration/`에 `V2__내용.sql`처럼 번호를 이어 새 파일을 더하면 앱이 뜰 때 한 번 적용된다. 이미 병합된 파일은 고치지 않는다(내용이 달라지면 앱이 뜨지 않는다). Hibernate는 엔티티와 테이블이 맞는지 확인만 한다(`ddl-auto=validate`).
+스키마는 Flyway만 바꾼다. 이미 적용된 파일은 고치지 않는다. 고객사 업무 DB의 비공개 증분은 기존 설치 이력보다 높은 번호로 추가한다. 시험용 리소스는 앱 이미지에 포함되지 않으므로 실제 적용 시에는 기존 Flyway 경로에 비공개 증분도 별도로 공급해야 한다. Hibernate는 엔티티와 테이블이 맞는지 확인만 한다(`ddl-auto=validate`).
+
+외부 설치 파일을 쓸 때는 고객사 전용 디렉터리에 기존 3개 판본과 후속 증분만 둔다. `SPRING_FLYWAY_LOCATIONS`에 `classpath:db/migration`과 이 디렉터리의 `filesystem:` 경로를 함께 지정한다. 중앙 DB 파일이 섞인 원본 폴더를 직접 지정하지 않는다.
 
 ## 이미지
 
@@ -169,6 +178,7 @@
 ```sh
 docker build -t venfit-backend .
 docker build -t venfit-erp erp-adapter
+docker build -t venfit-crawler crawler
 docker build -t venfit-sync sync
 ```
 

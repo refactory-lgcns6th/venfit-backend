@@ -111,10 +111,32 @@ class NegotiationMailTests extends NegotiationApiTest {
             })
     void neverMentionsAnotherVendorOrItsAmounts(String body) {
         String target = target(196000);
-        assertThat(writeMail(target, body).code()).isEqualTo("VALIDATION_FAILED");
+        var rejected = writeMail(target, body);
+        assertThat(rejected.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(rejected.body().at("/error/details").toString())
+                .isEqualTo("[{\"field\":\"body\"}]");
         Draft mail = mail(writeMail(target, "보내 주신 견적 196,000원, 개당 98,000원을 확인했습니다. 유니진공 담당자님께."));
         assertThat(mail.versionNo()).isEqualTo(1);
         assertThat(edit(mail, body).code()).isEqualTo("VALIDATION_FAILED");
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            textBlock =
+                    """
+                    한결세라믹 견적 | 208000원입니다. | [{"field":"subject"},{"field":"body"}]
+                    208000원 견적 | 한결세라믹입니다. | [{"field":"subject"},{"field":"body"}]
+                    한결세라믹 견적 | 납기 문의 | [{"field":"subject"}]
+                    납기 문의 | 208000원입니다. | [{"field":"body"}]
+                    한결 | 세라믹 견적 | []
+                    """)
+    void reportsEveryFieldContainingAnotherVendorNameOrAmount(
+            String subject, String body, String expectedDetails) {
+        var rejected = writeMail(target(196000), subject, body);
+        assertThat(rejected.status()).isEqualTo(422);
+        assertThat(rejected.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(rejected.body().at("/error/details").toString()).isEqualTo(expectedDetails);
     }
 
     /** 업체 이름이 세금 표현이나 흔한 영문·숫자와 같을 수 있다. */

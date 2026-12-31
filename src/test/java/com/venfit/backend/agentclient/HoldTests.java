@@ -19,6 +19,7 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.rfq.RfqApiTest;
+import com.venfit.backend.rfq.WorkRecords;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -31,6 +32,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -41,6 +43,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.HttpClientErrorException;
@@ -58,6 +61,7 @@ class HoldTests extends RfqApiTest {
     @Autowired Access access;
     @Autowired PlatformTransactionManager transactions;
     @MockitoBean AgentTasks running;
+    @MockitoSpyBean WorkRecords records;
     @TempDir Path directory;
 
     private final AgentRuns agent = mock(AgentRuns.class);
@@ -104,7 +108,14 @@ class HoldTests extends RfqApiTest {
         tasks.startNext();
         var input =
                 json.valueToTree(
-                        Map.of("evalRunId", value("SELECT eval_run_id FROM venfit.eval_run")));
+                        Map.of(
+                                "evalRunId",
+                                value("SELECT eval_run_id FROM venfit.eval_run"),
+                                "itemName",
+                                value(
+                                        "SELECT item_name FROM venfit.purchase_request_line WHERE purchase_request_line_id = '"
+                                                + LINE
+                                                + "'")));
         verify(agent, times(2))
                 .start(
                         run,
@@ -189,7 +200,14 @@ class HoldTests extends RfqApiTest {
         // 새 실행은 resume=false로 시작하고, payload의 resumedFrom은 R-02 input에 포함하지 않는다
         var input =
                 json.valueToTree(
-                        Map.of("evalRunId", value("SELECT eval_run_id FROM venfit.eval_run")));
+                        Map.of(
+                                "evalRunId",
+                                value("SELECT eval_run_id FROM venfit.eval_run"),
+                                "itemName",
+                                value(
+                                        "SELECT item_name FROM venfit.purchase_request_line WHERE purchase_request_line_id = '"
+                                                + LINE
+                                                + "'")));
         tasks.startNext();
         verify(agent)
                 .start(
@@ -213,6 +231,42 @@ class HoldTests extends RfqApiTest {
         finishes.finish(newRun, RunFinishes.Status.DONE, null);
         assertThat(state(newRun)).isEqualTo("DONE/null");
         assertThat(count("eval_run WHERE status = 'DONE'")).isEqualTo(1);
+    }
+
+    /** 보류가 품목행을 잠근 사이에 재시작이 겹쳐도 서로 기다리지 않고, 멈춘 실행의 새 실행을 만들지 않는다. */
+    @Test
+    void restartWaitsForAHoldInProgress() throws Exception {
+        UUID run = recommendation();
+        tasks.startNext();
+        write(LINE_PATH + "/hold", key(), Map.of("reason", "x"));
+        write(LINE_PATH + "/resume", key(), Map.of("reason", "x"));
+        doThrow(conflict("{\"code\":\"NOT_RESUMABLE\"}"))
+                .when(agent)
+                .start(eq(run), any(), any(), any(), any(), eq(true), any());
+        var restarting = new AtomicReference<CompletableFuture<Void>>();
+        doAnswer(
+                        call -> {
+                            restarting.set(CompletableFuture.runAsync(tasks::startNext));
+                            // 재시작이 이 트랜잭션의 잠금을 기다릴 때까지 보류를 멈춰 둔다
+                            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                            while (!jdbc.sql(
+                                            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid)))")
+                                    .query(Boolean.class)
+                                    .single()) {
+                                assertThat(System.nanoTime()).isLessThan(deadline);
+                                Thread.onSpinWait();
+                            }
+                            return call.callRealMethod();
+                        })
+                .when(records)
+                .hold(any(), any(), any(), any(), any(), any(), any());
+
+        var held = write(LINE_PATH + "/hold", key(), Map.of("reason", "x"));
+
+        restarting.get().get(10, TimeUnit.SECONDS);
+        assertThat(held.status()).isEqualTo(200);
+        assertThat(count("task_run")).isEqualTo(1);
+        assertThat(state()).isEqualTo("STOPPED/BUYER_HOLD");
     }
 
     /** NOT_RESUMABLE이 아닌 409나 resume=false에서의 409 NOT_RESUMABLE은 기존처럼 실패 처리한다. */

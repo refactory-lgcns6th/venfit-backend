@@ -1,0 +1,55 @@
+plugins {
+	id 'java'
+	id 'org.springframework.boot' version '4.2.0'
+	id 'io.spring.dependency-management' version '1.1.7'
+	id 'com.diffplug.spotless' version '8.12.0'
+}
+
+group = 'com.venfit'
+version = '0.0.1-SNAPSHOT'
+
+// Spring Boot 4.2.0의 Tomcat 11.0.27에 CVE-2026-118028이 있다. Spring Boot를 4.2.1 이상으로 올리면 지운다
+ext['tomcat.version'] = '11.0.30'
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(21)
+	}
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+	// 확인한 주소로만 연결하려면 이름 풀이를 바꿔 끼울 수 있어야 한다. JDK HttpClient는 되지 않는다
+	implementation 'org.apache.httpcomponents.client5:httpclient5'
+	// 깨진 HTML과 meta의 문자 집합까지 읽는다
+	implementation 'org.jsoup:jsoup:1.24.1'
+	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+	implementation 'org.springframework.boot:spring-boot-starter-validation'
+	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+	testImplementation 'com.tngtech.archunit:archunit-junit5:1.4.0'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// 컴파일 경고를 오류로 본다. serial은 직렬화를 쓰지 않아, try는 MDC.putCloseable을 잘못 잡아 뺀다
+tasks.withType(JavaCompile).configureEach {
+	options.compilerArgs += ['-Xlint:all,-serial,-try', '-Werror']
+}
+
+spotless {
+	java {
+		googleJavaFormat('2.0.0').aosp()
+	}
+}
+
+tasks.named('test') {
+	useJUnitPlatform()
+}
+
+// Dockerfile이 고정된 이름으로 복사한다
+tasks.named('bootJar') {
+	archiveFileName = 'app.jar'
+}

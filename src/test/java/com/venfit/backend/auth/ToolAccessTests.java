@@ -382,6 +382,39 @@ class ToolAccessTests {
         }
     }
 
+    /** T-09는 명세의 호출자에게만 답한다. */
+    @ParameterizedTest
+    @CsvSource({
+        "P20101, CHAT, buyer, true",
+        "P20101, CHAT, recommendation, true",
+        "P20101, CHAT, metadata, true",
+        "P20101, FINAL_REVIEW, handoff, true",
+        "SYSTEM, VENDOR_RECOMMEND, metadata, true",
+        "P20101, CHAT, requester, false",
+        "P20101, CHAT, intake, false",
+        "P20101, CHAT, quotation, false",
+        "P20101, CHAT, negotiation, false",
+        "SYSTEM, QUOTE_EXTRACT, event, false"
+    })
+    void vendorMetaAnswersOnlyItsCallers(String actor, String task, String agent, boolean allowed)
+            throws Exception {
+        String kind = "SYSTEM".equals(actor) ? "ERP_EVENT" : "USER_ACTION";
+        var result =
+                mvc.perform(
+                        onToolPort(
+                                get("/tools/v1/vendors/1014/meta?metaCodes=company_name")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run("RUNNING", actor, LINE, kind, task))
+                                        .header("X-Agent-Id", agent)
+                                        .header("X-Pr-Line-Id", LINE)));
+        if (allowed) {
+            result.andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.values[0].value").value("유니진공"));
+        } else {
+            refused(result, 403, "ACTION_NOT_ALLOWED");
+        }
+    }
+
     /** 인증을 거친 도구가 실제로 답하는지. 자동 작업은 로그인한 직원이 없어도 된다. */
     @Test
     void theToolAnswersBothTheEmployeesRunAndTheAutomaticRun() throws Exception {
@@ -429,25 +462,69 @@ class ToolAccessTests {
                 });
         assertThat(open)
                 .containsExactlyInAnyOrderEntriesOf(
-                        Map.of(
-                                "[POST] [/tools/v1/runs/{taskRunId}/finish]",
-                                List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE"),
-                                "[GET] [/tools/v1/erp/suppliers/{businessRegNo}/transactions]",
-                                List.of("VENDOR_RECOMMEND"),
-                                "[PUT] [/tools/v1/eval-runs/{evalRunId}/vendors/{vendorId}]",
-                                List.of("VENDOR_RECOMMEND"),
-                                "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation]",
-                                List.of("VENDOR_RECOMMEND"),
-                                "[POST] [/tools/v1/mail-drafts]",
-                                List.of("REMINDER_DRAFT"),
-                                "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
-                                List.of("REMINDER_DRAFT"),
-                                "[POST] [/tools/v1/quotes/{quoteId}/extract]",
-                                List.of("QUOTE_EXTRACT"),
-                                "[POST] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
-                                List.of("QUOTE_COMPARE"),
-                                "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
-                                List.of("QUOTE_COMPARE")));
+                        Map.ofEntries(
+                                Map.entry(
+                                        "[POST] [/tools/v1/runs/{taskRunId}/finish]",
+                                        List.of(
+                                                "VENDOR_RECOMMEND",
+                                                "REMINDER_DRAFT",
+                                                "QUOTE_COMPARE")),
+                                Map.entry(
+                                        "[GET] [/tools/v1/erp/suppliers/{businessRegNo}/transactions]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/metadata/collect]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[GET] [/tools/v1/vendors/{vendorId}/meta]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[PUT] [/tools/v1/eval-runs/{evalRunId}/vendors/{vendorId}]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/mail-drafts]",
+                                        List.of("REMINDER_DRAFT")),
+                                Map.entry(
+                                        "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
+                                        List.of("REMINDER_DRAFT")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/web/fetch]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/quotes/{quoteId}/extract]",
+                                        List.of("QUOTE_EXTRACT")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
+                                        List.of("QUOTE_COMPARE")),
+                                Map.entry(
+                                        "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
+                                        List.of("QUOTE_COMPARE"))));
+    }
+
+    /** T-12. 권한을 통과하면 빈 본문이라 422, 아니면 본문을 보기 전에 403이다. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND, metadata, 422",
+        "ERP_EVENT, VENDOR_RECOMMEND, recommendation, 403",
+        "ERP_EVENT, VENDOR_RECOMMEND, negotiation, 403",
+        "SCHEDULE, QUOTE_COMPARE, metadata, 403"
+    })
+    void onlyTheMetadataAgentReadsTheWeb(String kind, String task, String agent, int status)
+            throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/web/fetch")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", agent)
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .contentType("application/json")
+                                        .content("{}")))
+                .andExpect(status().is(status));
     }
 
     @Test

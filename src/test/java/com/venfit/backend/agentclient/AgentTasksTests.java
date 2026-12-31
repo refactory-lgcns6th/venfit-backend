@@ -48,6 +48,7 @@ import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 @ExtendWith(OutputCaptureExtension.class)
 class AgentTasksTests extends RfqApiTest {
@@ -76,6 +77,7 @@ class AgentTasksTests extends RfqApiTest {
             value = {
                 "VENDOR_RECOMMEND|{\"evalRunId\":\"a\"}",
                 "RECOMMEND_RERUN|{\"evalRunId\":\"a\"}",
+                "EVIDENCE_COLLECT|{\"evalRunId\":\"a\",\"targets\":[]}",
                 "RFQ_DRAFT|{\"rfqId\":\"a\",\"rfqVendorIds\":[\"b\",\"c\"]}",
                 "REMINDER_DRAFT|{\"rfqVendorIds\":[\"b\"]}",
                 "REINQUIRY_DRAFT|{\"draftId\":\"a\",\"rfqVendorId\":\"b\",\"missingFields\":[\"납기\"]}",
@@ -87,6 +89,10 @@ class AgentTasksTests extends RfqApiTest {
             })
     void sendsTheInputOfTheSpecification(String task, String input) {
         UUID run = enqueue(task, input.replaceFirst("\\{", "{\"extra\":\"x\","));
+        var expected = (ObjectNode) json.readTree(input);
+        if ("VENDOR_RECOMMEND".equals(task) || "RECOMMEND_RERUN".equals(task)) {
+            expected.put("itemName", itemName());
+        }
         agentTasks.startNext();
         verify(agent)
                 .start(
@@ -94,7 +100,7 @@ class AgentTasksTests extends RfqApiTest {
                         task,
                         requestId(),
                         UUID.fromString(LINE),
-                        json.readTree(input),
+                        expected,
                         false,
                         value("SELECT trace_id FROM venfit.task_run"));
         assertThat(count("task_run WHERE status = 'RUNNING' AND started_at IS NOT NULL"))
@@ -257,7 +263,9 @@ class AgentTasksTests extends RfqApiTest {
                                         Map.of(
                                                 "evalRunId",
                                                 value(
-                                                        "SELECT payload ->> 'evalRunId' FROM venfit.task_run")),
+                                                        "SELECT payload ->> 'evalRunId' FROM venfit.task_run"),
+                                                "itemName",
+                                                itemName()),
                                         "resume",
                                         false)));
     }
@@ -538,6 +546,13 @@ class AgentTasksTests extends RfqApiTest {
 
     private AgentTasks tasksFor(AgentRuns runs, String runTasks) {
         return new AgentTasks(access, jdbc, transactions, json, runs, runTasks);
+    }
+
+    private String itemName() {
+        return value(
+                "SELECT item_name FROM venfit.purchase_request_line WHERE purchase_request_line_id = '"
+                        + LINE
+                        + "'");
     }
 
     /** 품목행이 속한 구매요청 */

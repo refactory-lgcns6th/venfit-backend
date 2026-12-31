@@ -166,7 +166,7 @@ class RunFinishes {
                         FROM venfit.task_run t CROSS JOIN LATERAL (
                             SELECT count(*) AS total, COALESCE(bool_or(k.status = 'RECOMMENDABLE'), false) AS recommended
                             FROM venfit.eval_candidate k WHERE k.eval_run_id = (t.payload ->> 'evalRunId')::uuid) c
-                        WHERE t.task_run_id = ? AND t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN')
+                        WHERE t.task_run_id = ? AND t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN', 'EVIDENCE_COLLECT')
                           AND e.tenant_id = t.tenant_id AND e.eval_run_id = (t.payload ->> 'evalRunId')::uuid
                           AND e.status NOT IN ('DONE', 'FAILED', 'STOPPED')
                         RETURNING e.tenant_id, e.eval_run_id, e.purchase_request_line_id, e.status, e.result, t.task_run_id),
@@ -212,6 +212,19 @@ class RunFinishes {
                         WHERE t.task_run_id = ? AND t.task = 'REMINDER_DRAFT' AND d.tenant_id = t.tenant_id
                           AND jsonb_exists(t.payload -> 'rfqVendorIds', d.rfq_vendor_id::text)
                           AND d.kind = 'REMINDER_MAIL' AND d.status = 'WRITING' AND d.current_version_no = 0
+                        """)
+                .param(taskRunId)
+                .update();
+        // 끝난 수집의 업체를 다른 실행이 10분을 기다리지 않고 조사하게 한다. T-10과 같은 순서로 잠근다
+        jdbc.sql(
+                        """
+                        UPDATE venfit.vendor_refresh_lock v SET is_updating = false, owner_token = NULL, lease_until = NULL, updated_at = now()
+                        WHERE v.vendor_id IN (
+                            SELECT k.vendor_id FROM venfit.vendor_refresh_lock k
+                            JOIN venfit.collection_call c ON c.tenant_id = k.tenant_id AND c.request_id = k.owner_token
+                            JOIN venfit.task_run t ON t.tenant_id = c.tenant_id AND t.payload ->> 'evalRunId' = c.eval_run_id::text
+                            WHERE t.task_run_id = ? AND t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN', 'EVIDENCE_COLLECT') AND k.lease_until > clock_timestamp()
+                            ORDER BY k.vendor_id FOR UPDATE OF k)
                         """)
                 .param(taskRunId)
                 .update();

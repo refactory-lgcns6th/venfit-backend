@@ -538,7 +538,7 @@ class ToolAccessTests {
         jdbc.sql(
                         """
                         INSERT INTO venfit.app_config (config_key, tenant_id, value) VALUES ('limits', '00000000-0000-4000-8000-0000000000c1',
-                          '{"perModel": {"m": {"calls": 5, "tokens": 100, "costUsd": "1"}}, "totalCostUsd": "1", "recommendationTimeSec": 900, "concurrentCalls": 3, "metadataCalls": 3}')
+                          '{"perModel": {"m": {"calls": 5, "tokens": 100, "costUsd": "1"}}, "totalCostUsd": "1", "recommendationTimeSec": 900, "concurrentCalls": 3, "maxInputTokensPerCall": 100, "metadataCalls": 3}')
                         ON CONFLICT (config_key) DO UPDATE SET value = EXCLUDED.value
                         """)
                 .update();
@@ -583,7 +583,7 @@ class ToolAccessTests {
         jdbc.sql(
                         """
                         INSERT INTO venfit.app_config (config_key, tenant_id, value) VALUES ('limits', '00000000-0000-4000-8000-0000000000c1',
-                          '{"perModel": {"m": {"calls": 1, "tokens": 100, "costUsd": "1"}}, "totalCostUsd": "1", "recommendationTimeSec": 900, "concurrentCalls": 3, "metadataCalls": 3}')
+                          '{"perModel": {"m": {"calls": 1, "tokens": 100, "costUsd": "1"}}, "totalCostUsd": "1", "recommendationTimeSec": 900, "concurrentCalls": 3, "maxInputTokensPerCall": 100, "metadataCalls": 3}')
                         ON CONFLICT (config_key) DO UPDATE SET value = EXCLUDED.value
                         """)
                 .update();

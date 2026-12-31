@@ -137,6 +137,7 @@ class ModelUsage {
             BigDecimal totalCostUsd,
             long recommendationTimeSec,
             long concurrentCalls,
+            long maxInputTokensPerCall,
             long metadataCalls) {}
 
     private record Used(String modelId, long calls, long tokens, BigDecimal costUsd, long running) {
@@ -232,7 +233,6 @@ class ModelUsage {
             throw invalid(missing);
         }
         BigDecimal estimate = entry.estimatedCostUsd().setScale(6, RoundingMode.UP);
-        long estimatedTokens = (long) entry.estimatedInputTokens() + entry.maxOutputTokens();
         var stopped = new ArrayList<String>();
         // 한도에 걸리면 실행을 멈춘 기록은 남겨야 하므로 커밋한 뒤에 거절한다
         UUID id =
@@ -241,7 +241,7 @@ class ModelUsage {
                     jdbc.sql(
                                     scope.requestId() == null
                                             ? "SELECT 1 FROM venfit.task_run WHERE task_run_id = ? AND tenant_id = ? FOR UPDATE"
-                                            : "SELECT 1 FROM venfit.purchase_request WHERE purchase_request_id = ? AND tenant_id = ? FOR UPDATE")
+                                            : "SELECT 1 FROM venfit.purchase_request WHERE purchase_request_id = ? AND tenant_id = ? FOR NO KEY UPDATE")
                             .params(
                                     scope.requestId() == null ? run.taskRunId() : scope.requestId(),
                                     access.tenantId())
@@ -273,7 +273,7 @@ class ModelUsage {
                                     used.getOrDefault(entry.modelId(), Used.NONE),
                                     total(used),
                                     estimate,
-                                    estimatedTokens,
+                                    entry,
                                     RECOMMENDATIONS.contains(run.task())
                                             ? recommendationSeconds(scope)
                                             : -1);
@@ -310,12 +310,15 @@ class ModelUsage {
             Used used,
             BigDecimal total,
             BigDecimal estimate,
-            long estimatedTokens,
+            Entry entry,
             long seconds) {
         if (used.calls() >= limit.calls()) {
             return "MODEL_CALL_LIMIT";
         }
-        if (used.tokens() >= limit.tokens() || used.tokens() + estimatedTokens > limit.tokens()) {
+        long estimatedTokens = (long) entry.estimatedInputTokens() + entry.maxOutputTokens();
+        if (entry.estimatedInputTokens() > limits.maxInputTokensPerCall()
+                || used.tokens() >= limit.tokens()
+                || estimatedTokens > limit.tokens() - used.tokens()) {
             return "TOKEN_LIMIT";
         }
         if (used.costUsd().add(estimate).compareTo(limit.costUsd()) > 0) {
@@ -620,15 +623,17 @@ class ModelUsage {
         BigDecimal total = money(value.path("totalCostUsd"));
         Long seconds = count(value.path("recommendationTimeSec"));
         Long concurrent = count(value.path("concurrentCalls"));
+        Long maxInput = count(value.path("maxInputTokensPerCall"));
         Long metadata = count(value.path("metadataCalls"));
         if (perModel.isEmpty()
                 || total == null
                 || seconds == null
                 || concurrent == null
+                || maxInput == null
                 || metadata == null) {
             throw unavailable();
         }
-        return new Limits(perModel, total, seconds, concurrent, metadata);
+        return new Limits(perModel, total, seconds, concurrent, maxInput, metadata);
     }
 
     private JsonNode config() {

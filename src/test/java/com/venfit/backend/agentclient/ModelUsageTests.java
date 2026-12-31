@@ -233,6 +233,34 @@ class ModelUsageTests extends RfqApiTest {
     }
 
     @Test
+    void limitsOnlyInputPerCall() {
+        limits(LIMITS.replace("16000", "100"));
+        ToolRun run = run("RFQ_DRAFT");
+        reserve(run, "sonnet", "0.10", 100, 200);
+        assertThat(code(() -> reserve(run, "sonnet", "0.10", 101, 0)))
+                .isEqualTo(ErrorCode.USAGE_LIMIT_REACHED);
+        assertThat(state(run)).isEqualTo("STOPPED/TOKEN_LIMIT");
+        assertThat(rows()).isEqualTo(1);
+    }
+
+    @Test
+    void replacesReservedTokensWithActualUsage() {
+        ToolRun run = run("RFQ_DRAFT");
+        settle(run, reserve(run, "sonnet", "0.10"), 10, 0, 0, 5, "0.01");
+        UUID id = reserve(run, "sonnet", "0.10", 400, 200);
+        assertThat(usage.budget(run, null, null).remaining().tokens()).isEqualTo(385);
+        var pending = read(path()).data().path("perModel").get(0);
+        assertThat(pending.path("inputTokens").asInt()).isEqualTo(10);
+        assertThat(pending.path("outputTokens").asInt()).isEqualTo(5);
+
+        settle(run, id, 40, 30, 20, 10, "0.05");
+        assertThat(usage.budget(run, null, null).remaining().tokens()).isEqualTo(885);
+        var actual = read(path()).data().path("perModel").get(0);
+        assertThat(actual.path("inputTokens").asInt()).isEqualTo(100);
+        assertThat(actual.path("outputTokens").asInt()).isEqualTo(15);
+    }
+
+    @Test
     void countsEveryTokenOnceAndUnknownCostAsTheEstimate() {
         ToolRun run = run("RFQ_DRAFT");
         settle(run, reserve(run, "sonnet", "0.10"), 40, 30, 20, 10, "0.05");
@@ -286,6 +314,7 @@ class ModelUsageTests extends RfqApiTest {
                 "{}",
                 "\"sonnet\"=>\"other\"",
                 "\"tokens\": 1000, =>",
+                "\"maxInputTokensPerCall\": 16000, =>",
                 "\"calls\": 10=>\"calls\": \"10\"",
                 "\"costUsd\": \"1.00\"=>\"costUsd\": 1.0",
                 "\"totalCostUsd\": \"1.50\", =>"

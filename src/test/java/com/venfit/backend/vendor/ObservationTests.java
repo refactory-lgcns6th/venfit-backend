@@ -228,7 +228,7 @@ class ObservationTests extends RfqApiTest {
         try {
             var request = foundBody();
             request.put("productModelRef", "listing_item:374");
-            request.put("siteRef", "0042");
+            request.put("siteRef", "42");
             assertThat(save(1014, key(), request).status()).isEqualTo(200);
             assertThat(value("SELECT product_model_ref FROM venfit.vendor_meta"))
                     .isEqualTo("listing_item:374");

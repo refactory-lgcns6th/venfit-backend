@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -78,7 +79,7 @@ class VendorCandidateTests extends RfqApiTest {
         }
     }
 
-    /** 7101은 1014와 1001이, 7102는 1014가 공급한다. 7103은 이름이 없고 7104는 업체를 모른다. 1016의 7105는 폐업 업체의 상품이다. */
+    /** 7101은 1014와 1016이, 7102는 1014가 공급한다. 7103은 이름이 없고 7104는 업체를 모른다. 7105는 폐업한 1001의 상품이다. */
     @BeforeEach
     void items() {
         clear();
@@ -92,13 +93,13 @@ class VendorCandidateTests extends RfqApiTest {
                 INSERT INTO common_mirror.source_vendor VALUES (1014, 900000001, 1014, '유니진공'), (1001, 900000001, 1001, '한결세라믹'), (1016, 900000001, 1016, '진공그립텍'), (7199, 900000001, NULL, '미확인');
                 INSERT INTO common_mirror.supply_relation (supply_relation_id, evidence_id, source_id, listing_id, listing_item_id, source_vendor_id, role_code, vendor_id)
                 VALUES (7101, 7101, 900000001, 900000071, 7101, 1014, 'manufacturer', 1014), (7102, 7101, 900000001, 900000071, 7101, 1014, 'seller', 1014),
-                       (7103, 7101, 900000001, 900000071, 7101, 1001, 'seller', 1001), (7104, 7102, 900000001, 900000071, 7102, 1014, 'seller', 1014),
+                       (7103, 7101, 900000001, 900000071, 7101, 1016, 'seller', 1016), (7104, 7102, 900000001, 900000071, 7102, 1014, 'seller', 1014),
                        (7105, 7103, 900000001, 900000071, 7103, 1014, 'seller', 1014), (7106, 7104, 900000001, 900000071, 7104, 7199, 'seller', NULL),
-                       (7107, 7105, 900000001, 900000071, 7105, 1016, 'seller', 1016);
-                INSERT INTO common_mirror.business_registration VALUES ('0000007101', 1001, 900000001);
+                       (7107, 7105, 900000001, 900000071, 7105, 1001, 'seller', 1001);
+                INSERT INTO common_mirror.business_registration VALUES ('0000007101', 1016, 900000001);
                 INSERT INTO common_mirror.business_status (business_status_id, evidence_id, registration_no, status_name, checked_at)
                 VALUES (7101, 900000001, '0000001014', '휴업자', '2026-11-01T00:00:00Z'), (7102, 900000001, '0000001014', '계속사업자', '2026-12-01T00:00:00Z'),
-                       (7103, 900000001, '0000001016', '폐업자', '2026-12-02T00:00:00Z'), (7104, 900000001, '0000001001', '계속사업자', '2026-12-01T00:00:00Z');
+                       (7103, 900000001, '0000001001', '폐업자', '2026-12-02T00:00:00Z'), (7104, 900000001, '0000001016', '계속사업자', '2026-12-01T00:00:00Z');
                 INSERT INTO venfit.app_config (tenant_id, config_key, value)
                 VALUES ('00000000-0000-4000-8000-0000000000c1', 'mirror/applied/aurora', '{"bundle_version": 47}');
                 """);
@@ -135,11 +136,11 @@ class VendorCandidateTests extends RfqApiTest {
                         json.readTree(
                                 """
                                 {"candidates":[
-                                  {"vendorId":1001,"businessRegNo":null,"bizStatus":null,"bizStatusAsOf":null,
-                                   "matchedItems":[{"itemId":7101,"rawName":"솔레노이드 밸브","termId":"%1$s"}],"textScore":5.0},
                                   {"vendorId":1014,"businessRegNo":"0000001014","bizStatus":"계속사업자","bizStatusAsOf":"2026-12-01T00:00:00Z",
                                    "matchedItems":[{"itemId":7101,"rawName":"솔레노이드 밸브","termId":"%1$s"},{"itemId":7102,"rawName":"SOL VV"}],"textScore":5.0},
-                                  {"vendorId":1016,"businessRegNo":"0000001016","bizStatus":"폐업자","bizStatusAsOf":"2026-12-02T00:00:00Z",
+                                  {"vendorId":1016,"businessRegNo":null,"bizStatus":null,"bizStatusAsOf":null,
+                                   "matchedItems":[{"itemId":7101,"rawName":"솔레노이드 밸브","termId":"%1$s"}],"textScore":5.0},
+                                  {"vendorId":1001,"businessRegNo":"0000001001","bizStatus":"폐업자","bizStatusAsOf":"2026-12-02T00:00:00Z",
                                    "matchedItems":[{"itemId":7105,"rawName":"밸브"}],"textScore":5.0}],
                                  "distributionVersion":47}\
                                 """
@@ -157,6 +158,30 @@ class VendorCandidateTests extends RfqApiTest {
                                 """));
         assertThat(lines[3]).contains("\"definition\"");
         assertThat(output).doesNotContain("비밀검색어", "test-only");
+    }
+
+    @Test
+    void ordersByScoreThenItemId() {
+        assertThat(order("7101:1,7102:3,7105:2"))
+                .isEqualTo("1014[7102, 7101] 1001[7105] 1016[7101]");
+        assertThat(order("7105:2,7102:2,7101:2"))
+                .isEqualTo("1014[7101, 7102] 1016[7101] 1001[7105]");
+    }
+
+    private String order(String items) {
+        found(hits(items), hits(""));
+        return search("밸브")
+                .data()
+                .path("candidates")
+                .valueStream()
+                .map(c ->
+                        c.path("vendorId").asInt()
+                                + c.path("matchedItems")
+                                        .valueStream()
+                                        .map(i -> i.path("itemId").asInt())
+                                        .toList()
+                                        .toString())
+                .collect(Collectors.joining(" "));
     }
 
     @Test

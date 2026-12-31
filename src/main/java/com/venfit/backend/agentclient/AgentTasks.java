@@ -29,11 +29,11 @@ class AgentTasks {
     // 401은 토큰 교체 중일 수 있어 다시 시도한다.
     private static final Set<Integer> PERMANENT_ERRORS = Set.of(400, 403, 404, 409, 422);
 
-    /** R-02의 작업과 input 항목. payload에 더 있는 값은 보내지 않는다. */
+    /** R-02의 작업과 input 항목. payload에 더 있는 값은 보내지 않는다. itemName은 보낼 때 품목행에서 읽는다. */
     private static final Map<String, Set<String>> INPUTS =
             Map.of(
-                    "VENDOR_RECOMMEND", Set.of("evalRunId"),
                     "EVIDENCE_COLLECT", Set.of("evalRunId", "targets"),
+                    "VENDOR_RECOMMEND", Set.of("evalRunId", "itemName"),
                     "RFQ_DRAFT", Set.of("rfqId", "rfqVendorIds"),
                     "REMINDER_DRAFT", Set.of("rfqVendorIds"),
                     "REINQUIRY_DRAFT", Set.of("draftId", "rfqVendorId", "missingFields"),
@@ -156,7 +156,7 @@ class AgentTasks {
                         WHERE t.task_run_id = :run AND l.tenant_id = t.tenant_id AND l.purchase_request_line_id = t.purchase_request_line_id
                         """
                                 + NOT_HELD
-                                + "RETURNING t.task_run_id, t.task, p.purchase_request_id, t.purchase_request_line_id, t.payload::text AS payload, t.trace_id, t.attempt_count")
+                                + "RETURNING t.task_run_id, t.task, p.purchase_request_id, t.purchase_request_line_id, (CASE WHEN t.task = 'VENDOR_RECOMMEND' THEN t.payload || jsonb_build_object('itemName', l.item_name) ELSE t.payload END)::text AS payload, t.trace_id, t.attempt_count")
                 .param("run", taskRunId)
                 .query(Start.class)
                 .optional();
@@ -255,6 +255,17 @@ class AgentTasks {
     private void restart(Start start) {
         UUID next =
                 tx.execute(status -> {
+                    // 보류(Holds)와 같은 순서로 먼저 잠근다. 새 실행을 넣을 때의 외래 키 잠금이 뒤에 오면 서로 기다린다
+                    jdbc.sql(
+                                    "SELECT 1 FROM venfit.purchase_request WHERE purchase_request_id = ? FOR KEY SHARE")
+                            .param(start.purchaseRequestId())
+                            .query(Integer.class)
+                            .single();
+                    jdbc.sql(
+                                    "SELECT 1 FROM venfit.purchase_request_line WHERE purchase_request_line_id = ? FOR KEY SHARE")
+                            .param(start.purchaseRequestLineId())
+                            .query(Integer.class)
+                            .single();
                     int stopped =
                             jdbc.sql(
                                             """

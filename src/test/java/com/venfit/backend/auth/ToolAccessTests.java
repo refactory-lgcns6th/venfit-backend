@@ -482,6 +482,9 @@ class ToolAccessTests {
                                         "[PUT] [/tools/v1/eval-runs/{evalRunId}/vendors/{vendorId}]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
+                                        "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
                                         "[POST] [/tools/v1/mail-drafts]",
                                         List.of("REMINDER_DRAFT")),
                                 Map.entry(
@@ -626,10 +629,98 @@ class ToolAccessTests {
                 recommendation(chat, "buyer", LINE, "?evalRunId=" + UUID.randomUUID()),
                 404,
                 "NOT_FOUND");
-        UUID automatic = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
-        rejected(recommendation(automatic, "recommendation", LINE, ""), 403, "ACTION_NOT_ALLOWED");
         jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P99999'").update();
         rejected(recommendation(chat, "buyer", LINE, ""), 404, "NOT_FOUND");
+    }
+
+    @Test
+    void automaticRecommendationReadsAndSavesOnlyItsOwnEvaluation() throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        UUID evalRun =
+                jdbc.sql(
+                                """
+                                UPDATE venfit.eval_run
+                                SET status = 'RANKING', result = NULL, completed_at = NULL,
+                                    criteria = '[{"key":"SPEC_1","source":"PR_EXTRA","importance":"REQUIRED","meta_code":"product_spec"},
+                                                 {"key":"CAPABILITY","source":"BASE","importance":"REFERENCE"}]'
+                                RETURNING eval_run_id
+                                """)
+                        .query(UUID.class)
+                        .single();
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET payload = jsonb_build_object('evalRunId', ?::text) WHERE task_run_id = ?")
+                .params(evalRun, run)
+                .update();
+        UUID newer =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, parent_run_id, request_key, status, criteria, created_at)
+                                SELECT tenant_id, purchase_request_line_id, 'ADDED_CONDITION', eval_run_id, 'newer', 'RANKING', '[]', now() + interval '1 second'
+                                FROM venfit.eval_run WHERE eval_run_id = ?
+                                RETURNING eval_run_id
+                                """)
+                        .param(evalRun)
+                        .query(UUID.class)
+                        .single();
+        String response = body(recommendation(run, "recommendation", LINE, ""));
+        assertThat(JsonPath.<List<String>>read(response, "$.data.runs[*].evalRunId"))
+                .containsExactly(evalRun.toString());
+        assertThat(body(recommendation(run, "recommendation", LINE, "?evalRunId=" + evalRun)))
+                .isEqualTo(response);
+        var criteria = json.readTree(response).at("/data/runs/0/criteria");
+        assertThat(criteria.get(0).path("criterionSource").asString()).isEqualTo("BASE");
+        assertThat(criteria.get(0).has("metaCode")).isFalse();
+        var spec = criteria.get(1);
+        assertThat(spec.path("metaCode").asString()).isEqualTo("product_spec");
+        String key = spec.path("criterionKey").asString();
+        assertThat(key).isEqualTo("SPEC_1");
+        mvc.perform(
+                        onToolPort(
+                                put("/tools/v1/eval-runs/" + evalRun + "/vendors/1014")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", "recommendation")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .header("X-Pr-Id", REQUEST)
+                                        .header("X-Stage", "RECOMMEND")
+                                        .contentType("application/json")
+                                        .content(
+                                                """
+                                                {"status":"EXCLUDED","erpTradingStatus":"TRADABLE","reason":"규격 미확인",
+                                                 "reasonEvidenceIds":[],"specMatch":"PENDING",
+                                                 "itemMatch":{"matchedSpecCount":0,"totalSpecCount":1,"matches":[]},
+                                                 "judgments":[{"criterionKey":"%s","round":"FIRST","isRequired":true,"verdict":"UNKNOWN",
+                                                  "judgedBy":"LLM","reason":"규격 미확인","unknownReason":"NO_RESULT","evidenceIds":[]}]}
+                                                """
+                                                        .formatted(key))))
+                .andExpect(status().isOk());
+        assertThat(
+                        jdbc.sql(
+                                        """
+                                        SELECT j.criterion_key FROM venfit.eval_judgment j
+                                        JOIN venfit.eval_candidate c USING (eval_candidate_id)
+                                        WHERE c.eval_run_id = ? AND c.vendor_id = 1014
+                                        """)
+                                .param(evalRun)
+                                .query(String.class)
+                                .single())
+                .isEqualTo(key);
+
+        rejected(
+                recommendation(run, "recommendation", LINE, "?evalRunId=" + newer),
+                404,
+                "NOT_FOUND");
+        rejected(
+                recommendation(run, "recommendation", secondLine().toString(), ""),
+                404,
+                "NOT_FOUND");
+        UUID otherTask = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "RECOMMEND_RERUN");
+        rejected(recommendation(otherTask, "recommendation", LINE, ""), 403, "ACTION_NOT_ALLOWED");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET tenant_id = '00000000-0000-4000-8000-0000000000c2' WHERE task_run_id = ?")
+                .param(run)
+                .update();
+        rejected(recommendation(run, "recommendation", LINE, ""), 404, "NOT_FOUND");
     }
 
     /** 추천이 없으면 오류가 아니라 빈 목록이고, 다른 품목행의 평가는 번호를 알아도 읽지 못한다. */
@@ -670,6 +761,8 @@ class ToolAccessTests {
                                 .header("Authorization", "Bearer agent-token")
                                 .header("X-Run-Id", run)
                                 .header("X-Agent-Id", agent)
+                                .header("X-Pr-Id", REQUEST)
+                                .header("X-Stage", "RECOMMEND")
                                 .header("X-Pr-Line-Id", LINE)));
     }
 

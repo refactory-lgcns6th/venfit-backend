@@ -216,7 +216,7 @@ public class TransferReconciler {
                                   AND (
                                       r.status = 'UNKNOWN'
                                       OR (r.status = 'RECEIVED' AND r.matched IS NULL)
-                                      OR (r.status = 'PENDING' AND e.status = 'STARTED' AND e.started_at <= now() - interval '5 minutes')
+                                      OR (r.status = 'PENDING' AND e.status IN ('STARTED', 'UNKNOWN') AND e.started_at <= now() - interval '5 minutes')
                                   )
                                   AND r.updated_at <= now() - interval '30 seconds'
                                 ORDER BY d.draft_id, r.handoff_receipt_id
@@ -304,7 +304,7 @@ public class TransferReconciler {
                                   AND (
                                       r.status = 'UNKNOWN'
                                       OR (r.status = 'RECEIVED' AND r.matched IS NULL)
-                                      OR (r.status = 'PENDING' AND e.status = 'STARTED' AND e.started_at <= now() - interval '5 minutes')
+                                      OR (r.status = 'PENDING' AND e.status IN ('STARTED', 'UNKNOWN') AND e.started_at <= now() - interval '5 minutes')
                                   )\
                                 """)
                         .param(meta.draftVersionId())

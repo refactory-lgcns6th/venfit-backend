@@ -155,6 +155,16 @@ class QuoteFieldPatchTests {
                                 .single())
                 .isEqualTo(1);
         assertThat(compareTaskCount()).isEqualTo(tasksBefore + 1);
+        assertThat(QuoteFixtures.validationAlerts(jdbc, q))
+                .containsExactlyInAnyOrder("HUMAN_REVIEW", "REPLY_STATUS");
+        mvc.perform(
+                        patch("/api/v1/quotes/{id}/fields", q)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(payload.replace("205000", "206000")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("VALID"));
+        assertThat(QuoteFixtures.validationAlerts(jdbc, q))
+                .containsExactlyInAnyOrder("HUMAN_REVIEW", "REPLY_STATUS", "REPLY_STATUS");
     }
 
     @Test

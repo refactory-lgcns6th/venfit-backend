@@ -270,6 +270,7 @@ class QuoteExtractionTests {
         UUID quote = quotes.open(mail);
         quotes.extract(quote, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
         var shown = quotes.detail(quote);
+        assertThat(QuoteFixtures.validationAlerts(jdbc, quote)).containsExactly("HUMAN_REVIEW");
         assertThat(shown.convertStatus()).isEqualTo("BLOCKED");
         assertThat(shown.status()).isEqualTo("INCOMPLETE");
         assertThat(shown.finalAmount()).isNull();
@@ -450,6 +451,7 @@ class QuoteExtractionTests {
                         false);
         UUID quoteId = quotes.open(mailId);
 
+        assertThat(QuoteFixtures.validationAlerts(jdbc, quoteId)).isEmpty();
         mvc.perform(
                         post("/tools/v1/quotes/{id}/extract", quoteId)
                                 .header("X-Pr-Line-Id", QuoteFixtures.LINE.toString())
@@ -529,6 +531,13 @@ class QuoteExtractionTests {
                         .query(Integer.class)
                         .single();
         assertThat(workCountAfter).isEqualTo(1);
+        assertThat(QuoteFixtures.validationAlerts(jdbc, quoteId)).containsExactly("REPLY_STATUS");
+        mvc.perform(get("/api/v1/notifications"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].targetRef.quoteId").value(quoteId.toString()))
+                .andExpect(
+                        jsonPath("$.data[0].targetRef.purchaseRequestLineIds[0]")
+                                .value(QuoteFixtures.LINE.toString()));
     }
 
     @Test
@@ -849,6 +858,11 @@ class QuoteExtractionTests {
                                     false));
             quotes.extract(quote, null, QuoteFixtures.LINE);
             assertThat(quoteStatus(quote)).isEqualTo(older.getLast());
+            assertThat(QuoteFixtures.validationAlerts(jdbc, quote))
+                    .containsExactlyElementsOf(
+                            "SUPERSEDED".equals(older.getLast())
+                                    ? List.of()
+                                    : List.of("HUMAN_REVIEW"));
             assertThat(vendorStatus(setup.v16())).isEqualTo("QUOTED");
             assertThat(quoteStatus(newest)).isEqualTo("VALID");
         }
@@ -959,13 +973,16 @@ class QuoteExtractionTests {
                 (body, md) -> {
                     throw new IllegalStateException("LLM timeout");
                 };
-        mvc.perform(
-                        post("/tools/v1/quotes/{id}/extract", quoteId)
-                                .header("X-Pr-Line-Id", QuoteFixtures.LINE)
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .content("{\"mailMessageId\":\"" + mailId + "\"}"))
-                .andExpect(status().isServiceUnavailable());
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(
+                            post("/tools/v1/quotes/{id}/extract", quoteId)
+                                    .header("X-Pr-Line-Id", QuoteFixtures.LINE)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"mailMessageId\":\"" + mailId + "\"}"))
+                    .andExpect(status().isServiceUnavailable());
+        }
         assertThat(quoteStatus(quoteId)).isEqualTo("EXTRACT_FAILED");
+        assertThat(QuoteFixtures.validationAlerts(jdbc, quoteId)).containsExactly("HUMAN_REVIEW");
 
         // EXTRACT_FAILED 상태에서는 다시 부르면 재추출한다.
         TestQuoteSupport.overrideExtractor = null;
@@ -977,6 +994,35 @@ class QuoteExtractionTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.finalAmount").value("196000.00"));
         assertThat(quoteStatus(quoteId)).isEqualTo("VALID");
+        assertThat(QuoteFixtures.validationAlerts(jdbc, quoteId))
+                .containsExactlyInAnyOrder("HUMAN_REVIEW", "REPLY_STATUS");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void validationDoesNotAlertForMissingBuyerOrDeletedRequest(boolean unassigned)
+            throws Exception {
+        var setup =
+                QuoteFixtures.insertRfqAndThreeVendors(
+                        jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
+        UUID mail =
+                QuoteFixtures.insertReplyFromResource(
+                        jdbc,
+                        json,
+                        setup.v14(),
+                        "reply_V14.json",
+                        "QUOTE",
+                        OffsetDateTime.now(ZoneOffset.UTC),
+                        false);
+        UUID quote = quotes.open(mail);
+        jdbc.sql(
+                        unassigned
+                                ? "UPDATE venfit.purchase_request SET buyer_emp_no = NULL"
+                                : "UPDATE venfit.purchase_request SET deleted_at = now()")
+                .update();
+        quotes.extract(quote, null, QuoteFixtures.LINE);
+        assertThat(quoteStatus(quote)).isEqualTo("VALID");
+        assertThat(QuoteFixtures.validationAlerts(jdbc, quote)).isEmpty();
     }
 
     @Test
@@ -1106,7 +1152,7 @@ class QuoteExtractionTests {
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{}"))
                 .andExpect(status().isUnprocessableContent())
-                .andExpect(jsonPath("$.error.details[0]").value("X-Pr-Line-Id"));
+                .andExpect(jsonPath("$.error.details[0].field").value("X-Pr-Line-Id"));
 
         // 6) 권한 확인: 다른 구매 담당자 -> 404, 요청자 역할 -> 403
         TempCommon.user = new CurrentUser("P99999", Set.of(Role.BUYER));

@@ -3,12 +3,14 @@ package com.venfit.backend.vendor;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.NulChars;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqLines;
 import java.time.OffsetDateTime;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -208,7 +210,7 @@ class Evaluations {
         Map<String, Judgment> finals = finals(input.judgments());
         Exclusion exclusion = exclusion(evalRunId, input, business, finals);
         if (input.status() == Status.EXCLUDED && exclusion == null) {
-            throw invalid("제외할 사유를 확인하지 못했습니다.", "exclusionReason");
+            throw invalid("제외할 사유를 확인하지 못했습니다.", "status");
         }
         Status status = exclusion == null ? input.status() : Status.EXCLUDED;
         boolean recommended = status == Status.RECOMMENDABLE;
@@ -330,9 +332,27 @@ class Evaluations {
             scope(j.appliesTo());
         }
         // PostgreSQL의 글자와 jsonb에는 NUL을 넣을 수 없다
-        if (json.writeValueAsString(e).contains("\\u0000")) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "입력값을 확인해 주세요.");
+        JsonNode body = json.valueToTree(e);
+        if (NulChars.in(body)) {
+            Set<String> fields = new LinkedHashSet<>();
+            nulFields(body, fields, "itemMatch", "judgments");
+            nulFields(body.path("itemMatch"), fields);
+            for (JsonNode judgment : body.path("judgments")) {
+                nulFields(judgment, fields);
+            }
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "입력값을 확인해 주세요.", List.copyOf(fields));
         }
+    }
+
+    private static void nulFields(JsonNode node, Set<String> fields, String... nested) {
+        var skip = Set.of(nested);
+        node.properties()
+                .forEach(property -> {
+                    if (!skip.contains(property.getKey()) && NulChars.in(property.getValue())) {
+                        fields.add(property.getKey());
+                    }
+                });
     }
 
     /** 추천과 충족·미충족 판정에는 근거가 있어야 하고, 적은 근거는 모두 이 업체의 것이어야 한다. */
@@ -423,8 +443,8 @@ class Evaluations {
         }
         var scope =
                 new Scope(
-                        ref(appliesTo.get("productModelRef"), "(product|listing_item):[0-9]+"),
-                        ref(appliesTo.get("siteRef"), "[0-9]+"));
+                        ref(appliesTo.get("productModelRef"), VendorFacts.MODEL_REF),
+                        ref(appliesTo.get("siteRef"), VendorFacts.SITE_REF));
         if (scope.productModelRef() == null && scope.siteRef() == null) {
             throw invalid("judgments.appliesTo");
         }
@@ -435,19 +455,13 @@ class Evaluations {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isString() || !value.asString().matches(format)) {
+        if (!value.isString() || !VendorFacts.validRef(value.asString(), format)) {
             throw invalid("judgments.appliesTo");
         }
         return value.asString();
     }
 
-    /**
-     * 번호를 받았으면 이 업체의 것인지 확인하고, 안 받았으면 등록번호가 하나일 때만 쓴다. 저장하는 영업 상태와 근거가 어긋나지 않도록 한 SQL로 함께 읽는다.
-     *
-     * <p>공통 근거는 이 업체의 자료에 쓰인 것, 고객사 근거는 이 고객사가 이 업체에서 얻은 관측 중 이 구매요청에 다시 쓸 수 있는 것만 쓴다. 정의 판본이나 수집
-     * 출처를 모르는 관측은 쓰지 않는다. 관측은 기한이 지나면 지금 효력을 알 수 없어 뺀다. 등록번호와 영업 상태는 평가한 번호(정하지 못했으면 이 업체의 모든 번호)의
-     * 것만, 상태는 번호마다 최신 것만 쓴다.
-     */
+    /** 번호를 받았으면 이 업체의 것인지 확인하고, 안 받았으면 등록번호가 하나일 때만 쓴다. 저장하는 영업 상태와 근거가 어긋나지 않도록 한 SQL로 함께 읽는다. */
     private Mirror mirror(UUID lineId, long vendorId, Evaluation e) {
         String given =
                 e.businessRegNo() == null ? null : e.businessRegNo().strip().replace("-", "");
@@ -458,117 +472,41 @@ class Evaluations {
                         .toArray(String[]::new);
         List<Mirror> rows =
                 jdbc.sql(
-                                """
-                                WITH numbers AS (
-                                    SELECT b.registration_no, b.evidence_id, s.status_name, s.checked_at, s.evidence_id AS status_evidence_id,
-                                           CASE WHEN :given::text IS NULL AND count(*) OVER () > 1 THEN 'AMBIGUOUS' ELSE 'VALID' END AS effect
-                                    FROM common_mirror.business_registration b
-                                    LEFT JOIN LATERAL (SELECT * FROM common_mirror.business_status x WHERE x.registration_no = b.registration_no
-                                                       ORDER BY checked_at DESC, business_status_id DESC LIMIT 1) s ON true
-                                    WHERE b.vendor_id = :vendor AND b.registration_no = COALESCE(:given, b.registration_no)
-                                ), facts (kind, id, code, value, valid_from, valid_until, meta_version, checked_at, effect,
-                                        scope_known, listing_item_id, product_id, product_ref, site_ref) AS (
-                                    SELECT 'BASE', evidence_id::text, 'company_name', to_jsonb(vendor_name), NULL::date, NULL::date, NULL::int, NULL::timestamptz, 'VALID', true, NULL::bigint, NULL::bigint, NULL::text, NULL::text
-                                    FROM common_mirror.vendor WHERE vendor_id = :vendor
-                                    UNION ALL
-                                    SELECT 'BASE', evidence_id::text, 'business_no', to_jsonb(registration_no), NULL, NULL, NULL, NULL, effect, true, NULL, NULL, NULL, NULL FROM numbers
-                                    UNION ALL
-                                    SELECT 'BASE', status_evidence_id::text, 'business_status', to_jsonb(status_name), NULL, NULL, NULL, checked_at, effect, true, NULL, NULL, NULL, NULL FROM numbers
-                                    UNION ALL
-                                    SELECT 'BASE', evidence_id::text, CASE WHEN is_head_office THEN 'headquarters_address' ELSE 'site_address' END, to_jsonb(address),
-                                           NULL, NULL, NULL, NULL, 'VALID', true, NULL, NULL, NULL, site_id::text
-                                    FROM common_mirror.site WHERE vendor_id = :vendor
-                                    UNION ALL
-                                    SELECT 'BASE', x.evidence_id::text, c.code, to_jsonb(c.value), NULL, NULL, NULL, NULL, 'VALID', true, NULL, NULL, NULL, site_id::text
-                                    FROM common_mirror.site_capability x JOIN common_mirror.site s USING (site_id)
-                                    CROSS JOIN LATERAL (VALUES ('manufacturing_process', x.process_name), ('processable_material', x.processable_material),
-                                        ('production_equipment_type', x.equipment_type), ('production_equipment_spec', x.equipment_spec),
-                                        ('inspection_equipment', x.inspection_equipment)) c (code, value)
-                                    WHERE s.vendor_id = :vendor
-                                    UNION ALL
-                                    SELECT 'BASE', evidence_id::text,
-                                           CASE WHEN listing_item_id IS NULL AND product_id IS NULL THEN 'management_certification' ELSE 'product_certification' END,
-                                           jsonb_build_object('type', certification_type, 'name', certification_name, 'certificateNo', certificate_no),
-                                           valid_from, valid_until, NULL, NULL, CASE WHEN valid_until < (now() AT TIME ZONE 'Asia/Seoul')::date
-                                                AND num_nonnulls(listing_item_id, product_id, site_id) > 0 THEN 'EXPIRED' ELSE 'UNCONFIRMED' END,
-                                           -- 모델·사업장이 비어 있어도 업체 전체의 인증이라는 뜻이 아니다
-                                           num_nonnulls(listing_item_id, product_id, site_id) > 0, listing_item_id, product_id, NULL, site_id::text
-                                    FROM common_mirror.certification WHERE vendor_id = :vendor AND (valid_from IS NULL OR valid_from <= (now() AT TIME ZONE 'Asia/Seoul')::date)
-                                    UNION ALL
-                                    SELECT 'BASE', x.evidence_id::text, c.code,
-                                           CASE WHEN c.amount IS NOT NULL THEN
-                                               jsonb_build_object('amount', c.amount, 'unit', x.amount_unit, 'periodStart', x.period_start, 'periodEnd', x.period_end) END,
-                                           NULL, NULL, NULL, NULL, 'VALID', true, NULL, NULL, NULL, NULL
-                                    FROM common_mirror.financial_record x
-                                    CROSS JOIN LATERAL (VALUES ('revenue', x.revenue), ('operating_profit', x.operating_profit), ('total_assets', x.total_assets),
-                                        ('total_liabilities', x.total_liabilities), ('total_equity', x.total_equity)) c (code, amount)
-                                    WHERE x.vendor_id = :vendor
-                                    UNION ALL
-                                    SELECT 'BASE', evidence_id::text, 'supply_kind', to_jsonb(role_code), NULL, NULL, NULL, NULL, 'VALID', true, listing_item_id, NULL, NULL, site_id::text
-                                    FROM common_mirror.supply_relation WHERE vendor_id = :vendor
-                                    UNION ALL
-                                    SELECT 'BASE', m.evidence_id::text, meta_code, value, valid_from, valid_until, meta_version, m.checked_at,
-                                           CASE WHEN meta_code IN ('management_certification', 'product_certification') THEN 'UNCONFIRMED' ELSE COALESCE(n.effect, 'VALID') END,
-                                           -- shortcut: 어느 법인인지 적는 열이 없어 법인의 자료는 범위를 모르는 것으로 본다. 열이 생기면 평가 대상과 대조한다
-                                           CASE subject_type WHEN 'vendor' THEN true WHEN 'corporation' THEN false WHEN 'registered_business' THEN n.registration_no IS NOT NULL
-                                               WHEN 'site' THEN site_id IS NOT NULL WHEN 'item' THEN num_nonnulls(listing_item_id, product_id) > 0
-                                               ELSE num_nonnulls(listing_item_id, product_id, site_id) > 0 END,
-                                           listing_item_id, product_id, NULL, site_id::text
-                                    FROM common_mirror.metadata_fact m LEFT JOIN numbers n ON subject_type = 'registered_business' AND n.registration_no = m.registration_no
-                                    WHERE vendor_id = :vendor AND (subject_type <> 'registered_business' OR m.registration_no IS NULL OR n.registration_no IS NOT NULL)
-                                      AND (valid_from IS NULL OR valid_from <= (now() AT TIME ZONE 'Asia/Seoul')::date)
-                                      AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date) AND (reuse_until IS NULL OR reuse_until > now())
-                                    UNION ALL
-                                    -- 같은 게시 품목을 여러 업체가 공급할 수 있어 품목 근거는 규격에 쓰인 것만 함께 쓴다
-                                    SELECT 'BASE', evidence_id::text, 'product_spec', jsonb_build_object('name', spec_name, 'value', raw_value), NULL, NULL, NULL, NULL, 'VALID', true, listing_item_id, NULL, NULL, NULL
-                                    FROM common_mirror.product_spec
-                                    WHERE listing_item_id IN (SELECT listing_item_id FROM common_mirror.supply_relation WHERE vendor_id = :vendor)
-                                    UNION ALL
-                                    SELECT 'CUSTOMER', evidence_id::text, meta_code, value, NULL, valid_until, meta_version, NULL,
-                                           CASE WHEN meta_code IN ('management_certification', 'product_certification') THEN 'UNCONFIRMED' ELSE 'VALID' END,
-                                           num_nonnulls(product_model_ref, site_ref) > 0, NULL, NULL, product_model_ref, site_ref
-                                    FROM venfit.vendor_meta WHERE tenant_id = :tenant AND vendor_id = :vendor AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date)
-                                      AND revoked_at IS NULL AND meta_version IS NOT NULL
-                                      AND (collection_origin = 'CUSTOMER' OR collection_origin = 'REQUEST' AND reuse_pr_id =
-                                          (SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = :line))
-                                ), scoped AS (
-                                    -- 게시 품목이 공통 제품에 연결돼 있으면 제품으로 적는다
-                                    SELECT f.*, COALESCE(product_ref, 'product:' || COALESCE(f.product_id, i.product_id), 'listing_item:' || f.listing_item_id) AS model_ref
-                                    FROM facts f LEFT JOIN common_mirror.listing_item i ON i.listing_item_id = f.listing_item_id
-                                    WHERE id = ANY (:ids)
-                                ), used AS (
-                                    SELECT kind, id,
-                                           -- 값이 없는 항목은 추천 이유와 충족·미충족의 근거로 쓰지 않는다
-                                           jsonb_agg(DISTINCT jsonb_build_object('code', code, 'hasValue', COALESCE(jsonb_typeof(value) <> 'null', false), 'effect', effect,
-                                               'scopeKnown', scope_known, 'siteRef', site_ref, 'productModelRef', model_ref)) AS effects,
-                                           string_agg(DISTINCT meta_version::text, ',') AS meta_version,
-                                           coalesce(jsonb_agg(DISTINCT jsonb_build_object('code', code, 'value', value, 'validFrom', valid_from, 'validUntil', valid_until,
-                                               'metaVersion', meta_version, 'checkedAt', checked_at,
-                                               'scopeKnown', scope_known, 'productModelRef', model_ref, 'siteRef', site_ref)) FILTER (WHERE jsonb_typeof(value) <> 'null'), '[]') AS items
-                                    FROM scoped GROUP BY kind, id
-                                ), sourced AS (
-                                    SELECT u.*, a.value ->> 'bundle_version' AS bundle_version, NULL::timestamptz AS checked_at,
-                                           jsonb_build_object('sourceUrl', e.source_url, 'locator', e.locator, 'capturedAt', e.captured_at) AS source
-                                    FROM used u JOIN common_mirror.evidence e ON e.evidence_id::text = u.id
-                                    LEFT JOIN venfit.app_config a ON a.tenant_id = :tenant AND a.config_key = 'mirror/applied/aurora'
-                                    WHERE u.kind = 'BASE'
-                                    UNION ALL
-                                    SELECT u.*, NULL, l.checked_at,
-                                           jsonb_build_object('sourceUrl', l.source_url, 'locator', l.locator, 'checkedAt', l.checked_at, 'snippet', l.snippet)
-                                    FROM used u JOIN venfit.local_evidence l ON l.tenant_id = :tenant AND l.evidence_id::text = u.id
-                                    WHERE u.kind = 'CUSTOMER'
-                                ), used_evidence AS (
-                                    SELECT id, effects::text AS effects, kind AS source_kind,
-                                           kind || ':' || id || '@' || CASE kind WHEN 'BASE' THEN bundle_version ELSE meta_version END AS evidence_ref,
-                                           jsonb_strip_nulls(jsonb_build_object('bundleVersion', bundle_version, 'metaVersion', meta_version, 'checkedAt', checked_at))::text AS source_versions,
-                                           (jsonb_build_object('vendorName', (SELECT vendor_name FROM common_mirror.vendor WHERE vendor_id = :vendor), 'items', items) || source)::text AS snapshot
-                                    FROM sourced
-                                )
-                                SELECT n.registration_no, n.status_name, n.checked_at,
-                                       EXISTS (SELECT 1 FROM common_mirror.supply_relation r WHERE r.vendor_id = :vendor) AS supplies_anything, e.*
-                                FROM common_mirror.vendor v LEFT JOIN numbers n ON n.effect = 'VALID' LEFT JOIN used_evidence e ON true
-                                WHERE v.vendor_id = :vendor
-                                """)
+                                VendorFacts.SQL
+                                        + """
+                                        ), used AS (
+                                            SELECT kind, id,
+                                                   -- 값이 없는 항목은 추천 이유와 충족·미충족의 근거로 쓰지 않는다
+                                                   jsonb_agg(DISTINCT jsonb_build_object('code', code, 'hasValue', COALESCE(jsonb_typeof(value) <> 'null', false), 'effect', effect,
+                                                       'scopeKnown', scope_known, 'siteRef', site_ref, 'productModelRef', model_ref)) AS effects,
+                                                   string_agg(DISTINCT meta_version::text, ',') AS meta_version,
+                                                   coalesce(jsonb_agg(DISTINCT jsonb_build_object('code', code, 'value', value, 'validFrom', valid_from, 'validUntil', valid_until,
+                                                       'metaVersion', meta_version, 'checkedAt', checked_at,
+                                                       'scopeKnown', scope_known, 'productModelRef', model_ref, 'siteRef', site_ref)) FILTER (WHERE jsonb_typeof(value) <> 'null'), '[]') AS items
+                                            FROM scoped WHERE id = ANY (:ids) GROUP BY kind, id
+                                        ), sourced AS (
+                                            SELECT u.*, a.value ->> 'bundle_version' AS bundle_version, NULL::timestamptz AS checked_at,
+                                                   jsonb_build_object('sourceUrl', e.source_url, 'locator', e.locator, 'capturedAt', e.captured_at) AS source
+                                            FROM used u JOIN common_mirror.evidence e ON e.evidence_id::text = u.id
+                                            LEFT JOIN venfit.app_config a ON a.tenant_id = :tenant AND a.config_key = 'mirror/applied/aurora'
+                                            WHERE u.kind = 'BASE'
+                                            UNION ALL
+                                            SELECT u.*, NULL, l.checked_at,
+                                                   jsonb_build_object('sourceUrl', l.source_url, 'locator', l.locator, 'checkedAt', l.checked_at, 'snippet', l.snippet)
+                                            FROM used u JOIN venfit.local_evidence l ON l.tenant_id = :tenant AND l.evidence_id::text = u.id
+                                            WHERE u.kind = 'CUSTOMER'
+                                        ), used_evidence AS (
+                                            SELECT id, effects::text AS effects, kind AS source_kind,
+                                                   kind || ':' || id || '@' || CASE kind WHEN 'BASE' THEN bundle_version ELSE meta_version END AS evidence_ref,
+                                                   jsonb_strip_nulls(jsonb_build_object('bundleVersion', bundle_version, 'metaVersion', meta_version, 'checkedAt', checked_at))::text AS source_versions,
+                                                   (jsonb_build_object('vendorName', (SELECT vendor_name FROM common_mirror.vendor WHERE vendor_id = :vendor), 'items', items) || source)::text AS snapshot
+                                            FROM sourced
+                                        )
+                                        SELECT n.registration_no, n.status_name, n.checked_at,
+                                               EXISTS (SELECT 1 FROM common_mirror.supply_relation r WHERE r.vendor_id = :vendor) AS supplies_anything, e.*
+                                        FROM common_mirror.vendor v LEFT JOIN numbers n ON n.effect = 'VALID' LEFT JOIN used_evidence e ON true
+                                        WHERE v.vendor_id = :vendor
+                                        """)
                         .param("ids", ids)
                         .param("line", lineId)
                         .param("vendor", vendorId)

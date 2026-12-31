@@ -102,6 +102,7 @@ class QuoteExtractionsTests {
                 };
         extractions.runNext();
         assertThat(state(quote)).isEqualTo("EXTRACT_FAILED/CONVERTED PENDING/1");
+        assertThat(QuoteFixtures.validationAlerts(jdbc, quote)).containsExactly("HUMAN_REVIEW");
         assertThat(extractions.runNext()).as("5분이 지나야 다시 한다").isFalse();
 
         TestQuoteSupport.overrideExtractor = null;

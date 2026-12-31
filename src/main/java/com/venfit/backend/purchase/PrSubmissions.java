@@ -1,9 +1,11 @@
 package com.venfit.backend.purchase;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ErrorField;
 import com.venfit.backend.common.Executions;
 import com.venfit.backend.common.Executions.ExecutionAction;
 import com.venfit.backend.common.Executions.ExecutionCommand;
@@ -29,9 +31,12 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -118,6 +123,10 @@ class PrSubmissions {
 
     record Submitted(UUID executionId, String status) {}
 
+    /** executionId는 제출한 뒤의 취소 접수에만 있다. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record Cancelled(String status, UUID executionId) {}
+
     record RegisteredLine(UUID purchaseRequestLineId, String erpLineRef) {}
 
     record RejectedLine(UUID purchaseRequestLineId, String reason) {}
@@ -141,7 +150,8 @@ class PrSubmissions {
             String confirmedHash,
             String erpPrNo,
             OffsetDateTime registeredAt,
-            boolean abandoned) {}
+            boolean abandoned,
+            boolean cancelRequested) {}
 
     private record Line(
             UUID id,
@@ -153,19 +163,42 @@ class PrSubmissions {
             BigDecimal qty,
             String unit,
             LocalDate desiredDate,
-            boolean incomplete) {
+            String unanswered) {
 
         boolean ready() {
-            return "READY".equals(state)
-                    && !incomplete
-                    && present(itemCode)
-                    && present(name)
-                    && present(specs)
-                    && !List.of("[]", "{}", "null", "\"\"").contains(specs.strip())
-                    && qty != null
-                    && qty.signum() > 0
-                    && present(unit)
-                    && desiredDate != null;
+            return "READY".equals(state) && missing().isEmpty();
+        }
+
+        /** 저장된 누락·재확인 항목과 비어 있는 등록 값. 등록할 수량과 단위는 품목코드가 정해져야 생긴다. 규격은 필요한 품목이 따로 있어 저장된 항목만 따른다. */
+        private Set<String> missing() {
+            var missing = new LinkedHashSet<String>();
+            if (!unanswered.isEmpty()) {
+                missing.addAll(List.of(unanswered.split(",")));
+            }
+            if (!present(name)) {
+                missing.add("itemName");
+            }
+            if (desiredDate == null) {
+                missing.add("requestedDeliveryDate");
+            }
+            if (!present(itemCode)) {
+                missing.add("erpItemCode");
+                return missing;
+            }
+            if (qty == null || qty.signum() <= 0) {
+                missing.add("requestedQty");
+            }
+            if (!present(unit)) {
+                missing.add("requestedUom");
+            }
+            return missing;
+        }
+
+        /** 값은 모두 있는데 준비되지 않은 행은 품목을 다시 확정해야 한다. */
+        Stream<ErrorField> errors() {
+            var missing = missing();
+            return (missing.isEmpty() ? Set.of("erpItemCode") : missing)
+                    .stream().map(field -> new ErrorField(field, id));
         }
 
         PrCreateLine erpLine() {
@@ -189,7 +222,11 @@ class PrSubmissions {
     private record Verification(boolean absent, PrDetail detail) {}
 
     private record Check(
-            UUID executionId, String status, String rejectReason, OffsetDateTime lastCheckedAt) {}
+            UUID executionId,
+            String status,
+            String rejectReason,
+            OffsetDateTime lastCheckedAt,
+            int retryCount) {}
 
     Submitted submit(UUID id, String key, int version) {
         String requester = requester();
@@ -223,6 +260,27 @@ class PrSubmissions {
         UUID id = request.purchaseRequestId();
         String token = access.erpToken(true);
         List<Line> lines = lines(id, false);
+        boolean started =
+                Boolean.TRUE.equals(
+                        tx.execute(status -> {
+                            Request current = owned(id, requester, true);
+                            refuseCancelled(current);
+                            if (!"RESULT_WAIT".equals(current.status())
+                                    || pending(current, executionId) == null) {
+                                return false;
+                            }
+                            jdbc.sql(
+                                            """
+                                            UPDATE venfit.execution SET retry_count = retry_count + 1, updated_at = now()
+                                            WHERE tenant_id = ? AND execution_id = ?
+                                            """)
+                                    .params(access.tenantId(), executionId)
+                                    .update();
+                            return true;
+                        }));
+        if (!started) {
+            return;
+        }
         try {
             Pr receipt = erp.createPr(token, request.requestKey(), body(requester, lines)).data();
             if (receipt != null) {
@@ -281,6 +339,7 @@ class PrSubmissions {
             UUID id, String requester, String key, int version, boolean authorized) {
         locks.serialize("ERP_PR_CREATE/" + key);
         Request request = owned(id, requester, true);
+        refuseCancelled(request);
         if (key.equals(request.requestKey())) {
             if (!Integer.valueOf(version).equals(request.confirmedVersion())) {
                 throw new ApiException(ErrorCode.IDEMPOTENCY_CONFLICT, "같은 요청 키로 다른 버전을 제출했습니다.");
@@ -302,13 +361,10 @@ class PrSubmissions {
                     "최신 구매요청 초안을 다시 확인해 주세요.",
                     lines.stream().map(line -> line.id().toString()).toList());
         }
-        var missing =
-                lines.stream()
-                        .filter(line -> !line.ready())
-                        .map(line -> line.id().toString())
-                        .toList();
+        var missing = lines.stream().filter(line -> !line.ready()).flatMap(Line::errors).toList();
         if (waiting || lines.isEmpty() || !missing.isEmpty()) {
-            throw new ApiException(ErrorCode.MISSING_REQUIRED, "품목행의 필수 등록 정보를 확인해 주세요.", missing);
+            throw new ApiException(
+                    ErrorCode.MISSING_REQUIRED, "품목행의 필수 등록 정보를 확인해 주세요.", List.of(), missing);
         }
         boolean keyUsed =
                 jdbc.sql(
@@ -333,6 +389,83 @@ class PrSubmissions {
                 .params(key, version, hash, access.tenantId(), id)
                 .update();
         return new Dispatch(execution, body, lines);
+    }
+
+    /** 취소를 접수했으면 새 제출도 같은 키의 재전송도 받지 않는다. 늦게 등록이 확인된 것은 등록이 남는다. */
+    private static void refuseCancelled(Request request) {
+        if ("CANCELLED".equals(request.status())
+                || request.cancelRequested() && !"REGISTERED".equals(request.status())) {
+            throw new ApiException(ErrorCode.DRAFT_NOT_EDITABLE, "취소했거나 취소를 접수한 구매요청입니다.");
+        }
+    }
+
+    /** U-016. 제출한 뒤에는 접수만 하고, ERP가 등록 전에 거절한 것이 확인될 때 settle이 취소를 확정한다. */
+    Cancelled cancel(UUID id, String reason) {
+        String requester = requester();
+        return tx.execute(status -> {
+            Request request = owned(id, requester, true);
+            switch (request.status()) {
+                case "CANCELLED" -> {
+                    return new Cancelled("CANCELLED", null);
+                }
+                case "REGISTERED" ->
+                        throw new ApiException(ErrorCode.ALREADY_REGISTERED, "이미 등록된 구매요청입니다.");
+                case "DELETED" ->
+                        throw new ApiException(ErrorCode.DRAFT_NOT_EDITABLE, "취소할 수 없는 구매요청입니다.");
+                default -> {}
+            }
+            boolean submitted = List.of("SUBMITTING", "RESULT_WAIT").contains(request.status());
+            if (!request.cancelRequested()) {
+                jdbc.sql(
+                                """
+                                UPDATE venfit.purchase_request SET cancel_requested_at = now(), status = ?, wait_kind = ?, wait_reason = NULL,
+                                    cancelled_at = CASE WHEN ? THEN NULL ELSE now() END, updated_at = now()
+                                WHERE tenant_id = ? AND purchase_request_id = ?
+                                """)
+                        .params(
+                                submitted ? "RESULT_WAIT" : "CANCELLED",
+                                submitted ? "EXTERNAL_RESULT" : null,
+                                submitted,
+                                access.tenantId(),
+                                id)
+                        .update();
+                recordCancel(
+                        request,
+                        requester,
+                        submitted ? "RESULT_WAIT" : "CANCELLED",
+                        submitted ? "CANCEL_REQUESTED" : "CANCELLED",
+                        reason);
+            }
+            return submitted
+                    ? new Cancelled("RESULT_WAIT", check(request).executionId())
+                    : new Cancelled("CANCELLED", null);
+        });
+    }
+
+    private void recordCancel(
+            Request request, String requester, String to, String action, String reason) {
+        var detail = new LinkedHashMap<String, Object>();
+        detail.put("action", action);
+        if (present(reason)) {
+            detail.put("reason", reason);
+        }
+        UUID id = request.purchaseRequestId();
+        List<Line> activeLines = lines(id, false);
+        if (activeLines.isEmpty()) {
+            records.requestStatus(requester, id, request.status(), to, detail);
+        }
+        for (Line line : activeLines) {
+            records.add(
+                    "STATUS_CHANGED",
+                    "USER",
+                    requester,
+                    line.id(),
+                    "PURCHASE_REQUEST",
+                    id,
+                    request.status(),
+                    to,
+                    detail);
+        }
     }
 
     Submission submission(UUID id) {
@@ -508,7 +641,7 @@ class PrSubmissions {
             Map<Integer, String> refs) {
         tx.executeWithoutResult(status -> {
             Request request = owned(id, requester, true);
-            if (!awaiting(request, executionId)) {
+            if (pending(request, executionId) == null) {
                 return;
             }
             jdbc.sql(
@@ -606,16 +739,28 @@ class PrSubmissions {
             Map<String, Object> detail) {
         tx.executeWithoutResult(status -> {
             Request request = owned(id, requester, true);
-            if (!awaiting(request, executionId)) {
+            Check pending = pending(request, executionId);
+            // 재전송을 시작한 뒤에는 원 제출의 거절만으로 미처리를 확정할 수 없다.
+            if (pending == null || pending.retryCount() > 0) {
                 return;
             }
+            boolean cancelled = request.cancelRequested() && "CORRECTION_WAIT".equals(state);
             jdbc.sql(
                             """
-                            UPDATE venfit.purchase_request SET status = ?, wait_kind = ?, updated_at = now()
+                            UPDATE venfit.purchase_request SET status = ?, wait_kind = ?,
+                                cancelled_at = CASE WHEN ? THEN now() ELSE cancelled_at END, updated_at = now()
                             WHERE tenant_id = ? AND purchase_request_id = ?
                             """)
-                    .params(state, waitKind, access.tenantId(), id)
+                    .params(
+                            cancelled ? "CANCELLED" : state,
+                            cancelled ? null : waitKind,
+                            cancelled,
+                            access.tenantId(),
+                            id)
                     .update();
+            if (cancelled) {
+                recordCancel(request, requester, "CANCELLED", "CANCELLED", null);
+            }
             executions.finish(executionId, result, null, detail);
         });
     }
@@ -629,18 +774,22 @@ class PrSubmissions {
         return check != null && ExecutionStatus.NOT_PROCESSED.name().equals(check.status());
     }
 
-    private boolean awaiting(Request request, UUID executionId) {
+    private Check pending(Request request, UUID executionId) {
         if (!List.of("SUBMITTING", "RESULT_WAIT").contains(request.status())) {
-            return false;
+            return null;
         }
         Check check = check(request);
-        return check != null && executionId.equals(check.executionId());
+        return check != null
+                        && executionId.equals(check.executionId())
+                        && List.of("STARTED", "UNKNOWN").contains(check.status())
+                ? check
+                : null;
     }
 
     private Check check(Request request) {
         return jdbc.sql(
                         """
-                        SELECT execution_id, status, result ->> 'rejectReason' AS reject_reason, last_checked_at
+                        SELECT execution_id, status, result ->> 'rejectReason' AS reject_reason, last_checked_at, retry_count
                         FROM venfit.execution WHERE tenant_id = ? AND action = 'ERP_PR_CREATE'
                           AND target_type = 'PURCHASE_REQUEST' AND target_id = ? AND request_key = ?
                         """)
@@ -655,7 +804,8 @@ class PrSubmissions {
         return jdbc.sql(
                         """
                         SELECT purchase_request_id, status, version, request_key, confirmed_version, confirmed_hash, erp_pr_no, registered_at,
-                            status = 'SUBMITTING' AND COALESCE(confirmed_at < now() - interval '5 minutes', false) AS abandoned
+                            status = 'SUBMITTING' AND COALESCE(confirmed_at < now() - interval '5 minutes', false) AS abandoned,
+                            cancel_requested_at IS NOT NULL AS cancel_requested
                         FROM venfit.purchase_request WHERE tenant_id = ? AND purchase_request_id = ? AND requester_emp_no = ?
                         """
                                 + (lock ? " FOR UPDATE" : ""))
@@ -670,7 +820,7 @@ class PrSubmissions {
                         """
                         SELECT purchase_request_line_id AS id, line_no AS number, line_status AS state, erp_item_code AS item_code,
                             item_name AS name, specs::text, erp_qty AS qty, erp_uom AS unit, requested_delivery_date AS desired_date,
-                            COALESCE(cardinality(missing_fields), 0) + COALESCE(cardinality(reconfirm_fields), 0) > 0 AS incomplete
+                            array_to_string(COALESCE(missing_fields, '{}') || COALESCE(reconfirm_fields, '{}'), ',') AS unanswered
                         FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_id = ? AND closed_at IS NULL ORDER BY line_no
                         """
                                 + (lock ? " FOR UPDATE" : ""))

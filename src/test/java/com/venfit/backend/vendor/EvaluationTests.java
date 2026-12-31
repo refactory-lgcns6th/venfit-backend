@@ -292,6 +292,12 @@ class EvaluationTests extends RfqApiTest {
     }
 
     @Test
+    void aBackslashFollowedByU0000IsOrdinaryText() {
+        assertThat(save(1014, with("reason", "a\\u0000b")).status()).isEqualTo(200);
+        assertThat(value("SELECT reason FROM venfit.eval_candidate")).isEqualTo("a\\u0000b");
+    }
+
+    @Test
     void failedSaveKeepsThePreviousResultAndReview() {
         save(1014, body(1));
         jdbc.sql("UPDATE venfit.eval_run SET fallback_ack_by = 'P20101', fallback_ack_at = now()")
@@ -1219,6 +1225,9 @@ class EvaluationTests extends RfqApiTest {
                 "1014, metaCodes=cert&productModelRef=1, productModelRef",
                 "1014, metaCodes=cert&productModelRef=, productModelRef",
                 "1014, metaCodes=cert&siteRef=site:1, siteRef",
+                "1014, metaCodes=cert&productModelRef=product:042, productModelRef",
+                "1014, metaCodes=cert&productModelRef=listing_item:00, productModelRef",
+                "1014, metaCodes=cert&siteRef=007, siteRef",
                 "7299, metaCodes=cert, -"
             })
     void metaRefusesWrongInput(long vendorId, String query, String field) {

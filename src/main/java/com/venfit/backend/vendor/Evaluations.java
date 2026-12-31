@@ -3,6 +3,7 @@ package com.venfit.backend.vendor;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.NulChars;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqLines;
 import java.time.OffsetDateTime;
@@ -331,9 +332,8 @@ class Evaluations {
             scope(j.appliesTo());
         }
         // PostgreSQL의 글자와 jsonb에는 NUL을 넣을 수 없다
-        String serialized = json.writeValueAsString(e);
-        if (serialized.contains("\\u0000")) {
-            JsonNode body = json.readTree(serialized);
+        JsonNode body = json.valueToTree(e);
+        if (NulChars.in(body)) {
             Set<String> fields = new LinkedHashSet<>();
             nulFields(body, fields, "itemMatch", "judgments");
             nulFields(body.path("itemMatch"), fields);
@@ -349,8 +349,7 @@ class Evaluations {
         var skip = Set.of(nested);
         node.properties()
                 .forEach(property -> {
-                    if (!skip.contains(property.getKey())
-                            && property.getValue().toString().contains("\\u0000")) {
+                    if (!skip.contains(property.getKey()) && NulChars.in(property.getValue())) {
                         fields.add(property.getKey());
                     }
                 });

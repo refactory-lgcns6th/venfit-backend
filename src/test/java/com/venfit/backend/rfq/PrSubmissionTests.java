@@ -461,6 +461,16 @@ class PrSubmissionTests extends RfqApiTest {
                 .isEqualTo("[{\"field\":\"erpItemCode\",\"lineId\":\"" + line + "\"}]");
     }
 
+    @Test
+    void registersLineWhoseItemNeedsNoSpecs() {
+        jdbc.sql("UPDATE venfit.purchase_request_line SET specs = NULL, missing_fields = NULL")
+                .update();
+
+        assertThat(submit(key(), 1).status()).isEqualTo(202);
+
+        assertThat(value("SELECT status FROM venfit.purchase_request")).isEqualTo("REGISTERED");
+    }
+
     /** T-03이 답변 대기로 만든 초안은 최신 버전이면 버전이 아니라 모자란 정보로 거절한다. */
     @Test
     void draftSavedWithUnansweredFieldsIsRefusedForWhatIsMissing() {

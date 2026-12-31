@@ -197,6 +197,7 @@ class MetadataCollections {
                         UPDATE venfit.vendor_refresh_lock v SET is_updating = false, owner_token = NULL, lease_until = NULL, updated_at = now()
                         FROM venfit.collection_call c
                         WHERE c.tenant_id = ? AND c.eval_run_id = ? AND c.call_no = ? AND v.vendor_id = ?
+                          AND v.tenant_id = c.tenant_id AND v.owner_run_id = c.eval_run_id
                           AND v.owner_token = c.request_id AND v.lease_until > clock_timestamp()
                           AND NOT EXISTS (SELECT 1 FROM venfit.eval_collect_item i
                               WHERE i.tenant_id = c.tenant_id AND i.eval_run_id = c.eval_run_id AND i.call_no = c.call_no

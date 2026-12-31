@@ -500,6 +500,17 @@ class MetadataCollectTests extends RfqApiTest {
     }
 
     @Test
+    void lateReleaseKeepsAnotherTenantsClaimWithTheSameKey() {
+        String key = key();
+        collect(key);
+        jdbc.sql("UPDATE venfit.eval_collect_item SET status = 'UNRESOLVED'").update();
+        // 요청 키는 고객사 안에서만 유일하다
+        jdbc.sql("UPDATE venfit.vendor_refresh_lock SET tenant_id = gen_random_uuid()").update();
+        release(1);
+        assertThat(owner(1014)).isEqualTo(dashed(key));
+    }
+
+    @Test
     void finishingReleasesOnlyItsOwnVendors() {
         otherLine();
         String other = key();

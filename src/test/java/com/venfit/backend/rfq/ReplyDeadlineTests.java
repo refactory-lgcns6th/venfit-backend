@@ -18,6 +18,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 /** 회신 기한이 지난 업체(RFQ-06, E-06) */
 class ReplyDeadlineTests extends RfqApiTest {
 
+    private static final String REPLY_ALERTS = "notification WHERE kind = 'REPLY_STATUS'";
+
     @Autowired ReplyCollector collector;
 
     /** 보낸 순서대로 메일 번호가 1, 2다. */
@@ -74,6 +76,106 @@ class ReplyDeadlineTests extends RfqApiTest {
         ADAPTER.failRaw = null;
         collector.collect();
         assertThat(statuses()).containsExactly("REPLIED_NO_QUOTE", "REPLY_WAIT");
+        assertThat(count(REPLY_ALERTS)).isZero();
+    }
+
+    @Test
+    void oneAlertPerRfqDeadlineEvenWhenBothVendorsExpire() {
+        jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = now() - interval '2 minutes'")
+                .update();
+        assertThat(collector.collect()).isTrue();
+        assertThat(collector.collect()).isTrue();
+        assertThat(statuses()).containsExactly("NO_REPLY", "NO_REPLY");
+        assertThat(count(REPLY_ALERTS)).isEqualTo(1);
+        assertThat(
+                        count(
+                                """
+                                notification n JOIN venfit.rfq r ON n.event_id LIKE 'REPLY_STATUS/' || r.rfq_id || '/%'
+                                JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = r.purchase_request_line_id
+                                WHERE n.kind = 'REPLY_STATUS' AND n.status = 'PENDING' AND n.recipient_emp_no = 'P20101'
+                                  AND n.purchase_request_id = l.purchase_request_id
+                                  AND n.target_ref = jsonb_build_object('purchaseRequestLineIds', jsonb_build_array(l.purchase_request_line_id))
+                                  AND n.message = '회신 기한까지 답이 없는 업체가 있습니다.'
+                                """))
+                .isEqualTo(1);
+
+        assertThat(
+                        write(
+                                        "/api/v1/rfqs/"
+                                                + value("SELECT rfq_id FROM venfit.rfq")
+                                                + "/deadline-decisions",
+                                        key(),
+                                        Map.of(
+                                                "action",
+                                                "EXTEND",
+                                                "reason",
+                                                "연휴",
+                                                "rfqVendorIds",
+                                                vendors,
+                                                "newDeadlineAt",
+                                                OffsetDateTime.now().plusDays(3).toString()))
+                                .status())
+                .isEqualTo(200);
+        assertThat(collector.collect()).isTrue();
+        assertThat(statuses()).containsExactly("REPLY_WAIT", "REPLY_WAIT");
+        assertThat(count(REPLY_ALERTS)).isEqualTo(1);
+
+        // 연장된 기한이 지날 때까지 기다리는 대신 두 업체의 기한을 함께 앞당긴다.
+        jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = now() - interval '1 minute'")
+                .update();
+        assertThat(collector.collect()).isTrue();
+        assertThat(statuses()).containsExactly("NO_REPLY", "NO_REPLY");
+        assertThat(count(REPLY_ALERTS)).isEqualTo(2);
+    }
+
+    @Test
+    void aBuyerChangeDoesNotCreateAnotherAlertForTheSameDeadline() {
+        reply("7", "sales@v14.example", null);
+        jdbc.sql("UPDATE venfit.rfq_vendor SET reply_deadline = now() - interval '1 minute'")
+                .update();
+        assertThat(collector.collect()).isTrue();
+        assertThat(statuses()).containsExactly("REPLY_CHECK_WAIT", "NO_REPLY");
+        assertThat(count(REPLY_ALERTS)).isEqualTo(1);
+
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P20102'").update();
+        jdbc.sql("UPDATE venfit.mail_message SET process_status = 'IGNORED' WHERE direction = 'IN'")
+                .update();
+        assertThat(collector.collect()).isTrue();
+        assertThat(statuses()).containsExactly("NO_REPLY", "NO_REPLY");
+        assertThat(count(REPLY_ALERTS)).isEqualTo(1);
+    }
+
+    @Test
+    void noAlertWithoutABuyerOrForADeletedRequest() {
+        jdbc.sql("UPDATE venfit.purchase_request SET deleted_at = now()").update();
+        pass(vendors.get(0));
+        assertThat(collector.collect()).isTrue();
+        assertThat(statuses()).containsExactly("REPLY_WAIT", "REPLY_WAIT");
+        assertThat(count(REPLY_ALERTS)).isZero();
+
+        jdbc.sql("UPDATE venfit.purchase_request SET deleted_at = NULL, buyer_emp_no = NULL")
+                .update();
+        assertThat(collector.collect()).isTrue();
+        assertThat(statuses()).containsExactly("NO_REPLY", "REPLY_WAIT");
+        assertThat(count(REPLY_ALERTS)).isZero();
+    }
+
+    @Test
+    void notificationFailureRollsBackTheTransitionAndAllowsRetry() {
+        pass(vendors.get(0));
+        jdbc.sql(
+                        "ALTER TABLE venfit.notification ADD CONSTRAINT test_reply_alert CHECK (kind <> 'REPLY_STATUS')")
+                .update();
+        try {
+            assertThat(collector.collect()).isFalse();
+            assertThat(statuses()).containsExactly("REPLY_WAIT", "REPLY_WAIT");
+            assertThat(count(REPLY_ALERTS)).isZero();
+        } finally {
+            jdbc.sql("ALTER TABLE venfit.notification DROP CONSTRAINT test_reply_alert").update();
+        }
+        assertThat(collector.collect()).isTrue();
+        assertThat(statuses()).containsExactly("NO_REPLY", "REPLY_WAIT");
+        assertThat(count(REPLY_ALERTS)).isEqualTo(1);
     }
 
     @Test
@@ -81,6 +183,16 @@ class ReplyDeadlineTests extends RfqApiTest {
         reply("7", "sales@v14.example", null);
         collector.collect();
         assertThat(statuses()).containsExactly("REPLY_CHECK_WAIT", "REPLY_WAIT");
+        assertThat(count(REPLY_ALERTS)).isZero();
+        jdbc.sql("UPDATE venfit.mail_message SET process_status = 'IGNORED' WHERE direction = 'IN'")
+                .update();
+        collector.collect();
+        assertThat(statuses()).containsExactly("REPLY_WAIT", "REPLY_WAIT");
+        assertThat(count(REPLY_ALERTS)).isZero();
+        jdbc.sql(
+                        "UPDATE venfit.mail_message SET process_status = 'LINK_WAIT' WHERE direction = 'IN'")
+                .update();
+        collector.collect();
         pass(vendors.get(0));
         collector.collect();
         collector.collect();
@@ -90,7 +202,8 @@ class ReplyDeadlineTests extends RfqApiTest {
                                 "work_record WHERE target_id = '"
                                         + vendors.get(0)
                                         + "' AND kind = 'STATUS_CHANGED'"))
-                .isEqualTo(1);
+                .isEqualTo(3);
+        assertThat(count(REPLY_ALERTS)).isZero();
         jdbc.sql("UPDATE venfit.mail_message SET process_status = 'IGNORED' WHERE direction = 'IN'")
                 .update();
         collector.collect();
@@ -103,10 +216,12 @@ class ReplyDeadlineTests extends RfqApiTest {
         hold("HOLD");
         collector.collect();
         assertThat(statuses()).containsExactly("REPLY_WAIT", "REPLY_WAIT");
+        assertThat(count(REPLY_ALERTS)).isZero();
         hold("RESUME");
         jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now()").update();
         collector.collect();
         assertThat(statuses()).containsExactly("REPLY_WAIT", "REPLY_WAIT");
+        assertThat(count(REPLY_ALERTS)).isZero();
         jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = NULL").update();
         collector.collect();
         assertThat(statuses()).containsExactly("NO_REPLY", "NO_REPLY");

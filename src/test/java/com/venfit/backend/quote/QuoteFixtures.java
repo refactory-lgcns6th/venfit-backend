@@ -3,6 +3,7 @@ package com.venfit.backend.quote;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -15,6 +16,14 @@ final class QuoteFixtures {
     static final UUID LINE = UUID.fromString("10000000-0000-4000-8000-000000000011");
 
     private QuoteFixtures() {}
+
+    static List<String> validationAlerts(JdbcClient jdbc, UUID quoteId) {
+        return jdbc.sql(
+                        "SELECT kind FROM venfit.notification WHERE event_id LIKE 'E-07/%' AND target_ref ->> 'quoteId' = ?")
+                .param(quoteId.toString())
+                .query(String.class)
+                .list();
+    }
 
     record RfqSetup(UUID rfqId, UUID v14, UUID v01, UUID v16) {}
 

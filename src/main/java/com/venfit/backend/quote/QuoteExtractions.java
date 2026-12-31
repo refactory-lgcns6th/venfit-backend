@@ -234,15 +234,19 @@ class QuoteExtractions {
     private void endUnread(Task task, String status, String reason) {
         tx.executeWithoutResult(ignored -> {
             if (end(task, status, reason)) {
-                jdbc.sql(
-                                """
-                                UPDATE venfit.quote SET status = 'EXTRACT_FAILED', convert_status = CASE WHEN md_raw_doc_id IS NULL THEN 'FAILED' ELSE convert_status END,
-                                    updated_at = clock_timestamp()
-                                WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED')
-                                  AND (md_raw_doc_id IS NOT NULL OR ? = 'FAILED')\
-                                """)
-                        .params(task.quoteId(), support.tenantId(), task.rawDocId(), status)
-                        .update();
+                int updated =
+                        jdbc.sql(
+                                        """
+                                        UPDATE venfit.quote SET status = 'EXTRACT_FAILED', convert_status = CASE WHEN md_raw_doc_id IS NULL THEN 'FAILED' ELSE convert_status END,
+                                            updated_at = clock_timestamp()
+                                        WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED')
+                                          AND (md_raw_doc_id IS NOT NULL OR ? = 'FAILED')\
+                                        """)
+                                .params(task.quoteId(), support.tenantId(), task.rawDocId(), status)
+                                .update();
+                if (updated == 1) {
+                    support.notifyValidation(task.quoteId(), support.tenantId());
+                }
             }
         });
     }

@@ -24,11 +24,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.node.ObjectNode;
 
 /** T-12. 웹 탐색 서비스만 가짜다. 주소 확인은 crawler의 시험이 본다. */
 @ExtendWith(OutputCaptureExtension.class)
@@ -183,7 +185,7 @@ class WebFetchTests extends RfqApiTest {
         assertThat(reply.status()).isEqualTo(to);
         assertThat(reply.code()).isEqualTo(expected);
         assertThat(reply.body().path("error").path("details").toString())
-                .isEqualTo(from == 422 ? "[\"url\"]" : "[]");
+                .isEqualTo(from == 422 ? "[{\"field\":\"url\"}]" : "[]");
     }
 
     @ParameterizedTest
@@ -192,6 +194,27 @@ class WebFetchTests extends RfqApiTest {
         status = from;
         answer = body;
         assertThat(fetch().code()).isEqualTo("POLICY_UNAVAILABLE");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"data", "url", "content", "text", "fetchedAt"})
+    void answersWithoutRequiredFieldsAreUnavailable(String missing) {
+        var body = (ObjectNode) json.readTree(answer);
+        if (missing.equals("data")) {
+            body.remove("data");
+        } else {
+            ((ObjectNode) body.get("data")).remove(missing);
+        }
+        answer = body.toString();
+        Reply reply = fetch();
+        assertThat(reply.status()).isEqualTo(503);
+        assertThat(reply.code()).isEqualTo("POLICY_UNAVAILABLE");
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT count(*) FROM venfit.raw_doc WHERE starts_with(document_key, 'web-')")
+                                .query(Integer.class)
+                                .single())
+                .isZero();
     }
 
     @Test

@@ -112,8 +112,74 @@ class ScopeConsentTests {
                                 .query(String.class)
                                 .list())
                 .containsExactly(turn.turnId() + " [\"비밀 교체 작업\"] true");
+        assertThat(specs(turn)).containsExactly("-", "-");
         assertThat(submit(turn, 2).code()).isEqualTo("422 MISSING_REQUIRED");
         assertThat(logs.getAll()).doesNotContain("비밀");
+    }
+
+    @Test
+    void specsAndMissingFieldsAreSavedAndBlockSubmission() {
+        Turn turn =
+                ask(
+                        open(),
+                        """
+                        {"includedLines":[{"rawText":"씰 내경 30","itemName":"씰","requestedQty":2,"requestedUom":"개",
+                           "specs":{"category":["씰"],"specList":[{"specName":" 내경 ","unit":"mm","value":30}]},"missingFields":["specs"]},
+                          {"rawText":"베어링","specs":null,"missingFields":null}],
+                         "excludedServices":["교체"]}\
+                        """);
+
+        Reply agreed = consent(turn, "AGREED");
+
+        assertThat(agreed.status()).isEqualTo(200);
+        assertThat(agreed.data().path("lines").path(0).path("missingFields").toString())
+                .contains("specs");
+        assertThat(specs(turn))
+                .containsExactly(
+                        "{\"category\": [\"씰\"], \"specList\": [{\"unit\": \"mm\", \"value\": 30, \"specName\": \"내경\"}]}",
+                        "-");
+        Reply submitted = submit(turn, 2);
+        assertThat(submitted.code()).isEqualTo("422 MISSING_REQUIRED");
+        assertThat(submitted.body().toString()).contains("specs");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "\"specs\":\"내경 30\"",
+                "\"specs\":{\"specList\":[null]}",
+                "\"specs\":{\"specList\":[{\"value\":1}]}",
+                "\"specs\":{\"specList\":[{\"specName\":\"내경\",\"value\":1},{\"specName\":\" 내경\",\"value\":2}]}",
+                "\"specs\":{\"specList\":[{\"specName\":\"내경\",\"value\":{\"a\":1}}]}",
+                "\"specs\":{\"specList\":[{\"specName\":\"내경\",\"value\":1,\"categorical\":\"A\"}]}",
+                "\"specs\":{\"specList\":[{\"specName\":\"내경\",\"minValue\":2,\"maxValue\":1}]}",
+                "\"specs\":{\"specList\":[{\"specName\":\"내경\",\"unit\":\"mm\"}]}",
+                "\"specs\":{\"category\":[\"씰\\u0000\"]}",
+                "\"missingFields\":\"specs\"",
+                "\"missingFields\":[null]",
+                "\"missingFields\":[\"rawText\"]",
+                "\"itemName\":\"씰\",\"missingFields\":[\"itemName\"]"
+            })
+    void aMalformedSpecOrMissingFieldSavesNothing(String fields) {
+        // 앞의 정상 행도 저장하지 않는다
+        Turn turn =
+                ask(
+                        open(),
+                        "{\"includedLines\":[{\"rawText\":\"베어링\"},{\"rawText\":\"씰\","
+                                + fields
+                                + "}],\"excludedServices\":[\"교체\"]}");
+
+        assertThat(consent(turn, "AGREED").code()).isEqualTo("404 NOT_FOUND");
+        assertThat(lines(turn)).isEmpty();
+        assertThat(draft(turn)).isEqualTo("DRAFTING 1 -");
+    }
+
+    private List<String> specs(Turn turn) {
+        return jdbc.sql(
+                        "SELECT COALESCE(specs::text, '-') FROM venfit.purchase_request_line WHERE purchase_request_id = ?::uuid ORDER BY line_no")
+                .param(turn.draft())
+                .query(String.class)
+                .list();
     }
 
     @Test

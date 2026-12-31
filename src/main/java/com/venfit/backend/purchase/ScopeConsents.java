@@ -2,6 +2,7 @@ package com.venfit.backend.purchase;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.NulChars;
 import com.venfit.backend.purchase.PrDrafts.SaveLine;
 import com.venfit.backend.rfq.RfqLines;
@@ -16,6 +17,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -75,7 +77,28 @@ public class ScopeConsents {
             @NotBlank String rawText,
             String itemName,
             @Positive @Digits(integer = 15, fraction = 3) BigDecimal requestedQty,
-            String requestedUom) {}
+            String requestedUom,
+            @Valid PrDrafts.Specs specs,
+            List<String> missingFields) {
+
+        Included {
+            missingFields = Objects.requireNonNullElse(missingFields, List.of());
+        }
+
+        SaveLine line(int lineNo) {
+            return new SaveLine(
+                    null,
+                    lineNo,
+                    rawText,
+                    itemName,
+                    specs,
+                    requestedQty,
+                    requestedUom,
+                    null,
+                    null,
+                    missingFields);
+        }
+    }
 
     /** excluded_scope의 원소. 턴마다 하나라 같은 동의가 다시 온 것을 알 수 있다. */
     record Agreed(
@@ -151,6 +174,12 @@ public class ScopeConsents {
                 || !validator.validate(asked).isEmpty()) {
             throw RfqLines.notFound();
         }
+        // 품목행을 넣을 때 코드로 거절할 형식도 동의를 처리하기 전에 거른다
+        try {
+            asked.includedLines().forEach(line -> drafts.check(line.line(1)));
+        } catch (ApiException e) {
+            throw RfqLines.notFound();
+        }
         return asked;
     }
 
@@ -165,19 +194,7 @@ public class ScopeConsents {
         var added = new ArrayList<Integer>();
         for (Included line : lines) {
             lineNo++;
-            drafts.add(
-                    id,
-                    new SaveLine(
-                            null,
-                            lineNo,
-                            line.rawText(),
-                            line.itemName(),
-                            null,
-                            line.requestedQty(),
-                            line.requestedUom(),
-                            null,
-                            null,
-                            List.of()));
+            drafts.add(id, line.line(lineNo));
             added.add(lineNo);
         }
         return added;

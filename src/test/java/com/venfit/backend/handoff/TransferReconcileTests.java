@@ -539,6 +539,36 @@ class TransferReconcileTests {
         assertThat(execStatus).isEqualTo("UNKNOWN");
         reconciler.reconcile(draft.draftId());
         assertThat(transferAlerts(draft.draftId())).hasSize(1);
+
+        // 같은 판에서 정정할 업체가 늘면 다시 알리고, 같은 결과를 되풀이하면 알리지 않는다.
+        submissionOverrides.put(
+                "V16", Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_UNAVAILABLE"));
+        reconciler.reconcile(draft.draftId());
+        assertThat(transferAlerts(draft.draftId())).hasSize(2);
+        reconciler.reconcile(draft.draftId());
+        handoffs.rollupStatuses(draft.draftId(), null, null, null, HandoffFixtures.TENANT);
+        assertThat(transferAlerts(draft.draftId())).hasSize(2);
+    }
+
+    /** 이전 판의 대사가 재전송의 응답보다 먼저 끝나도, 응답을 기다리는 접수는 알리지 않는다. */
+    @Test
+    void transferDoesNotAlertWhileAReceiptWaitsForTheResponse() {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        dropOnSend = true;
+        failSubmissions = true;
+        UUID draftId = send(setup, "EXECUTING");
+        jdbc.sql(
+                        "UPDATE venfit.handoff_receipt SET status = CASE WHEN rfq_vendor_id = ? THEN 'PENDING' ELSE 'RECEIVED' END, matched = CASE WHEN rfq_vendor_id = ? THEN NULL ELSE true END")
+                .params(setup.rv16(), setup.rv16())
+                .update();
+        handoffs.rollupStatuses(draftId, null, null, null, HandoffFixtures.TENANT);
+        assertThat(bundleStatus(draftId)).isEqualTo("PARTIAL");
+        assertThat(transferAlerts(draftId)).isEmpty();
+
+        jdbc.sql("UPDATE venfit.handoff_receipt SET status = 'UNKNOWN' WHERE status = 'PENDING'")
+                .update();
+        handoffs.rollupStatuses(draftId, null, null, null, HandoffFixtures.TENANT);
+        assertThat(transferAlerts(draftId)).hasSize(1);
     }
 
     /** 모두 접수되고 대조만 남아 잠깐 PARTIAL을 거쳐도 알리지 않는다. */

@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -53,15 +54,28 @@ public class ItemSearch {
                 lines.append('\n');
             }
         }
+        try {
+            return merge(search(lines.toString(), texts.size() * 2));
+        } catch (RestClientResponseException e) {
+            throw unavailable("HTTP " + e.getStatusCode().value());
+        } catch (RestClientException | JacksonException | IllegalArgumentException e) {
+            // 색인의 값이 숫자나 UUID가 아닐 때도 여기로 온다. 예외 메시지에는 그 값이 있어 종류만 남긴다
+            throw unavailable(e.getClass().getSimpleName());
+        }
+    }
+
+    private static List<Hit> merge(List<JsonNode> responses) {
         var best = new HashMap<Long, Hit>();
-        for (JsonNode found : search(lines.toString(), texts.size() * 2)) {
+        for (JsonNode found : responses) {
             for (JsonNode row : found.path("hits").path("hits")) {
                 JsonNode source = row.path("_source");
-                String term = source.path(TERM_ID).asString(null);
+                JsonNode term = source.path(TERM_ID);
                 var hit =
                         new Hit(
                                 source.required(ITEM_ID).longValue(),
-                                term == null ? null : UUID.fromString(term),
+                                term.isNull() || term.isMissingNode()
+                                        ? null
+                                        : UUID.fromString(term.stringValue()),
                                 row.required("_score").doubleValue());
                 best.merge(hit.itemId(), hit, (a, b) -> a.score() >= b.score() ? a : b);
             }
@@ -83,31 +97,25 @@ public class ItemSearch {
 
     /** 검색 하나라도 실패하거나 일부만 찾았으면 후보가 없는 것처럼 보이지 않게 전체를 실패로 본다. */
     private List<JsonNode> search(String lines, int expected) {
-        try {
-            JsonNode answer = client.search(INDEX, lines.getBytes(StandardCharsets.UTF_8));
-            var found = new ArrayList<JsonNode>();
-            if (answer != null) {
-                answer.path("responses").forEach(found::add);
-            }
-            if (found.size() != expected) {
-                throw unavailable("응답 수가 다름");
-            }
-            for (JsonNode one : found) {
-                if (one.has("error")) {
-                    throw unavailable(one.path("error").path("type").asString("error"));
-                }
-                if (!one.path("hits").path("hits").isArray()
-                        || one.path("timed_out").asBoolean(true)
-                        || one.path("_shards").path("failed").asInt(1) > 0) {
-                    throw unavailable("일부만 찾음");
-                }
-            }
-            return found;
-        } catch (RestClientResponseException e) {
-            throw unavailable("HTTP " + e.getStatusCode().value());
-        } catch (RestClientException e) {
-            throw unavailable(e.getClass().getSimpleName());
+        JsonNode answer = client.search(INDEX, lines.getBytes(StandardCharsets.UTF_8));
+        var found = new ArrayList<JsonNode>();
+        if (answer != null) {
+            answer.path("responses").forEach(found::add);
         }
+        if (found.size() != expected) {
+            throw unavailable("응답 수가 다름");
+        }
+        for (JsonNode one : found) {
+            if (one.has("error")) {
+                throw unavailable(one.path("error").path("type").asString("error"));
+            }
+            if (!one.path("hits").path("hits").isArray()
+                    || one.path("timed_out").asBoolean(true)
+                    || one.path("_shards").path("failed").asInt(1) > 0) {
+                throw unavailable("일부만 찾음");
+            }
+        }
+        return found;
     }
 
     private static ApiException unavailable(String reason) {

@@ -219,6 +219,26 @@ class VendorCandidateTests extends RfqApiTest {
         assertThat(output).contains("상품 검색 실패").doesNotContain("비밀검색어");
     }
 
+    /** 색인의 값이 약속한 형식이 아니다. */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"_score\":1,\"_source\":{\"listing_item_id\":\"비밀값\"}}",
+                "{\"_score\":1,\"_source\":{\"listing_item_id\":7101.5}}",
+                "{\"_score\":1,\"_source\":{\"listing_item_id\":null}}",
+                "{\"_score\":1,\"_source\":{}}",
+                "{\"_score\":1,\"_source\":{\"listing_item_id\":7101,\"term_id\":\"비밀값\"}}",
+                "{\"_score\":1,\"_source\":{\"listing_item_id\":7101,\"term_id\":{}}}",
+                "{\"_score\":\"비밀값\",\"_source\":{\"listing_item_id\":7101}}",
+                "{\"_score\":null,\"_source\":{\"listing_item_id\":7101}}",
+                "{\"_source\":{\"listing_item_id\":7101}}"
+            })
+    void malformedHitsAreUnavailable(String row, CapturedOutput output) {
+        found(hits("7101:1"), hits("").replace("\"hits\":[]", "\"hits\":[" + row + "]"));
+        unavailable();
+        assertThat(output).contains("상품 검색 실패").doesNotContain("비밀값");
+    }
+
     @Test
     void brokenAnswersAreUnavailable() {
         found(hits("7101:1"));

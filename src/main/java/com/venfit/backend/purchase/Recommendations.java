@@ -1,6 +1,7 @@
 package com.venfit.backend.purchase;
 
 import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqLines;
 import com.venfit.backend.rfq.RfqTargets;
 import java.time.OffsetDateTime;
@@ -49,11 +50,34 @@ class Recommendations {
         return find(lineId, null, false);
     }
 
-    /** T-28. 실행을 시작한 직원이 담당자인지는 도구를 부르기 전에 확인했다. */
+    /** T-28. 자동 작업은 요청에 평가 실행을 지정하지 않아도 작업에 연결된 평가만 읽는다. */
     @Transactional
-    Recommendation readForTool(UUID lineId, UUID evalRunId, UUID headerLineId) {
+    Recommendation readForTool(UUID lineId, UUID evalRunId, UUID headerLineId, ToolRun run) {
         RfqLines.requireSameLine(headerLineId, lineId);
-        return find(lineId, evalRunId, true);
+        if (run.automatic()) {
+            evalRunId =
+                    jdbc.sql(
+                                    """
+                                    SELECT e.eval_run_id
+                                    FROM venfit.task_run t JOIN venfit.eval_run e
+                                      ON e.tenant_id = t.tenant_id
+                                      AND e.purchase_request_line_id = t.purchase_request_line_id
+                                      AND e.eval_run_id::text = t.payload ->> 'evalRunId'
+                                    JOIN venfit.purchase_request_line l
+                                      ON l.tenant_id = e.tenant_id AND l.purchase_request_line_id = e.purchase_request_line_id
+                                    WHERE t.tenant_id = :tenant AND t.task_run_id = :task
+                                      AND t.purchase_request_line_id = :line
+                                      AND (:run::uuid IS NULL OR e.eval_run_id = :run::uuid)
+                                    """)
+                            .param("tenant", access.tenantId())
+                            .param("task", run.taskRunId())
+                            .param("line", lineId)
+                            .param("run", evalRunId)
+                            .query(UUID.class)
+                            .optional()
+                            .orElseThrow(RfqLines::notFound);
+        }
+        return find(lineId, evalRunId, !run.automatic());
     }
 
     private Recommendation find(UUID lineId, UUID evalRunId, boolean withPrevious) {

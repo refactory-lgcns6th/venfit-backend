@@ -254,6 +254,17 @@ class AgentTasks {
     private void restart(Start start) {
         UUID next =
                 tx.execute(status -> {
+                    // 보류(Holds)와 같은 순서로 먼저 잠근다. 새 실행을 넣을 때의 외래 키 잠금이 뒤에 오면 서로 기다린다
+                    jdbc.sql(
+                                    "SELECT 1 FROM venfit.purchase_request WHERE purchase_request_id = ? FOR KEY SHARE")
+                            .param(start.purchaseRequestId())
+                            .query(Integer.class)
+                            .single();
+                    jdbc.sql(
+                                    "SELECT 1 FROM venfit.purchase_request_line WHERE purchase_request_line_id = ? FOR KEY SHARE")
+                            .param(start.purchaseRequestLineId())
+                            .query(Integer.class)
+                            .single();
                     int stopped =
                             jdbc.sql(
                                             """

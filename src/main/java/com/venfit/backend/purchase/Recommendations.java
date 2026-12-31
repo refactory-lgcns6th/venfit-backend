@@ -309,7 +309,13 @@ class Recommendations {
                         "RECOMMEND_RERUN",
                         lineId,
                         buyer,
-                        Map.of("evalRunId", evalRunId, "requestHash", hash)));
+                        Map.of(
+                                "evalRunId",
+                                evalRunId,
+                                "requestHash",
+                                hash,
+                                "callsRemaining",
+                                callsRemaining(lineId))));
         return started(lineId, key, hash).orElseThrow();
     }
 
@@ -325,14 +331,21 @@ class Recommendations {
                 .single();
     }
 
-    /** 같은 키로 이미 만든 재추천. 품목행이나 내용이 다르면 거절한다. */
+    private int callsRemaining(UUID lineId) {
+        return jdbc.sql(
+                        "SELECT 3 - meta_agent_calls FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_line_id = ?")
+                .params(access.tenantId(), lineId)
+                .query(Integer.class)
+                .single();
+    }
+
+    /** 같은 키로 이미 만든 재추천. 남은 횟수도 처음 접수할 때의 값이다. 품목행이나 내용이 다르면 거절한다. */
     private Optional<RerunStarted> started(UUID lineId, String key, String hash) {
         return jdbc.sql(
                         """
-                        SELECT t.task_run_id, t.payload ->> 'evalRunId' AS eval_run_id, 3 - l.meta_agent_calls AS remaining,
-                               t.purchase_request_line_id = ? AND t.payload ->> 'requestHash' = ? AS same
-                        FROM venfit.task_run t JOIN venfit.purchase_request_line l USING (tenant_id, purchase_request_line_id)
-                        WHERE t.tenant_id = ? AND t.event_id = ? AND t.task = 'RECOMMEND_RERUN'
+                        SELECT task_run_id, payload ->> 'evalRunId' AS eval_run_id, (payload ->> 'callsRemaining')::int AS remaining,
+                               purchase_request_line_id = ? AND payload ->> 'requestHash' = ? AS same
+                        FROM venfit.task_run WHERE tenant_id = ? AND event_id = ? AND task = 'RECOMMEND_RERUN'
                         """)
                 .params(lineId, hash, access.tenantId(), key)
                 .query((rs, i) -> {

@@ -230,9 +230,11 @@ class RecommendationRerunTests extends RfqApiTest {
         var first = both.get(0).join();
         assertThat(first.status()).isEqualTo(202);
         assertThat(both.get(1).join().data()).isEqualTo(first.data());
-        // 끝난 뒤에 다시 보내도 처음 결과를 준다
+        // 끝난 뒤나 근거 수집 횟수가 바뀐 뒤에 다시 보내도 처음 결과를 준다
         finish(first.data().path("evalRunId").asString(), "DONE", "NONE");
-        jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now()").update();
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = now(), meta_agent_calls = meta_agent_calls + 1")
+                .update();
         assertThat(write(RERUN, key, add("a", true)).data()).isEqualTo(first.data());
         assertThat(write(RERUN, key, add("b", true)).code()).isEqualTo("IDEMPOTENCY_CONFLICT");
         assertThat(count("eval_run")).isEqualTo(2);

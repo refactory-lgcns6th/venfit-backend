@@ -1225,6 +1225,9 @@ class EvaluationTests extends RfqApiTest {
                 "1014, metaCodes=cert&productModelRef=1, productModelRef",
                 "1014, metaCodes=cert&productModelRef=, productModelRef",
                 "1014, metaCodes=cert&siteRef=site:1, siteRef",
+                "1014, metaCodes=cert&productModelRef=product:042, productModelRef",
+                "1014, metaCodes=cert&productModelRef=listing_item:00, productModelRef",
+                "1014, metaCodes=cert&siteRef=007, siteRef",
                 "7299, metaCodes=cert, -"
             })
     void metaRefusesWrongInput(long vendorId, String query, String field) {

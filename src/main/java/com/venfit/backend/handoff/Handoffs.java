@@ -1919,6 +1919,58 @@ public class Handoffs {
                         "UPDATE venfit.draft SET status = 'CORRECTION_WAIT', updated_at = now() WHERE draft_id = ?")
                 .param(committed.draftId())
                 .update();
+        // 재집계(rollupStatuses)와 같은 접수로 알려야 뒤늦은 이전 판 대사가 같은 결과를 다시 알리지 않는다.
+        String context =
+                jdbc.sql("SELECT context::text FROM venfit.draft WHERE draft_id = ?")
+                        .param(committed.draftId())
+                        .query(String.class)
+                        .single();
+        notifyTransferResult(
+                committed.draftId(),
+                tenantId,
+                TransferDrafts.receiptsToSettle(
+                                jdbc, committed.draftId(), support.parseMap(context))
+                        .stream()
+                        .map(TransferDrafts.ReceiptState::receiptId)
+                        .toArray(UUID[]::new));
+    }
+
+    // 이전 접수 건을 대사할 때도 실제로 전송을 시도한 최신 버전으로 묶음 결과를 식별한다. 같은 버전에서 정정할 업체가 바뀌면 새 결과다.
+    private void notifyTransferResult(UUID draftId, UUID tenantId, UUID[] receiptIds) {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.notification (tenant_id, recipient_emp_no, kind, purchase_request_id, target_ref, message, status, event_id)
+                        SELECT p.tenant_id, p.buyer_emp_no, 'HUMAN_REVIEW', p.purchase_request_id,
+                               jsonb_build_object('purchaseRequestLineIds', lines.ids, 'draftId', d.draft_id),
+                               'ERP 전송 결과를 확인해 주세요.', 'PENDING', e.event_id
+                        FROM venfit.draft d
+                        JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = d.purchase_request_line_id
+                        JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
+                        CROSS JOIN LATERAL (
+                            SELECT 'E-10/' || d.draft_id || '/' || d.status || '/' || dv.draft_version_id || '/' || (
+                                       SELECT COALESCE(md5(string_agg(h.handoff_receipt_id || h.status, ',' ORDER BY h.handoff_receipt_id)), '0')
+                                       FROM venfit.handoff_receipt h
+                                       WHERE h.handoff_receipt_id = ANY(?) AND (h.status IN ('REJECTED', 'FAILED') OR h.matched = false)
+                                   ) AS event_id
+                            FROM venfit.draft_version dv
+                            WHERE dv.draft_id = d.draft_id
+                              AND EXISTS (SELECT 1 FROM venfit.handoff_receipt h WHERE h.draft_version_id = dv.draft_version_id)
+                            ORDER BY dv.version_no DESC LIMIT 1
+                        ) e
+                        CROSS JOIN LATERAL (
+                            SELECT jsonb_agg(DISTINCT r.purchase_request_line_id ORDER BY r.purchase_request_line_id) AS ids
+                            FROM venfit.handoff_receipt h
+                            JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = h.rfq_vendor_id
+                            JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+                            WHERE h.handoff_receipt_id = ANY(?) AND h.tenant_id = d.tenant_id
+                        ) lines
+                        WHERE d.draft_id = ? AND d.tenant_id = ? AND p.tenant_id = d.tenant_id
+                          AND p.buyer_emp_no IS NOT NULL AND p.deleted_at IS NULL AND p.status <> 'DELETED'
+                          AND NOT EXISTS (SELECT 1 FROM venfit.notification n WHERE n.tenant_id = p.tenant_id AND n.event_id = e.event_id)
+                        ON CONFLICT DO NOTHING\
+                        """)
+                .params(receiptIds, receiptIds, draftId, tenantId)
+                .update();
     }
 
     private SendOutcome callA07(
@@ -2173,6 +2225,20 @@ public class Handoffs {
                                 "UPDATE venfit.draft SET status = ?, completed_at = NULL, updated_at = now() WHERE draft_id = ?")
                         .params(newDraftStatus, draftId)
                         .update();
+                // 응답을 기다리는 접수가 있거나, 모두 접수되고 대조만 남은 PARTIAL이면 곧 다시 집계하므로 알리지 않는다. 같은 결과의 중복은
+                // event_id가 막는다.
+                if (evalRows.stream().noneMatch(r -> "PENDING".equals(r.status()))
+                        && ("CORRECTION_WAIT".equals(newDraftStatus)
+                                || ("PARTIAL".equals(newDraftStatus)
+                                        && evalRows.stream()
+                                                .anyMatch(r -> !"RECEIVED".equals(r.status()))))) {
+                    notifyTransferResult(
+                            draftId,
+                            tenantId,
+                            evalRows.stream()
+                                    .map(TransferDrafts.ReceiptState::receiptId)
+                                    .toArray(UUID[]::new));
+                }
             }
         }
 

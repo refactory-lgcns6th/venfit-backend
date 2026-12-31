@@ -108,7 +108,14 @@ class HoldTests extends RfqApiTest {
         tasks.startNext();
         var input =
                 json.valueToTree(
-                        Map.of("evalRunId", value("SELECT eval_run_id FROM venfit.eval_run")));
+                        Map.of(
+                                "evalRunId",
+                                value("SELECT eval_run_id FROM venfit.eval_run"),
+                                "itemName",
+                                value(
+                                        "SELECT item_name FROM venfit.purchase_request_line WHERE purchase_request_line_id = '"
+                                                + LINE
+                                                + "'")));
         verify(agent, times(2))
                 .start(
                         run,
@@ -193,7 +200,14 @@ class HoldTests extends RfqApiTest {
         // 새 실행은 resume=false로 시작하고, payload의 resumedFrom은 R-02 input에 포함하지 않는다
         var input =
                 json.valueToTree(
-                        Map.of("evalRunId", value("SELECT eval_run_id FROM venfit.eval_run")));
+                        Map.of(
+                                "evalRunId",
+                                value("SELECT eval_run_id FROM venfit.eval_run"),
+                                "itemName",
+                                value(
+                                        "SELECT item_name FROM venfit.purchase_request_line WHERE purchase_request_line_id = '"
+                                                + LINE
+                                                + "'")));
         tasks.startNext();
         verify(agent)
                 .start(

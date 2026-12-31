@@ -1919,6 +1919,44 @@ public class Handoffs {
                         "UPDATE venfit.draft SET status = 'CORRECTION_WAIT', updated_at = now() WHERE draft_id = ?")
                 .param(committed.draftId())
                 .update();
+        notifyTransferResult(
+                committed.draftId(),
+                tenantId,
+                committed.slots().stream().map(ReceiptSlot::receiptId).toArray(UUID[]::new));
+    }
+
+    // 이전 접수 건을 대사할 때도 실제로 전송을 시도한 최신 버전으로 묶음 결과를 식별한다.
+    private void notifyTransferResult(UUID draftId, UUID tenantId, UUID[] receiptIds) {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.notification (tenant_id, recipient_emp_no, kind, purchase_request_id, target_ref, message, status, event_id)
+                        SELECT p.tenant_id, p.buyer_emp_no, 'HUMAN_REVIEW', p.purchase_request_id,
+                               jsonb_build_object('purchaseRequestLineIds', lines.ids, 'draftId', d.draft_id),
+                               'ERP 전송 결과를 확인해 주세요.', 'PENDING', e.event_id
+                        FROM venfit.draft d
+                        JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = d.purchase_request_line_id
+                        JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
+                        CROSS JOIN LATERAL (
+                            SELECT 'E-10/' || d.draft_id || '/' || d.status || '/' || dv.draft_version_id AS event_id
+                            FROM venfit.draft_version dv
+                            WHERE dv.draft_id = d.draft_id
+                              AND EXISTS (SELECT 1 FROM venfit.handoff_receipt h WHERE h.draft_version_id = dv.draft_version_id)
+                            ORDER BY dv.version_no DESC LIMIT 1
+                        ) e
+                        CROSS JOIN LATERAL (
+                            SELECT jsonb_agg(DISTINCT r.purchase_request_line_id ORDER BY r.purchase_request_line_id) AS ids
+                            FROM venfit.handoff_receipt h
+                            JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = h.rfq_vendor_id
+                            JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+                            WHERE h.handoff_receipt_id = ANY(?) AND h.tenant_id = d.tenant_id
+                        ) lines
+                        WHERE d.draft_id = ? AND d.tenant_id = ? AND p.tenant_id = d.tenant_id
+                          AND p.buyer_emp_no IS NOT NULL AND p.deleted_at IS NULL AND p.status <> 'DELETED'
+                          AND NOT EXISTS (SELECT 1 FROM venfit.notification n WHERE n.tenant_id = p.tenant_id AND n.event_id = e.event_id)
+                        ON CONFLICT DO NOTHING\
+                        """)
+                .params(receiptIds, draftId, tenantId)
+                .update();
     }
 
     private SendOutcome callA07(
@@ -2173,6 +2211,16 @@ public class Handoffs {
                                 "UPDATE venfit.draft SET status = ?, completed_at = NULL, updated_at = now() WHERE draft_id = ?")
                         .params(newDraftStatus, draftId)
                         .update();
+                if (!newDraftStatus.equals(prevDraftStatus)
+                        && ("PARTIAL".equals(newDraftStatus)
+                                || "CORRECTION_WAIT".equals(newDraftStatus))) {
+                    notifyTransferResult(
+                            draftId,
+                            tenantId,
+                            evalRows.stream()
+                                    .map(TransferDrafts.ReceiptState::receiptId)
+                                    .toArray(UUID[]::new));
+                }
             }
         }
 

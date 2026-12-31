@@ -537,6 +537,27 @@ class TransferReconcileTests {
         String execStatus =
                 jdbc.sql("SELECT status FROM venfit.execution").query(String.class).single();
         assertThat(execStatus).isEqualTo("UNKNOWN");
+        reconciler.reconcile(draft.draftId());
+        assertThat(transferAlerts(draft.draftId())).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void transferDoesNotAlertForMissingBuyerOrDeletedRequest(boolean unassigned) {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        dropOnSend = true;
+        failSubmissions = true;
+        UUID draftId = send(setup, "EXECUTING");
+        jdbc.sql(
+                        unassigned
+                                ? "UPDATE venfit.purchase_request SET buyer_emp_no = NULL"
+                                : "UPDATE venfit.purchase_request SET deleted_at = now()")
+                .update();
+        failSubmissions = false;
+        submissionOverrides.put("V16", Map.of("status", "REJECTED"));
+        reconciler.reconcile(draftId);
+        assertThat(bundleStatus(draftId)).isEqualTo("CORRECTION_WAIT");
+        assertThat(transferAlerts(draftId)).isEmpty();
     }
 
     @Test
@@ -797,6 +818,32 @@ class TransferReconcileTests {
                                 .query(Integer.class)
                                 .single())
                 .isEqualTo(3);
+        assertThat(transferAlerts(draft.draftId())).isEmpty();
+
+        UUID otherLine =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, line_status)
+                                SELECT tenant_id, purchase_request_id, 2, raw_text, line_status FROM venfit.purchase_request_line
+                                WHERE purchase_request_line_id = ? RETURNING purchase_request_line_id
+                                """)
+                        .param(HandoffFixtures.LINE)
+                        .query(UUID.class)
+                        .single();
+        UUID otherRfq =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, created_by, status)
+                                SELECT r.tenant_id, ?, r.rfq_type, r.snapshot, r.reply_deadline, r.created_by, r.status
+                                FROM venfit.rfq r JOIN venfit.rfq_vendor v ON v.rfq_id = r.rfq_id
+                                WHERE v.rfq_vendor_id = ? RETURNING rfq_id
+                                """)
+                        .params(otherLine, setup.rv16())
+                        .query(UUID.class)
+                        .single();
+        jdbc.sql("UPDATE venfit.rfq_vendor SET rfq_id = ? WHERE rfq_vendor_id = ?")
+                .params(otherRfq, setup.rv16())
+                .update();
 
         // V16은 NOT_FOUND -> UNKNOWN 유지, 재전송(A-07) 절대 없음. ADMIN은 담당 아니어도 호출 가능.
         failSubmissions = false;
@@ -814,6 +861,20 @@ class TransferReconcileTests {
                 .andExpect(jsonPath("$.data.receipts.length()").value(3));
         assertThat(sendCalls.get()).isEqualTo(1);
         assertThat(submissionTokens).containsOnly("token-VENFIT_COMM"); // 관리자는 조회 전용 계정
+        var alert = transferAlerts(draft.draftId()).getFirst();
+        assertThat(alert)
+                .containsEntry("kind", "HUMAN_REVIEW")
+                .containsEntry("recipient_emp_no", "P20101")
+                .containsEntry("status", "PENDING");
+        assertThat(
+                        json.readTree(alert.get("target_ref").toString())
+                                .path("purchaseRequestLineIds")
+                                .valueStream()
+                                .map(JsonNode::asString)
+                                .toList())
+                .containsExactlyInAnyOrder(HandoffFixtures.LINE.toString(), otherLine.toString());
+        reconciler.reconcile(draft.draftId());
+        assertThat(transferAlerts(draft.draftId())).hasSize(1);
 
         // V16 정상 접수 복구 -> OPERATOR가 호출해 DONE으로 전환
         submissionOverrides.clear();
@@ -839,6 +900,7 @@ class TransferReconcileTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("DONE"));
         assertThat(submissionTokens).hasSize(callsBeforeRepeat);
+        assertThat(transferAlerts(draft.draftId())).hasSize(1);
 
         // Idempotency-Key 누락·공백 -> 422
         mvc.perform(post("/api/v1/erp-transfers/{draftId}/reconcile", draft.draftId()))
@@ -1689,11 +1751,17 @@ class TransferReconcileTests {
         submissionOverrides.put(
                 "V16", Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_UNAVAILABLE"));
         UUID draftId = send(setup, "CORRECTION_WAIT");
+        assertThat(transferAlerts(draftId))
+                .filteredOn(alert -> "CORRECTION_WAIT".equals(alert.get("result_status")))
+                .hasSize(1);
         submissionOverrides.put(
                 "V01", Map.of("status", "REJECTED", "rejectReason", "SUPPLIER_UNAVAILABLE"));
         assertThat(exclude(draftId, setup.rv16())).hasSize(1);
         assertThat(approve(draftId, "55555555555555555555555555555555"))
                 .isEqualTo("CORRECTION_WAIT");
+        assertThat(transferAlerts(draftId))
+                .filteredOn(alert -> "CORRECTION_WAIT".equals(alert.get("result_status")))
+                .hasSize(2);
 
         assertThat(exclude(draftId, setup.rv16(), setup.rv01())).isEmpty();
         assertThat(bundleStatus(draftId)).isEqualTo("APPROVAL_WAIT");
@@ -2586,6 +2654,19 @@ class TransferReconcileTests {
                 .param(draftId)
                 .query()
                 .singleRow();
+    }
+
+    private List<Map<String, Object>> transferAlerts(UUID draftId) {
+        return jdbc.sql(
+                        """
+                        SELECT kind, recipient_emp_no, status, target_ref::text AS target_ref,
+                               split_part(event_id, '/', 3) AS result_status
+                        FROM venfit.notification
+                        WHERE event_id LIKE 'E-10/%' AND target_ref ->> 'draftId' = ?
+                        """)
+                .param(draftId.toString())
+                .query()
+                .listOfRows();
     }
 
     private String bundleStatus(UUID draftId) {

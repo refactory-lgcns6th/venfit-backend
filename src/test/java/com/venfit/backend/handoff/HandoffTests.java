@@ -1311,6 +1311,16 @@ class HandoffTests {
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.data.status").value("CORRECTION_WAIT"));
         assertThat(sendCalls.get()).isZero();
+        assertThat(
+                        jdbc.sql(
+                                        """
+                                        SELECT count(*) FROM venfit.notification
+                                        WHERE event_id LIKE 'E-10/%' AND kind = 'HUMAN_REVIEW' AND target_ref ->> 'draftId' = ?
+                                        """)
+                                .param(draft.draftId().toString())
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(1);
     }
 
     @Test

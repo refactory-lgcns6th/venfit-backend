@@ -308,7 +308,15 @@ class EvaluationTests extends RfqApiTest {
                 .isEqualTo("EVIDENCE_REQUIRED");
         assertThat(save(1014, with("reasonEvidenceIds", List.of())).code())
                 .isEqualTo("EVIDENCE_REQUIRED");
-        assertThat(save(1014, with("reason", "a\u0000b")).code()).isEqualTo("VALIDATION_FAILED");
+        var nulReason = save(1014, with("reason", "a\u0000b"));
+        assertThat(nulReason.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(nulReason.body().at("/error/details").toString())
+                .isEqualTo("[{\"field\":\"reason\"}]");
+        unproven.put("evidenceIds", List.of("a\u0000b"));
+        var nulEvidence = save(1014, with("judgments", List.of(unproven)));
+        assertThat(nulEvidence.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(nulEvidence.body().at("/error/details").toString())
+                .isEqualTo("[{\"field\":\"evidenceIds\"}]");
         assertThat(save(1014, with("rank", null)).code()).isEqualTo("VALIDATION_FAILED");
 
         // 후보와 근거를 바꾼 뒤 판정을 넣다가 실패해도 모두 되돌린다
@@ -523,7 +531,10 @@ class EvaluationTests extends RfqApiTest {
                 .startsWith("EXCLUDED/REQUIRED_UNMET");
         assertThat(saved(1014, with("judgments", List.of())))
                 .startsWith("EXCLUDED/REQUIRED_UNKNOWN");
-        assertThat(save(1014, with("status", "EXCLUDED")).code()).isEqualTo("VALIDATION_FAILED");
+        var excluded = save(1014, with("status", "EXCLUDED"));
+        assertThat(excluded.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(excluded.body().at("/error/details").toString())
+                .isEqualTo("[{\"field\":\"status\"}]");
     }
 
     /** 품목 7200과 7201은 서로 다른 모델이다. 두 번째 필수 판정의 모델과 필수 여부만 바꾼다. */

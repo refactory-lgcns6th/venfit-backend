@@ -6,6 +6,7 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.LineInput;
 import com.venfit.backend.common.NulChars;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqLines;
@@ -107,7 +108,8 @@ public class PrDrafts {
             String requestedUom,
             LocalDate requestedDeliveryDate,
             UUID termId,
-            @NotNull List<String> missingFields) {}
+            @NotNull List<String> missingFields)
+            implements LineInput {}
 
     record Specs(List<String> category, List<@NotNull @Valid Spec> specList) {}
 

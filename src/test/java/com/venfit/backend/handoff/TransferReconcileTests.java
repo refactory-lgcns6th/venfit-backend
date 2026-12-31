@@ -2000,6 +2000,40 @@ class TransferReconcileTests {
                 .isEqualTo("DONE");
     }
 
+    /** 일부 업체만 확인돼 실행이 UNKNOWN이 돼도, 응답을 저장하지 못한 업체를 다시 확인하고 결과를 알린다. */
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void pendingReceiptOfAnUnknownExecutionIsReconciled(boolean background) {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        dropOnSend = true;
+        failSubmissions = true;
+        UUID draftId = send(setup, "EXECUTING");
+        failSubmissions = false;
+        jdbc.sql(
+                        "UPDATE venfit.handoff_receipt SET status = CASE WHEN rfq_vendor_id = ? THEN 'PENDING' ELSE 'REJECTED' END, updated_at = now() - interval '31 seconds'")
+                .param(setup.rv16())
+                .update();
+        jdbc.sql(
+                        "UPDATE venfit.execution SET status = 'UNKNOWN', started_at = now() - interval '6 minutes'")
+                .update();
+        handoffs.rollupStatuses(draftId, null, null, null, HandoffFixtures.TENANT);
+        assertThat(transferAlerts(draftId)).isEmpty();
+
+        if (background) {
+            reconciler.reconcilePending();
+        } else {
+            reconciler.reconcile(draftId);
+        }
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT status FROM venfit.handoff_receipt WHERE rfq_vendor_id = ?")
+                                .param(setup.rv16())
+                                .query(String.class)
+                                .single())
+                .isEqualTo("RECEIVED");
+        assertThat(transferAlerts(draftId)).hasSize(1);
+    }
+
     private UUID send(HandoffFixtures.ReadySetup setup, String expected) {
         var v1 =
                 transferDrafts.prepareForTool(

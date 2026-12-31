@@ -1919,10 +1919,20 @@ public class Handoffs {
                         "UPDATE venfit.draft SET status = 'CORRECTION_WAIT', updated_at = now() WHERE draft_id = ?")
                 .param(committed.draftId())
                 .update();
+        // 재집계(rollupStatuses)와 같은 접수로 알려야 뒤늦은 이전 판 대사가 같은 결과를 다시 알리지 않는다.
+        String context =
+                jdbc.sql("SELECT context::text FROM venfit.draft WHERE draft_id = ?")
+                        .param(committed.draftId())
+                        .query(String.class)
+                        .single();
         notifyTransferResult(
                 committed.draftId(),
                 tenantId,
-                committed.slots().stream().map(ReceiptSlot::receiptId).toArray(UUID[]::new));
+                TransferDrafts.receiptsToSettle(
+                                jdbc, committed.draftId(), support.parseMap(context))
+                        .stream()
+                        .map(TransferDrafts.ReceiptState::receiptId)
+                        .toArray(UUID[]::new));
     }
 
     // 이전 접수 건을 대사할 때도 실제로 전송을 시도한 최신 버전으로 묶음 결과를 식별한다. 같은 버전에서 정정할 업체가 바뀌면 새 결과다.

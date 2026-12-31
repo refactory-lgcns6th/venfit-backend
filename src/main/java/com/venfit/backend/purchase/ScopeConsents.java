@@ -109,7 +109,6 @@ public class ScopeConsents {
     /** event는 그 턴에 저장된 scope.consent.required다. 이미 동의한 턴이면 무엇을 보내도 처음 만든 초안을 돌려준다. */
     @Transactional
     public Result answer(UUID id, UUID turnId, Consent consent, String event) {
-        Asked asked = asked(event);
         String requester = access.currentUser().empNo();
         // 같은 동의가 동시에 와도 한 번만 넣도록 기록을 읽기 전에 잠근다
         Request request =
@@ -132,6 +131,7 @@ public class ScopeConsents {
         if (before != null) {
             return result(id, request.version(), request.status(), before.lineNos());
         }
+        Asked asked = asked(event);
         if (consent == Consent.DECLINED) {
             return new Result(Consent.DECLINED, null, null, List.of(), null);
         }

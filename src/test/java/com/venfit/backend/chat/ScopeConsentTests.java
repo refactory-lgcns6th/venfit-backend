@@ -215,6 +215,22 @@ class ScopeConsentTests {
         assertThat(lines(turn)).hasSize(2);
     }
 
+    /** 저장된 질문이 지금 기준에 맞지 않아도 이미 한 동의는 처음 결과를 돌려준다. */
+    @Test
+    void sendingAgainDoesNotCheckTheQuestionAgain() {
+        Turn turn = ask(open(), ASKED);
+        Reply first = consent(turn, "AGREED");
+        int changed =
+                jdbc.sql(
+                                "UPDATE venfit.chat_message SET ui_payload = replace(ui_payload::text, 'rawText', 'oldText')::jsonb WHERE turn_id = ?::uuid AND ui_payload::text LIKE '%rawText%'")
+                        .param(turn.turnId())
+                        .update();
+        assertThat(changed).isEqualTo(1);
+
+        assertThat(consent(turn, "AGREED").body()).isEqualTo(first.body());
+        assertThat(lines(turn)).hasSize(2);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"SUBMITTING", "CANCELLED"})
     void aDraftThatCanNoLongerChangeTakesNoConsent(String status) {

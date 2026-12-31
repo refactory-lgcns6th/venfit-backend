@@ -22,6 +22,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -88,6 +89,32 @@ class PrDraftsTests {
                                 .query(Integer.class)
                                 .single())
                 .isZero();
+    }
+
+    /** 모자란 항목을 어느 행의 것인지와 함께 알린다. 품목코드가 없는 행에 이미 답한 수량은 넣지 않는다. */
+    @Test
+    void refusedSubmissionListsEveryMissingFieldOfEachLine() throws Exception {
+        save(1, BOLT, VALVE);
+        var refused = json.readTree(submitted(2).getContentAsString()).path("error");
+        assertThat(refused.path("code").asString()).isEqualTo("MISSING_REQUIRED");
+        assertThat(refused.path("details").valueStream())
+                .extracting(
+                        d -> lineNo(d.path("lineId").asString()) + " " + d.path("field").asString())
+                .containsExactly(
+                        "1 erpItemCode",
+                        "2 specs",
+                        "2 requestedQty",
+                        "2 requestedUom",
+                        "2 requestedDeliveryDate",
+                        "2 erpItemCode");
+    }
+
+    private int lineNo(String id) {
+        return jdbc.sql(
+                        "SELECT line_no FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid")
+                .param(id)
+                .query(Integer.class)
+                .single();
     }
 
     @Test
@@ -979,19 +1006,8 @@ class PrDraftsTests {
 
     /** U-017. 상태 코드와 오류 코드. */
     private String submit(int version) {
-        CurrentUser before = TempCommon.user;
-        TempCommon.user = new CurrentUser("M20101", Set.of(CurrentUser.Role.REQUESTER));
         try {
-            var response =
-                    mvc.perform(
-                                    post("/api/v1/purchase-requests/" + draft + "/submit")
-                                            .header(
-                                                    "Idempotency-Key",
-                                                    UUID.randomUUID().toString().replace("-", ""))
-                                            .contentType("application/json")
-                                            .content("{\"confirmedVersionNo\":" + version + "}"))
-                            .andReturn()
-                            .getResponse();
+            var response = submitted(version);
             return response.getStatus()
                     + " "
                     + json.readTree(response.getContentAsString())
@@ -1000,6 +1016,22 @@ class PrDraftsTests {
                             .asString();
         } catch (Exception e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    private MockHttpServletResponse submitted(int version) throws Exception {
+        CurrentUser before = TempCommon.user;
+        TempCommon.user = new CurrentUser("M20101", Set.of(CurrentUser.Role.REQUESTER));
+        try {
+            return mvc.perform(
+                            post("/api/v1/purchase-requests/" + draft + "/submit")
+                                    .header(
+                                            "Idempotency-Key",
+                                            UUID.randomUUID().toString().replace("-", ""))
+                                    .contentType("application/json")
+                                    .content("{\"confirmedVersionNo\":" + version + "}"))
+                    .andReturn()
+                    .getResponse();
         } finally {
             TempCommon.user = before;
         }

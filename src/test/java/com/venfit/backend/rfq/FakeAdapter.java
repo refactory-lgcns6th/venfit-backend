@@ -107,6 +107,9 @@ public class FakeAdapter {
     volatile Runnable duringRaw;
     volatile Runnable duringPr;
 
+    /** A-02와 A-04를 처리하기 전에 부른다. */
+    volatile Runnable beforePr;
+
     /** A-06의 records. DOWN이면 조회 실패, RESTRICTED면 거래 제한, 404면 어댑터가 업체를 찾지 못함 */
     public volatile String trades;
 
@@ -114,6 +117,16 @@ public class FakeAdapter {
     public volatile String tradeQuery;
 
     public volatile String orderUnit;
+
+    /** A-01의 data. null이면 orderUnit으로 만든 품목 하나, "403 코드"처럼 적으면 오류 */
+    public volatile String items;
+
+    /** 마지막 A-01의 검색 조건 */
+    public volatile String itemQuery;
+
+    /** A-01에 답하기 전에 부른다. */
+    public volatile Runnable duringItems;
+
     private final HttpServer server;
 
     FakeAdapter() {
@@ -170,9 +183,13 @@ public class FakeAdapter {
         forbidden.clear();
         duringRaw = null;
         duringPr = null;
+        beforePr = null;
         trades = "";
         tradeQuery = null;
         orderUnit = "EA";
+        items = null;
+        itemQuery = null;
+        duringItems = null;
     }
 
     public List<Call> sends() {
@@ -199,11 +216,21 @@ public class FakeAdapter {
                         body));
         String last = path.substring(path.lastIndexOf('/') + 1);
         if (path.equals("/erp/v1/items")) {
+            itemQuery = ex.getRequestURI().getQuery();
+            if (duringItems != null) {
+                duringItems.run();
+            }
+            if (items != null && !items.startsWith("{")) {
+                error(ex, Integer.parseInt(items.substring(0, 3)), items.substring(4));
+                return;
+            }
             data(
                     ex,
-                    "{\"result\":\"SINGLE\",\"items\":[{\"itemCode\":\"MAT-100110\",\"orderUnit\":\""
-                            + orderUnit
-                            + "\"}]}");
+                    items != null
+                            ? items
+                            : "{\"result\":\"SINGLE\",\"items\":[{\"itemCode\":\"MAT-100110\",\"orderUnit\":\""
+                                    + orderUnit
+                                    + "\"}]}");
         } else if (last.equals("transactions")) {
             tradeQuery = ex.getRequestURI().getQuery();
             if (forbidden.contains(
@@ -231,6 +258,9 @@ public class FakeAdapter {
         } else if (path.equals("/erp/v1/submissions")) {
             data(ex, submissionsJson);
         } else if (path.equals("/erp/v1/purchase-requests")) {
+            if (beforePr != null) {
+                beforePr.run();
+            }
             if (forbidden.contains(
                     ex.getRequestHeaders().getFirst("X-ERP-Access-Token").replace("token-", ""))) {
                 error(ex, 403, "ERP_FORBIDDEN");

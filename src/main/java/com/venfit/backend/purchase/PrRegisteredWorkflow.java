@@ -25,6 +25,14 @@ class PrRegisteredWorkflow {
 
     private static final Logger log = LoggerFactory.getLogger(PrRegisteredWorkflow.class);
 
+    /** 업체마다 같은 참고 조건(U-040). 여러 자료를 함께 보므로 항목 코드가 없다. */
+    private static final String BASE_CRITERIA =
+            """
+            [{"key": "CAPABILITY", "area": "CAPABILITY", "source": "BASE", "text": "기술·공급 역량", "importance": "REFERENCE"},
+             {"key": "STABILITY", "area": "STABILITY", "source": "BASE", "text": "기업 안정성", "importance": "REFERENCE"},
+             {"key": "TRADE_FIT", "area": "TRADE_FIT", "source": "BASE", "text": "거래 적합성", "importance": "REFERENCE"}]
+            """;
+
     private final Access access;
     private final JdbcClient jdbc;
     private final Tasks tasks;
@@ -250,10 +258,19 @@ class PrRegisteredWorkflow {
                                 jdbc.sql(
                                                 """
                                                 INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, request_key, status, criteria)
-                                                VALUES (?, ?, 'PR_REGISTERED', ?, 'CANDIDATE_LOOKUP', '[]'::jsonb)
+                                                SELECT l.tenant_id, l.purchase_request_line_id, 'PR_REGISTERED', ?, 'CANDIDATE_LOOKUP',
+                                                    COALESCE((SELECT jsonb_agg(jsonb_build_object('key', 'SPEC_' || n, 'area', 'ITEM_FIT', 'source', 'PR_EXTRA',
+                                                            'meta_code', 'product_spec', 'importance', 'REQUIRED', 'value', spec) ORDER BY n)
+                                                        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(l.specs -> 'specList') = 'array' THEN l.specs -> 'specList'
+                                                            WHEN jsonb_typeof(l.specs) = 'array' THEN l.specs ELSE '[]' END) WITH ORDINALITY AS s (spec, n)), '[]') || ?::jsonb
+                                                FROM venfit.purchase_request_line l WHERE l.tenant_id = ? AND l.purchase_request_line_id = ?
                                                 RETURNING eval_run_id AS id, request_key AS key, status
                                                 """)
-                                        .params(tenant, line.id(), event.eventId().toString())
+                                        .params(
+                                                event.eventId().toString(),
+                                                BASE_CRITERIA,
+                                                tenant,
+                                                line.id())
                                         .query(Evaluation.class)
                                         .single());
         // task_run의 고유 키는 event_id와 task라서 행별 실행은 원 사건과 품목행을 함께 쓴다.

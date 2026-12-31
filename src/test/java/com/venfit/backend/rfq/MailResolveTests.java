@@ -243,9 +243,37 @@ class MailResolveTests extends RfqApiTest {
     void theNumberOfAnotherUnknownMailIsRefused() {
         var vendors = request(1014L, 1001L);
         ADAPTER.send = "UNKNOWN";
-        unknown(draft(vendors.getFirst(), "견적 요청"));
-        String execution = lost(draft(vendors.getLast(), "견적 요청"));
-        assertThat(resolve(execution, key(), sent("1")).code()).isEqualTo("VALIDATION_FAILED");
+        String other = unknown(draft(vendors.getFirst(), "견적 요청"));
+        ADAPTER.send = "DROP";
+        String execution = unknown(draft(vendors.getLast(), "견적 요청"));
+        String requestKey =
+                jdbc.sql("SELECT request_key FROM venfit.execution WHERE execution_id = ?::uuid")
+                        .param(execution)
+                        .query(String.class)
+                        .single();
+        ADAPTER.mailKey = requestKey;
+        var entered = resolve(execution, key(), sent("1"));
+        assertThat(entered.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(entered.body().at("/error/details").toString())
+                .isEqualTo("[{\"field\":\"messageId\"}]");
+        jdbc.sql("UPDATE venfit.execution SET external_ref = '1' WHERE execution_id = ?::uuid")
+                .param(execution)
+                .update();
+        for (var body : List.of(NOT_SENT, sent("7"))) {
+            var stored = resolve(execution, key(), body);
+            assertThat(stored.code()).isEqualTo("VALIDATION_FAILED");
+            assertThat(stored.body().at("/error/details").toString()).isEqualTo("[]");
+        }
+        jdbc.sql("UPDATE venfit.execution SET external_ref = NULL WHERE execution_id = ?::uuid")
+                .param(execution)
+                .update();
+        jdbc.sql("UPDATE venfit.execution SET external_ref = ? WHERE execution_id = ?::uuid")
+                .params(requestKey, other)
+                .update();
+        ADAPTER.dodam = true;
+        var lookedUp = resolve(execution, key(), NOT_SENT);
+        assertThat(lookedUp.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(lookedUp.body().at("/error/details").toString()).isEqualTo("[]");
         assertThat(count("execution WHERE status = 'UNKNOWN'")).isEqualTo(2);
     }
 

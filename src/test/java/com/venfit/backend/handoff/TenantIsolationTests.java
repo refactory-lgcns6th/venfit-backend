@@ -56,7 +56,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     "POST /api/v1/admin/mirror/syncs",
                     "POST /api/v1/admin/signal-permission",
                     "POST /api/v1/auth/logout",
-                    "POST /tools/v1/legal/search"); // 모든 고객사가 함께 쓰는 조문
+                    "POST /tools/v1/legal/search", // 모든 고객사가 함께 쓰는 조문
+                    "POST /tools/v1/web/fetch"); // 공개 웹 페이지
 
     static final String NOTIFICATION_STREAM = "GET /api/v1/notifications/stream";
 
@@ -103,6 +104,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 line + "/erp-transfers",
                 "{'quoteComparisonId':'{finalReviewId}','rfqVendorId':'{rfqVendorId}','selectionReason':'시험','draftId':'{transferId}','versionNo':1,'approvedPayloadHash':'h'}");
+        BODIES.put(line + "/evidence-requests", "{'targets':[]}");
         BODIES.put("/api/v1/erp-transfers/{draftId}", "{'excluded':[]}");
         BODIES.put("/api/v1/erp-transfers/{draftId}/approve", version + "}");
         BODIES.put("/api/v1/erp-transfers/{draftId}/revoke", "{'reason':'시험'}");
@@ -153,6 +155,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 toolLine + "/final-reviews",
                 "{'basisQuoteComparisonId':'{quoteComparisonId}','explanations':[]}");
         BODIES.put(
+                line + "/recommendation/rerun", "{'conditions':[{'text':'시험','isRequired':true}]}");
+        BODIES.put(
                 line + "/rfq-target-choices",
                 "{'vendorId':1014,'action':'SELECTED','evalCandidateId':'10000000-0000-4000-8000-000000000031'}");
         BODIES.put(
@@ -175,6 +179,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 "/api/v1/received-messages/{mailMessageId}/candidate-exclusions",
                 "{'rfqVendorId':'{rfqVendorId}','reason':'시험'}");
+        BODIES.put(
+                "/tools/v1/metadata/collect",
+                "{'purchaseRequestLineId':'{purchaseRequestLineId}','targets':[{'vendorId':1014,'metaCodes':['product_spec']}],'triggerKind':'AUTO'}");
         BODIES.put(
                 "/tools/v1/mail-drafts",
                 "{'kind':'RFQ_MAIL','rfqVendorId':'{rfqVendorId}','subject':'제목','body':'본문'}");
@@ -432,6 +439,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                         || api.equals("/tools/v1/sessions")
                         || api.endsWith("/draft")
                         || api.contains("/purchase-requests/{purchaseRequestId}/lines/")
+                        || api.endsWith("/cancel")
                         || api.endsWith("/submit")
                         || api.endsWith("/submission");
         String runKey =

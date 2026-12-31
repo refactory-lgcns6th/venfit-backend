@@ -107,18 +107,23 @@ public class TransferDrafts {
             throw new ApiException(ErrorCode.VERSION_MISMATCH, "If-Match 해시가 비어 있습니다.");
         }
         if (req == null || req.excluded() == null) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "excluded 목록이 필요합니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "excluded 목록이 필요합니다.", List.of("excluded"));
         }
         Map<UUID, String> buyerExcluded = new LinkedHashMap<>();
         for (BuyerExclusion item : req.excluded()) {
             if (item == null || item.rfqVendorId() == null) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "제외 대상 업체 ID가 누락되었습니다.");
+                throw new ApiException(
+                        ErrorCode.VALIDATION_FAILED,
+                        "제외 대상 업체 ID가 누락되었습니다.",
+                        List.of("rfqVendorId"));
             }
             if (item.reason() == null || item.reason().isBlank()) {
                 throw new ApiException(ErrorCode.REASON_REQUIRED, "제외 사유가 필요합니다.");
             }
             if (buyerExcluded.putIfAbsent(item.rfqVendorId(), item.reason().trim()) != null) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "같은 업체가 중복 지정되었습니다.");
+                throw new ApiException(
+                        ErrorCode.VALIDATION_FAILED, "같은 업체가 중복 지정되었습니다.", List.of("rfqVendorId"));
             }
         }
 
@@ -178,7 +183,10 @@ public class TransferDrafts {
         Set<UUID> seen = new HashSet<>();
         for (UUID id : req.rfqVendorIds()) {
             if (id == null || !seen.add(id)) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "업체 목록이 올바르지 않거나 중복되었습니다.");
+                throw new ApiException(
+                        ErrorCode.VALIDATION_FAILED,
+                        "업체 목록이 올바르지 않거나 중복되었습니다.",
+                        List.of("rfqVendorIds"));
             }
         }
 
@@ -1070,7 +1078,8 @@ public class TransferDrafts {
         }
         for (UUID excludedId : buyerExcluded.keySet()) {
             if (!lineVendorIds.contains(excludedId)) {
-                throw new ApiException(ErrorCode.VALIDATION_FAILED, "이 견적요청의 업체가 아닙니다.");
+                throw new ApiException(
+                        ErrorCode.VALIDATION_FAILED, "이 견적요청의 업체가 아닙니다.", List.of("rfqVendorId"));
             }
         }
 

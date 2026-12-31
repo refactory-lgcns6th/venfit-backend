@@ -402,7 +402,7 @@ class NegotiationTargets {
                 && request.targetDeliveryDate() == null
                 && request.targetLeadDays() == null
                 && request.note() == null) {
-            throw invalid("바꿀 값을 입력해 주세요.", "targetAmount");
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "바꿀 값을 입력해 주세요.");
         }
         Line line = lines.lock(lineId);
         Target base = target(request.baseDraftVersionId());

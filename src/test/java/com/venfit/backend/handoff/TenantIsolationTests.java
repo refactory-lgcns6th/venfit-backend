@@ -65,12 +65,13 @@ abstract class TenantIsolationTests extends RfqApiTest {
     static final Set<String> NO_ROLE =
             Set.of("GET /api/v1/auth/login", "POST /api/v1/auth/logout", "GET /api/v1/me");
 
-    /** 시험에 없는 ERP와 에이전트를 부르는 곳까지 가서 503이 나는 API. 다른 API의 503은 실패다. */
+    /** 시험에 없는 ERP와 에이전트, 검색 서버를 부르는 곳까지 가서 503이 나는 API. 다른 API의 503은 실패다. */
     private static final Set<String> NEEDS_SERVER =
             Set.of(
                     "POST /api/v1/chat/sessions/{conversationId}/messages",
                     "POST /api/v1/erp-transfers/{draftId}/receipts/{handoffReceiptId}/resolve",
-                    "POST /tools/v1/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-drafts");
+                    "POST /tools/v1/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-drafts",
+                    "POST /tools/v1/vendors/candidates");
 
     /** T-13. 진행 중인 평가와 그 평가를 맡은 추천 실행으로 부른다. */
     private static final String SAVE_EVALUATION =
@@ -182,6 +183,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 "/tools/v1/metadata/collect",
                 "{'purchaseRequestLineId':'{purchaseRequestLineId}','targets':[{'vendorId':1014,'metaCodes':['product_spec']}],'triggerKind':'AUTO'}");
+        BODIES.put(
+                "/tools/v1/vendors/candidates",
+                "{'purchaseRequestLineId':'{purchaseRequestLineId}','specs':{'category':[],'specList':[]},'terms':[{'text':'시험','embedding':[]}],'embeddingModelId':'m'}");
         BODIES.put(
                 "/tools/v1/mail-drafts",
                 "{'kind':'RFQ_MAIL','rfqVendorId':'{rfqVendorId}','subject':'제목','body':'본문'}");

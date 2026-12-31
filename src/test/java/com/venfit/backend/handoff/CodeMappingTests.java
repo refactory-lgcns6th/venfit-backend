@@ -382,7 +382,8 @@ class CodeMappingTests {
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{\"vendorId\":" + otherVendor + "}"))
                 .andExpect(status().isUnprocessableContent())
-                .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.error.details[0].field").value("vendorId"));
 
         // NOT_FOUND 상태 품목코드 확정 -> 200 CONFIRMED
         mvc.perform(

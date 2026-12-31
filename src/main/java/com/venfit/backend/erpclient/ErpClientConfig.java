@@ -107,13 +107,15 @@ class ErpClientConfig {
             error.path("details").forEach(d -> details.add(d.asString("")));
             for (ErrorCode known : ErrorCode.values()) {
                 if (known.name().equals(code)) {
-                    return new ApiException(known, error.path("message").asString(""), details);
+                    // 어댑터의 사유는 우리 요청의 필드 이름이 아니다
+                    return new ApiException(
+                            known, error.path("message").asString(""), details, List.of());
                 }
             }
             if (!code.isBlank() && response.getStatusCode().is4xxClientError()) {
                 details.add(code);
                 return new ApiException(
-                        ErrorCode.VALIDATION_FAILED, "ERP 어댑터가 요청을 거절했습니다.", details);
+                        ErrorCode.VALIDATION_FAILED, "ERP 어댑터가 요청을 거절했습니다.", details, List.of());
             }
         } catch (JacksonException e) {
             // 아래에서 결과를 모르는 것으로 답한다.

@@ -32,6 +32,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.util.RawValue;
 
 /** U-015. 다른 고객사의 대화와 역할은 TenantIsolationTests와 RoleAccessTests가 본다. */
 @IntegrationTest
@@ -241,6 +242,42 @@ class ScopeConsentTests {
         assertThat(lines(turn)).isEmpty();
     }
 
+    @Test
+    void aBackslashFollowedByU0000IsOrdinaryText() {
+        Turn turn =
+                ask(
+                        open(),
+                        "{\"includedLines\":[{\"rawText\":\"씰\\\\u0000\"}],\"excludedServices\":[\"교체\\\\u0000\"]}");
+
+        assertThat(consent(turn, "AGREED").status()).isEqualTo(200);
+
+        assertThat(lines(turn)).singleElement().asString().startsWith("1 씰\\u0000|");
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT excluded_scope #>> '{0,excludedServices,0}' FROM venfit.purchase_request WHERE purchase_request_id = ?::uuid")
+                                .param(turn.draft())
+                                .query(String.class)
+                                .single())
+                .isEqualTo("교체\\u0000");
+    }
+
+    /** 중복 키는 마지막 값만 저장하므로 덮인 값은 보지 않는다. */
+    @Test
+    void onlyTheLastValueOfADuplicateKeyIsChecked() {
+        Turn kept = ask(open(), new RawValue(duplicated("씰\\u0000", "씰")));
+        assertThat(consent(kept, "AGREED").status()).isEqualTo(200);
+        assertThat(lines(kept)).singleElement().asString().startsWith("1 씰|");
+
+        Turn refused = ask(open(), new RawValue(duplicated("씰", "씰\\u0000")));
+        assertThat(consent(refused, "AGREED").code()).isEqualTo("404 NOT_FOUND");
+        assertThat(lines(refused)).isEmpty();
+    }
+
+    private static String duplicated(String first, String last) {
+        return "{\"includedLines\":[{\"rawText\":\"%s\",\"rawText\":\"%s\"}],\"excludedServices\":[\"교체\"]}"
+                .formatted(first, last);
+    }
+
     @ParameterizedTest
     @ValueSource(
             strings = {
@@ -259,11 +296,15 @@ class ScopeConsentTests {
 
     /** 메시지를 보내 답변까지 저장한다. asked가 있으면 답변에 동의 요청을 넣는다. */
     private Turn ask(String conversation, String asked) {
+        return ask(conversation, asked == null ? null : json.readValue(asked, Map.class));
+    }
+
+    private Turn ask(String conversation, Object asked) {
         AGENT.script =
                 (turn, stream) -> {
                     stream.event("message.delta", Map.of("text", "용역을 빼도 될까요?"));
                     if (asked != null) {
-                        stream.event("scope.consent.required", json.readValue(asked, Map.class));
+                        stream.event("scope.consent.required", asked);
                     }
                     stream.event("turn.completed", Map.of());
                 };

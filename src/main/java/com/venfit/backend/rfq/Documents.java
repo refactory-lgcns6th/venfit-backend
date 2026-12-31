@@ -4,6 +4,8 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
@@ -119,6 +121,29 @@ public class Documents {
                 .params(access.tenantId(), key, key, hash)
                 .query(UUID.class)
                 .single();
+    }
+
+    /**
+     * T-12. 웹 페이지의 원문과 뽑은 글. 발췌를 글과 대조할 수 있게 나란히 두고 원문의 저장 이름을 돌려준다. 주소와 원문, 뽑은 글이 같으면 처음 기록을 쓴다.
+     */
+    public String addWebPage(String url, byte[] content, String text, Instant capturedAt) {
+        String hash = Hashes.sha256(content);
+        byte[] extracted = text.getBytes(StandardCharsets.UTF_8);
+        String key =
+                "web-"
+                        + Hashes.sha256(
+                                (url + "\n" + hash + "\n" + Hashes.sha256(extracted))
+                                        .getBytes(StandardCharsets.UTF_8));
+        files.save(key + "-text", extracted);
+        files.save(key, content);
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.raw_doc (tenant_id, document_key, storage_ref, sha256, source_url, captured_at) VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (tenant_id, document_key) DO NOTHING\
+                        """)
+                .params(access.tenantId(), key, key, hash, url, capturedAt.atOffset(ZoneOffset.UTC))
+                .update();
+        return key;
     }
 
     private String storageRef(UUID rawDocId) {

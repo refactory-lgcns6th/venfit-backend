@@ -104,6 +104,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 line + "/erp-transfers",
                 "{'quoteComparisonId':'{finalReviewId}','rfqVendorId':'{rfqVendorId}','selectionReason':'시험','draftId':'{transferId}','versionNo':1,'approvedPayloadHash':'h'}");
+        BODIES.put(line + "/evidence-requests", "{'targets':[]}");
         BODIES.put("/api/v1/erp-transfers/{draftId}", "{'excluded':[]}");
         BODIES.put("/api/v1/erp-transfers/{draftId}/approve", version + "}");
         BODIES.put("/api/v1/erp-transfers/{draftId}/revoke", "{'reason':'시험'}");

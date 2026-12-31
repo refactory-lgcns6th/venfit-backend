@@ -158,13 +158,7 @@ class Recommendations {
                             'evalRunId', r.eval_run_id, 'trigger', r.trigger, 'status', r.status, 'result', r.result,
                             'noneReason', r.none_reason, 'shownRounds', r.shown_rounds, 'fallbackAckAt', to_char(r.fallback_ack_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
                             'hasMore', EXISTS (SELECT 1 FROM candidates c WHERE c.status = 'RECOMMENDABLE' AND c.shown_round IS NULL),
-                            'isFallbackModel', EXISTS (
-                                SELECT 1 FROM venfit.task_run t JOIN venfit.llm_usage u USING (tenant_id, task_run_id)
-                                WHERE t.tenant_id = r.tenant_id AND t.purchase_request_line_id = r.purchase_request_line_id
-                                  AND t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_MORE', 'RECOMMEND_RERUN')
-                                  AND t.payload ->> 'evalRunId' = r.eval_run_id::text
-                                  AND u.judgment_name = 'vendor_rank' AND u.status = 'PASS' AND u.is_fallback_model
-                            ),
+                            'isFallbackModel', %s,
                             'criteria', COALESCE((SELECT jsonb_agg(jsonb_build_object(
                                 'criterionKey', key, 'criterionSource', source, 'isRequired', required, 'value', value
                             ) || jsonb_strip_nulls(jsonb_build_object('metaCode', meta_code)) ORDER BY key) FROM criteria), '[]'::jsonb),
@@ -181,7 +175,8 @@ class Recommendations {
                                 ) ORDER BY j.criterion_key) FROM judgments j WHERE j.eval_candidate_id = c.eval_candidate_id), '[]'::jsonb)
                             ) ORDER BY c.shown_round, c.rank, c.vendor_id) FROM shown c), '[]'::jsonb)
                         )::text AS result FROM run r
-                        """)
+                        """
+                                .formatted(RfqTargets.FALLBACK_RANKED))
                 .param("tenant", access.tenantId())
                 .param("run", evalRunId)
                 .query((rs, i) ->

@@ -32,6 +32,7 @@ class AgentTasks {
     /** R-02의 작업과 input 항목. payload에 더 있는 값은 보내지 않는다. itemName은 보낼 때 품목행에서 읽는다. */
     private static final Map<String, Set<String>> INPUTS =
             Map.of(
+                    "EVIDENCE_COLLECT", Set.of("evalRunId", "targets"),
                     "VENDOR_RECOMMEND", Set.of("evalRunId", "itemName"),
                     "RFQ_DRAFT", Set.of("rfqId", "rfqVendorIds"),
                     "REMINDER_DRAFT", Set.of("rfqVendorIds"),

@@ -4,9 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
+import com.sun.net.httpserver.HttpServer;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.Documents;
 import com.venfit.backend.rfq.RfqApiTest;
+import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.HashMap;
@@ -15,12 +18,15 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 class ObservationTests extends RfqApiTest {
 
@@ -29,10 +35,26 @@ class ObservationTests extends RfqApiTest {
     private static final String TEXT = "연마 가공을 지원함";
     private static final String META = "/tools/v1/vendors/1014/meta?metaCodes=capability";
 
+    private static HttpServer crawler;
+
     @Autowired Documents documents;
 
     private ToolRun run;
     private String storageRef;
+
+    @DynamicPropertySource
+    static void crawler(DynamicPropertyRegistry registry) throws IOException {
+        crawler = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        crawler.start();
+        registry.add(
+                "spring.http.serviceclient.crawler.base-url",
+                () -> "http://127.0.0.1:" + crawler.getAddress().getPort());
+    }
+
+    @AfterAll
+    static void stopCrawler() {
+        crawler.stop(0);
+    }
 
     @BeforeEach
     void setupCollection() {
@@ -206,6 +228,7 @@ class ObservationTests extends RfqApiTest {
         try {
             var request = foundBody();
             request.put("productModelRef", "listing_item:374");
+            request.put("siteRef", "0042");
             assertThat(save(1014, key(), request).status()).isEqualTo(200);
             assertThat(value("SELECT product_model_ref FROM venfit.vendor_meta"))
                     .isEqualTo("listing_item:374");
@@ -229,10 +252,61 @@ class ObservationTests extends RfqApiTest {
         }
     }
 
+    @Test
+    void savesEvidenceWithTheArchivedUrlAfterRedirect() {
+        String requestedUrl = "http://example.test/old";
+        byte[] crawlerReply =
+                json.writeValueAsBytes(
+                        Map.of(
+                                "data",
+                                Map.of(
+                                        "url",
+                                        URL,
+                                        "content",
+                                        TEXT.getBytes(StandardCharsets.UTF_8),
+                                        "text",
+                                        TEXT,
+                                        "fetchedAt",
+                                        Instant.now().toString())));
+        crawler.createContext(
+                "/crawler/v1/fetch",
+                exchange -> {
+                    try (exchange) {
+                        exchange.getRequestBody().readAllBytes();
+                        exchange.getResponseHeaders().set("Content-Type", "application/json");
+                        exchange.sendResponseHeaders(200, crawlerReply.length);
+                        exchange.getResponseBody().write(crawlerReply);
+                    }
+                });
+        var fetched = write("/tools/v1/web/fetch", null, Map.of("url", requestedUrl));
+        assertThat(fetched.status()).isEqualTo(200);
+        String excerpt =
+                fetched.data()
+                        .path("text")
+                        .asString()
+                        .lines()
+                        .filter(TEXT::equals)
+                        .findFirst()
+                        .orElseThrow();
+
+        var request = foundBody();
+        request.put("sourceUrl", requestedUrl);
+        request.put("storageRef", fetched.data().path("storageRef").asString());
+        request.put("snippet", excerpt);
+        var saved = save(1014, key(), request);
+        assertThat(saved.status()).isEqualTo(200);
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT source_url FROM venfit.local_evidence WHERE evidence_id = ?")
+                                .param(UUID.fromString(saved.data().path("evidenceId").asString()))
+                                .query(String.class)
+                                .single())
+                .isEqualTo(URL);
+    }
+
     @ParameterizedTest
     @CsvSource({
         "sourceUrl, , EVIDENCE_REQUIRED",
-        "sourceUrl, https://example.test/other, EVIDENCE_REQUIRED",
         "storageRef, , EVIDENCE_REQUIRED",
         "storageRef, quote-file, EVIDENCE_REQUIRED",
         "snippet, , EVIDENCE_REQUIRED",

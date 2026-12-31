@@ -203,7 +203,7 @@ class Observations {
     }
 
     private Saved found(long vendorId, Observation observation) {
-        UUID doc =
+        var doc =
                 documents.requireWebExcerpt(
                         observation.sourceUrl(), observation.storageRef(), observation.snippet());
         if (observation.value() == null || observation.value().isNull()) {
@@ -218,8 +218,8 @@ class Observations {
                                 """)
                         .params(
                                 access.tenantId(),
-                                doc,
-                                observation.sourceUrl(),
+                                doc.rawDocId(),
+                                doc.sourceUrl(),
                                 observation.storageRef(),
                                 observation.snippet(),
                                 observation.referenceDate())

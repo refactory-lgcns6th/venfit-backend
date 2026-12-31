@@ -541,6 +541,13 @@ class TransferReconcileTests {
         assertThat(transferAlerts(draft.draftId())).hasSize(1);
     }
 
+    /** 모두 접수되고 대조만 남아 잠깐 PARTIAL을 거쳐도 알리지 않는다. */
+    @Test
+    void transferDoesNotAlertWhenEveryVendorIsReceived() {
+        var setup = HandoffFixtures.insertThreeQuotedAndReviewed(jdbc);
+        assertThat(transferAlerts(send(setup, "DONE"))).isEmpty();
+    }
+
     @ParameterizedTest
     @CsvSource({"true", "false"})
     void transferDoesNotAlertForMissingBuyerOrDeletedRequest(boolean unassigned) {

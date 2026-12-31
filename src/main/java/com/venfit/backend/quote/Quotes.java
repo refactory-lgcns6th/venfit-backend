@@ -317,6 +317,9 @@ public class Quotes {
                         .param(rfqVendorId)
                         .update();
             }
+            if (blocked) {
+                support.notifyValidation(created, tenantId);
+            }
             if (rawDocId != null) {
                 enqueueExtract(
                         "MAIL_RECEIVED",

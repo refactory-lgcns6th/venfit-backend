@@ -270,6 +270,7 @@ class QuoteExtractionTests {
         UUID quote = quotes.open(mail);
         quotes.extract(quote, new Quotes.ExtractRequest(null, mail), QuoteFixtures.LINE);
         var shown = quotes.detail(quote);
+        assertThat(QuoteFixtures.validationAlerts(jdbc, quote)).containsExactly("HUMAN_REVIEW");
         assertThat(shown.convertStatus()).isEqualTo("BLOCKED");
         assertThat(shown.status()).isEqualTo("INCOMPLETE");
         assertThat(shown.finalAmount()).isNull();

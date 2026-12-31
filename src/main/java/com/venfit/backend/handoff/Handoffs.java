@@ -2211,9 +2211,11 @@ public class Handoffs {
                                 "UPDATE venfit.draft SET status = ?, completed_at = NULL, updated_at = now() WHERE draft_id = ?")
                         .params(newDraftStatus, draftId)
                         .update();
-                if (!newDraftStatus.equals(prevDraftStatus)
-                        && ("PARTIAL".equals(newDraftStatus)
-                                || "CORRECTION_WAIT".equals(newDraftStatus))) {
+                // 모두 접수되고 대조만 남은 PARTIAL은 곧 끝나므로 알리지 않는다. 같은 결과의 중복은 event_id가 막는다.
+                if ("CORRECTION_WAIT".equals(newDraftStatus)
+                        || ("PARTIAL".equals(newDraftStatus)
+                                && evalRows.stream()
+                                        .anyMatch(r -> !"RECEIVED".equals(r.status())))) {
                     notifyTransferResult(
                             draftId,
                             tenantId,

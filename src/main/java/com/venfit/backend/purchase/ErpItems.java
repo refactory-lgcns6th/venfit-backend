@@ -37,10 +37,11 @@ class ErpItems {
 
     /**
      * ERP에 없는 품목인지 확인한다. 저장된 규격은 이름·값·단위로 나뉘어 ERP의 규격 글자와 맞지 않을 수 있어, 있는 품목을 미등록으로 보지 않게 품목명으로만
-     * 찾는다.
+     * 찾는다. 요청자가 후보를 확인하고 해당 품목이 없다고 고른 때에도 조회는 성공해야 한다.
      */
-    void requireUnregistered(String token, String itemName) {
-        if (!consistent(find(token, itemName, null, null, null).data()).isEmpty()) {
+    void requireUnregistered(String token, String itemName, boolean candidatesChecked) {
+        var found = consistent(find(token, itemName, null, null, null).data());
+        if (!candidatesChecked && !found.isEmpty()) {
             throw new ApiException(ErrorCode.ITEM_AMBIGUOUS, "ERP에 비슷한 품목이 있습니다. 품목을 다시 선택해 주세요.");
         }
     }

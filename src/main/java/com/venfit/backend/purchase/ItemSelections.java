@@ -48,7 +48,8 @@ class ItemSelections {
     record Selection(
             JsonNode itemCode,
             UnitConversion.ManualConversion manualConversion,
-            JsonNode unregistered) {}
+            JsonNode unregistered,
+            JsonNode candidatesChecked) {}
 
     record Selected(int versionNo, SelectedLine line) {}
 
@@ -69,6 +70,12 @@ class ItemSelections {
         Line before = tx.execute(s -> line(id, lineId, requester, ifMatch));
         if (selection.unregistered() != null) {
             return unregistered(id, lineId, requester, ifMatch, selection, before.itemName());
+        }
+        if (selection.candidatesChecked() != null) {
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED,
+                    "후보 확인 여부는 미등록 요청에만 보낼 수 있습니다.",
+                    List.of("candidatesChecked"));
         }
         JsonNode code = selection.itemCode();
         if (code == null || !code.isString() || !StringUtils.hasText(code.asString())) {
@@ -102,6 +109,13 @@ class ItemSelections {
                     "품목코드와 미등록 중 하나만 보내 주세요.",
                     List.of("unregistered"));
         }
+        JsonNode checked = selection.candidatesChecked();
+        if (checked != null && !checked.isBoolean()) {
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED,
+                    "후보 확인 여부를 확인해 주세요.",
+                    List.of("candidatesChecked"));
+        }
         if (!StringUtils.hasText(itemName)) {
             throw new ApiException(
                     ErrorCode.VALIDATION_FAILED,
@@ -109,7 +123,8 @@ class ItemSelections {
                     List.of("itemName"),
                     List.of(new ErrorField("itemName", lineId)));
         }
-        items.requireUnregistered(access.erpToken(false), itemName);
+        items.requireUnregistered(
+                access.erpToken(false), itemName, checked != null && checked.asBoolean());
         return tx.execute(s -> {
             line(id, lineId, requester, ifMatch);
             return save(id, lineId, null, new UnitConversion.Result(null, null));

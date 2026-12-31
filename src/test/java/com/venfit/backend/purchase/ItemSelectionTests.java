@@ -175,6 +175,34 @@ class ItemSelectionTests extends RfqApiTest {
         assertThat(savedDraft().path("status").asString()).isEqualTo("CONFIRM_WAIT");
     }
 
+    /** 후보를 확인하고 해당 품목이 없다고 고르면 후보가 있어도 미등록이다. */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{'result':'NONE','items':[]}",
+                "{'result':'SINGLE','items':[{'itemCode':'A'}]}",
+                "{'result':'MULTIPLE','items':[{'itemCode':'A'},{'itemCode':'B'}]}"
+            })
+    void checkedCandidatesStayUnregistered(String erp) {
+        ADAPTER.items = erp;
+        var reply = select("1", "{'unregistered':true,'candidatesChecked':true}");
+        assertThat(reply.data().path("line"))
+                .isEqualTo(tree("{'erpItemCode':null,'lineStatus':'ITEM_UNREGISTERED'}"));
+        assertThat(ADAPTER.itemQuery).isEqualTo("name=글라스 리프트 핀");
+        refusesSubmission();
+    }
+
+    @Test
+    void uncheckedCandidatesAreRefused() {
+        String before = all();
+        assertThat(answer(select("1", "{'unregistered':true,'candidatesChecked':false}")))
+                .isEqualTo("422 ITEM_AMBIGUOUS");
+        assertThat(all()).isEqualTo(before);
+        ADAPTER.items = NONE;
+        assertThat(answer(select("1", "{'unregistered':true,'candidatesChecked':false}")))
+                .isEqualTo("200 2");
+    }
+
     /** 수량을 바꿔 코드 재확인이 남은 행은 다시 고르면 풀리고, 다른 재확인 항목은 남는다. */
     @Test
     void clearsOnlyTheItemCodeFromTheFieldsToReconfirm() {
@@ -227,6 +255,11 @@ class ItemSelectionTests extends RfqApiTest {
         assertThat(answer(select("1", "{'itemCode':'A'}"))).isEqualTo(selected);
         if (unregistered != null) {
             assertThat(answer(select("1", "{'unregistered':true}"))).isEqualTo(unregistered);
+            // 후보를 확인했어도 조회에 실패하면 저장하지 않는다
+            if (!unregistered.endsWith("ITEM_AMBIGUOUS")) {
+                assertThat(answer(select("1", "{'unregistered':true,'candidatesChecked':true}")))
+                        .isEqualTo(unregistered);
+            }
         }
         assertThat(all()).isEqualTo(before);
     }
@@ -241,6 +274,15 @@ class ItemSelectionTests extends RfqApiTest {
                 "{'unregistered':false}",
                 "{'unregistered':'true'}",
                 "{'itemCode':'A','unregistered':true}",
+                "{'itemCode':'A','candidatesChecked':true}",
+                "{'itemCode':'A','candidatesChecked':false}",
+                "{'itemCode':'A','candidatesChecked':null}",
+                "{'candidatesChecked':true}",
+                "{'unregistered':false,'candidatesChecked':true}",
+                "{'unregistered':true,'candidatesChecked':'true'}",
+                "{'unregistered':true,'candidatesChecked':1}",
+                "{'unregistered':true,'candidatesChecked':null}",
+                "{'itemCode':'A','unregistered':true,'candidatesChecked':true}",
                 "{'itemCode':'A','manualConversion':{'quantityPerUnit':'50.000','unit':'M'}}"
             })
     void wrongInputChangesNothing(String body) {

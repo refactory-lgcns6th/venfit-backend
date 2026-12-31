@@ -476,6 +476,9 @@ class ToolAccessTests {
                                         "[POST] [/tools/v1/metadata/collect]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
+                                        "[POST] [/tools/v1/graph/query]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
                                         "[GET] [/tools/v1/vendors/{vendorId}/meta]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
@@ -518,6 +521,28 @@ class ToolAccessTests {
         mvc.perform(
                         onToolPort(
                                 post("/tools/v1/web/fetch")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", agent)
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .contentType("application/json")
+                                        .content("{}")))
+                .andExpect(status().is(status));
+    }
+
+    /** T-25. 업체 추천만 부른다. 통과하면 빈 본문이라 422다. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND, recommendation, 422",
+        "ERP_EVENT, VENDOR_RECOMMEND, metadata, 403",
+        "SCHEDULE, QUOTE_COMPARE, recommendation, 403"
+    })
+    void onlyTheRecommendationAgentReadsTheGraph(String kind, String task, String agent, int status)
+            throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/graph/query")
                                         .header("Authorization", "Bearer agent-token")
                                         .header("X-Run-Id", run)
                                         .header("X-Agent-Id", agent)

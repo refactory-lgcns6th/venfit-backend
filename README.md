@@ -91,6 +91,25 @@
 - T-12는 웹 탐색 서비스([`crawler/`](crawler/README.md))를 불러 페이지를 읽고, 원문과 뽑은 글을 위 "메일 원문과 첨부"와 같은 곳에 저장한다.
 - `CRAWLER_URL`에 웹 탐색 서비스 주소를 넣는다. 기본값은 `http://127.0.0.1:8092`이고, 서비스가 없으면 T-12만 503으로 답한다.
 
+## 스펙 그래프 조회
+
+- T-25는 업체 추천이 보낸 읽기 Cypher를 Neo4j에서 실행한다. 쓰기 절, `CALL`, `LOAD CSV`, 여러 문장은 422 `GRAPH_QUERY_REJECTED`다.
+- 결과는 100행까지만 준다. Neo4j가 멈췄거나 10초를 넘기면 오류 대신 `verification: PENDING`으로 답한다. Neo4j가 없어도 앱은 뜬다.
+- 쿼리와 파라미터, 행 수, 거절 이유를 앱 로그에 남긴다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `NEO4J_URI` | 기본값 `bolt://127.0.0.1:7687`. `neo4j://`는 쓰지 않는다 |
+| `NEO4J_USER`, `NEO4J_PASSWORD` | 비우면 계정 없이 붙는다 |
+
+실제 Neo4j와 맞는지는 노트북에서만 확인한다(검사 시간이 길어 CI에서는 건너뛴다). 시험이 자료를 넣으므로 빈 Neo4j를 쓴다.
+
+```sh
+docker run --rm -d --name venfit-neo4j-test -p 127.0.0.1:17687:7687 -e NEO4J_AUTH=none neo4j:5.26.35-community
+TEST_NEO4J_URI=bolt://127.0.0.1:17687 ./gradlew test --tests '*GraphQueryTests'
+docker stop venfit-neo4j-test
+```
+
 ## 법령 검색
 
 - `TERM_EMBEDDING_MODEL_ID`에 Bedrock 임베딩 모델을 설정하면 T-19가 `legal_chunk`를 검색한다. 비워 두면 T-19만 503으로 답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.

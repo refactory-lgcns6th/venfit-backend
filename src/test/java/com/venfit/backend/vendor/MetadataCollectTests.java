@@ -16,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,13 +25,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** T-10의 횟수, 요청 키, 거절. */
+/** T-10의 횟수, 요청 키, 거절, 재조사 방지, 업체별 조사 중 표시. */
 class MetadataCollectTests extends RfqApiTest {
 
     private static final String OTHER_LINE = "10000000-0000-4000-8000-000000000012";
     private static final String TENANT = "00000000-0000-4000-8000-0000000000c1";
 
     @Autowired TransactionTemplate tx;
+    @Autowired MetadataCollections collections;
 
     private String eval;
     private ToolRun run;
@@ -70,7 +72,7 @@ class MetadataCollectTests extends RfqApiTest {
     void sameKeyReturnsTheFirstResultAndOtherContentConflicts() {
         String key = key();
         var first = collect(key);
-        collect(key());
+        call(LINE, run, key(), 1001).get();
         String before = state();
         // 처음 결과는 평가가 끝난 뒤에도 돌려준다
         jdbc.sql("UPDATE venfit.eval_run SET status = 'DONE'").update();
@@ -94,17 +96,19 @@ class MetadataCollectTests extends RfqApiTest {
                                         run("RECOMMEND_RERUN", "P20101", LINE, second),
                                         LINE,
                                         key(),
-                                        body("AUTO", target(1014, "product_spec")))))
+                                        body("AUTO", target(1001, "product_spec")))))
                 .isEqualTo(second + "/2/1");
         String third = evalRun(LINE);
         var evidence = run("EVIDENCE_COLLECT", "P20101", LINE, third);
-        var request = body("BUYER_REQUEST", target(1014, "product_spec"));
+        var request = body("BUYER_REQUEST", target(1016, "product_spec"));
         assertThat(result(collect(evidence, LINE, key(), request))).isEqualTo(third + "/3/0");
         assertThat(
                         value(
                                 "SELECT trigger || '/' || requested_by FROM venfit.eval_collect_item WHERE call_no = 3"))
                 .isEqualTo("BUYER_REQUEST/P20101");
 
+        // 넘치면 업체 표시도 새로 잡지 않는다
+        expire();
         String before = state();
         var fourth = collect(evidence, LINE, key(), request);
         assertThat(fourth.status() + fourth.code()).isEqualTo("429METADATA_LIMIT_REACHED");
@@ -113,22 +117,19 @@ class MetadataCollectTests extends RfqApiTest {
 
     @Test
     void concurrentCallsNeverPassThree() {
-        var replies = together(Stream.generate(() -> call(LINE, run, key())).limit(5).toList());
-        assertThat(replies)
-                .extracting(Reply::status)
-                .containsExactlyInAnyOrder(202, 202, 202, 429, 429);
-        assertThat(replies)
-                .filteredOn(r -> r.status() == 202)
-                .extracting(r -> r.data().path("callNo").asInt())
-                .containsExactlyInAnyOrder(1, 2, 3);
+        jdbc.sql("UPDATE venfit.purchase_request_line SET meta_agent_calls = 1").update();
+        var replies =
+                together(Stream.of(1001, 1014, 1016).map(v -> call(LINE, run, key(), v)).toList());
+        assertThat(replies).extracting(Reply::status).containsExactlyInAnyOrder(202, 202, 429);
         assertThat(calls(LINE)).isEqualTo("3");
-        assertThat(count("collection_call")).isEqualTo(3);
+        assertThat(count("collection_call")).isEqualTo(2);
+        assertThat(count("vendor_refresh_lock WHERE is_updating")).isEqualTo(2);
     }
 
     @Test
     void concurrentSameKeyIsCountedOnce() {
         String key = key();
-        var replies = together(List.of(call(LINE, run, key), call(LINE, run, key)));
+        var replies = together(List.of(call(LINE, run, key, 1014), call(LINE, run, key, 1014)));
         assertThat(replies).extracting(this::result).containsOnly(eval + "/1/2");
         assertThat(calls(LINE)).isEqualTo("1");
     }
@@ -142,7 +143,7 @@ class MetadataCollectTests extends RfqApiTest {
         var replies =
                 overlap(
                         "LOCK TABLE venfit.collection_call IN SHARE MODE",
-                        List.of(call(LINE, run, key), call(OTHER_LINE, otherRun, key)));
+                        List.of(call(LINE, run, key, 1014), call(OTHER_LINE, otherRun, key, 1014)));
         assertThat(replies).extracting(Reply::status).containsExactlyInAnyOrder(202, 409);
         assertThat(value("SELECT sum(meta_agent_calls) FROM venfit.purchase_request_line"))
                 .isEqualTo("1");
@@ -210,6 +211,10 @@ class MetadataCollectTests extends RfqApiTest {
                 "[{'vendorId':1014,'metaCodes':[null]}]",
                 "[{'vendorId':1014,'metaCodes':[' ']}]",
                 "[{'vendorId':1014,'metaCodes':['product_spec','business_status']}]",
+                "[{'vendorId':1014,'metaCodes':['a'],'productModelRef':''}]",
+                "[{'vendorId':1014,'metaCodes':['a'],'productModelRef':'7200'}]",
+                "[{'vendorId':1014,'metaCodes':['a'],'productModelRef':'product:1|2'}]",
+                "[{'vendorId':1014,'metaCodes':['a'],'siteRef':'x'}]",
                 "[{'vendorId':1014,'metaCodes':['product_spec']},{'vendorId':999999999,'metaCodes':['product_spec']}]"
             })
     void badTargetsAreRefused(String targets) {
@@ -231,6 +236,320 @@ class MetadataCollectTests extends RfqApiTest {
         assertThat(collect("not-a-uuid").code()).isEqualTo("VALIDATION_FAILED");
     }
 
+    @Test
+    void refsAreReturnedAndRecordedAsSent() {
+        var reply =
+                collect(
+                        run,
+                        LINE,
+                        key(),
+                        body(
+                                "AUTO",
+                                scoped("product:1", "7", "a"),
+                                scoped("listing_item:2", null, "a"),
+                                scoped(null, "7", "a"),
+                                target(1014, "a")));
+        assertThat(items(reply, "targets"))
+                .containsExactly(
+                        "1014/a/product:1/7",
+                        "1014/a/listing_item:2/-",
+                        "1014/a/-/7",
+                        "1014/a/-/-");
+        assertThat(items(reply, "waitingTargets")).isEmpty();
+        var recorded =
+                jdbc.sql("SELECT COALESCE(subject_ref, '-') FROM venfit.eval_collect_item")
+                        .query(String.class)
+                        .list();
+        assertThat(recorded).containsExactlyInAnyOrder("product:1|7", "listing_item:2|", "|7", "-");
+        assertThat(recorded.stream().filter(s -> !s.equals("-")))
+                .allSatisfy(s -> assertThat(CollectScope.parse(s).subjectRef()).isEqualTo(s));
+        assertThat(CollectScope.parse(null).subjectRef()).isNull();
+    }
+
+    /** 같은 평가의 앞선 호출이 조사 중이어도 기다린다. */
+    @Test
+    void vendorBeingCollectedWaitsAndTheRestIsCountedOnce() {
+        String firstKey = key();
+        collect(firstKey);
+        String key = key();
+        var request =
+                body(
+                        "AUTO",
+                        target(1014, "other"),
+                        scoped("product:1", null, "a"),
+                        target(1001, "a"));
+        var reply = collect(run, LINE, key, request);
+        assertThat(result(reply)).isEqualTo(eval + "/2/1");
+        assertThat(items(reply, "targets")).containsExactly("1001/a/-/-");
+        assertThat(items(reply, "waitingTargets"))
+                .containsExactly("1014/other/-/-", "1014/a/product:1/-");
+        assertThat(owner(1014)).isEqualTo(dashed(firstKey));
+        assertThat(owner(1001)).isEqualTo(dashed(key));
+
+        expire();
+        String before = state();
+        assertThat(collect(run, LINE, key, request).data()).isEqualTo(reply.data());
+        assertThat(state()).isEqualTo(before);
+    }
+
+    @Test
+    void allWaitingIsNotCountedAndTheSameKeyMayStartLater() {
+        otherLine();
+        String other = evalRun(OTHER_LINE);
+        call(OTHER_LINE, run("VENDOR_RECOMMEND", "SYSTEM", OTHER_LINE, other), key(), 1014).get();
+        String before = state();
+        String key = key();
+        var reply = collect(key);
+        assertThat(reply.status()).isEqualTo(202);
+        assertThat(reply.data().path("callNo").isNull()).isTrue();
+        assertThat(reply.data().path("callsRemaining").asInt()).isEqualTo(3);
+        assertThat(items(reply, "targets")).isEmpty();
+        assertThat(items(reply, "waitingTargets")).containsExactly("1014/product_spec/-/-");
+        assertThat(state()).isEqualTo(before);
+
+        // 10분이 지나면 이어받는다
+        assertThat(
+                        value(
+                                "SELECT lease_until - started_at = interval '10 minutes' FROM venfit.vendor_refresh_lock"))
+                .isEqualTo("t");
+        expire();
+        assertThat(result(collect(key))).isEqualTo(eval + "/1/2");
+        assertThat(owner(1014)).isEqualTo(dashed(key));
+    }
+
+    @Test
+    void validResultOfTheSameScopeIsNotCollectedAgain() {
+        collect(key());
+        found("NULL, 1, 'CUSTOMER', NULL, NULL");
+        expire();
+        String before = state();
+        var reply = collect(key());
+        assertThat(reply.status()).isEqualTo(202);
+        assertThat(reply.data().path("callNo").isNull()).isTrue();
+        assertThat(reply.data().path("callsRemaining").asInt()).isEqualTo(2);
+        assertThat(items(reply, "targets")).isEmpty();
+        assertThat(items(reply, "waitingTargets")).isEmpty();
+        assertThat(state()).isEqualTo(before);
+
+        // 걸러진 항목은 어느 배열에도 없고, 범위가 다르면 조사한다
+        var some =
+                collect(
+                        run,
+                        LINE,
+                        key(),
+                        body(
+                                "AUTO",
+                                target(1014, "product_spec", "a"),
+                                scoped("product:1", null, "product_spec")));
+        assertThat(items(some, "targets"))
+                .containsExactly("1014/a/-/-", "1014/product_spec/product:1/-");
+        assertThat(items(some, "waitingTargets")).isEmpty();
+        assertThat(result(some)).isEqualTo(eval + "/2/1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "'2020-01-01', 1, 'CUSTOMER', NULL, NULL",
+                "NULL, NULL, 'CUSTOMER', NULL, NULL",
+                "NULL, 1, 'CUSTOMER', NULL, now()"
+            })
+    void unusableResultIsCollectedAgain(String terms) {
+        collect(key());
+        found(terms);
+        expire();
+        assertThat(result(collect(key()))).isEqualTo(eval + "/2/1");
+    }
+
+    @Test
+    void anotherEvaluationCollectsAgain() {
+        collect(key());
+        found("NULL, 1, 'CUSTOMER', NULL, NULL");
+        expire();
+        String second = evalRun(LINE);
+        var rerun = run("RECOMMEND_RERUN", "P20101", LINE, second);
+        assertThat(result(call(LINE, rerun, key(), 1014).get())).isEqualTo(second + "/2/1");
+    }
+
+    @Test
+    void listingItemIsTheSameModelOnlyWhenLinkedToTheProduct() {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.product (product_id) VALUES (900000001);
+                        INSERT INTO common_mirror.listing (listing_id, source_id, source_listing_key) VALUES (900000001, 900000001, 'T-10');
+                        INSERT INTO common_mirror.listing_item (listing_item_id, listing_id, product_id)
+                        VALUES (900000001, 900000001, 900000001), (900000002, 900000001, NULL);
+                        """)
+                .update();
+        var reply =
+                collect(
+                        run,
+                        LINE,
+                        key(),
+                        body(
+                                "AUTO",
+                                scoped("listing_item:900000001", "7", "product_spec"),
+                                scoped("product:900000001", "7", "product_spec")));
+        assertThat(items(reply, "targets"))
+                .containsExactly("1014/product_spec/listing_item:900000001/7");
+        found("NULL, 1, 'CUSTOMER', NULL, NULL");
+        expire();
+        var again =
+                collect(
+                        run,
+                        LINE,
+                        key(),
+                        body(
+                                "AUTO",
+                                scoped("product:900000001", "7", "product_spec"),
+                                scoped("product:900000001", "8", "product_spec"),
+                                scoped("listing_item:900000002", "7", "product_spec")));
+        assertThat(items(again, "targets"))
+                .containsExactly(
+                        "1014/product_spec/product:900000001/8",
+                        "1014/product_spec/listing_item:900000002/7");
+    }
+
+    @Test
+    void overlappingVendorsInOppositeOrderDoNotDeadlock() {
+        otherLine();
+        var otherRun = run("VENDOR_RECOMMEND", "SYSTEM", OTHER_LINE, evalRun(OTHER_LINE));
+        var reversed = new HashMap<>(body("AUTO", target(1014, "product_spec"), target(1001, "a")));
+        reversed.put("purchaseRequestLineId", OTHER_LINE);
+        var replies =
+                overlap(
+                        "LOCK TABLE venfit.vendor_refresh_lock IN SHARE MODE",
+                        List.of(
+                                () ->
+                                        collect(
+                                                run,
+                                                LINE,
+                                                key(),
+                                                body(
+                                                        "AUTO",
+                                                        target(1001, "a"),
+                                                        target(1014, "product_spec"))),
+                                () -> collect(otherRun, OTHER_LINE, key(), reversed)));
+        assertThat(replies).extracting(Reply::status).containsOnly(202);
+        assertThat(replies)
+                .extracting(
+                        r -> items(r, "targets").size() + "/" + items(r, "waitingTargets").size())
+                .containsExactlyInAnyOrder("2/0", "0/2");
+        assertThat(count("collection_call")).isEqualTo(1);
+    }
+
+    @Test
+    void releaseWaitsForEveryItemOfTheVendor() {
+        String key = key();
+        collect(run, LINE, key, body("AUTO", target(1014, "a", "b"), target(1001, "a")));
+        jdbc.sql("UPDATE venfit.eval_collect_item SET status = 'FOUND' WHERE meta_code = 'a'")
+                .update();
+        release(1);
+        assertThat(owner(1014)).isEqualTo(dashed(key));
+        jdbc.sql("UPDATE venfit.eval_collect_item SET status = 'UNRESOLVED' WHERE meta_code = 'b'")
+                .update();
+        release(1);
+        assertThat(owner(1014)).isEqualTo("-");
+        assertThat(owner(1001)).isEqualTo(dashed(key));
+    }
+
+    @Test
+    void lateReleaseKeepsTheNextOwner() {
+        collect(key());
+        jdbc.sql("UPDATE venfit.eval_collect_item SET status = 'UNRESOLVED'").update();
+        expire();
+        String next = key();
+        collect(next);
+        release(1);
+        assertThat(owner(1014)).isEqualTo(dashed(next));
+    }
+
+    @Test
+    void finishingReleasesOnlyItsOwnVendors() {
+        otherLine();
+        String other = key();
+        call(
+                        OTHER_LINE,
+                        run("VENDOR_RECOMMEND", "SYSTEM", OTHER_LINE, evalRun(OTHER_LINE)),
+                        other,
+                        1001)
+                .get();
+        collect(key());
+        var reply =
+                call(
+                        post("/tools/v1/runs/" + run.taskRunId() + "/finish")
+                                .header("X-Pr-Line-Id", LINE)
+                                .requestAttr(ToolRun.NAME, run)
+                                .contentType("application/json")
+                                .content("{\"status\":\"FAILED\",\"reason\":\"TOOL_ERROR\"}"));
+        assertThat(reply.status()).as(reply.body().toString()).isEqualTo(200);
+        assertThat(owner(1014)).isEqualTo("-");
+        assertThat(owner(1001)).isEqualTo(dashed(other));
+        // 끝난 실행은 다시 선점하지 못한다
+        refused("403ACTION_NOT_ALLOWED", run, LINE, body("AUTO", target(1014, "a")));
+    }
+
+    @AfterEach
+    void removeListings() {
+        jdbc.sql(
+                        """
+                        DELETE FROM common_mirror.listing_item WHERE listing_id = 900000001;
+                        DELETE FROM common_mirror.listing WHERE listing_id = 900000001;
+                        DELETE FROM common_mirror.product WHERE product_id = 900000001;
+                        """)
+                .update();
+    }
+
+    private void release(int callNo) {
+        collections.release(UUID.fromString(eval), callNo, 1014);
+    }
+
+    private void expire() {
+        jdbc.sql("UPDATE venfit.vendor_refresh_lock SET lease_until = now()").update();
+    }
+
+    /** 조사 중인 요청 키. 없으면 "-" */
+    private String owner(long vendorId) {
+        return value(
+                "SELECT COALESCE(CASE WHEN is_updating THEN owner_token::text END, '-') FROM venfit.vendor_refresh_lock WHERE vendor_id = "
+                        + vendorId);
+    }
+
+    /** T-30처럼 1014의 product_spec 결과를 남긴다. terms는 "기한, 정의 판본, 수집 출처, 재사용할 구매요청, 철회 시각"이다. */
+    private void found(String terms) {
+        jdbc.sql(
+                        """
+                        WITH e AS (INSERT INTO venfit.local_evidence (tenant_id, source_url, snippet, checked_at)
+                                   VALUES (?::uuid, 'https://example.invalid', '발췌', now()) RETURNING tenant_id, evidence_id),
+                        m AS (INSERT INTO venfit.vendor_meta (tenant_id, vendor_id, meta_code, value, evidence_id,
+                                  valid_until, meta_version, collection_origin, reuse_pr_id, revoked_at)
+                              SELECT tenant_id, 1014, 'product_spec', '{}', evidence_id, %s FROM e RETURNING vendor_meta_id)
+                        UPDATE venfit.eval_collect_item SET status = 'FOUND', vendor_meta_id = (SELECT vendor_meta_id FROM m)
+                        WHERE vendor_id = 1014 AND meta_code = 'product_spec'
+                        """
+                                .formatted(terms))
+                .param(TENANT)
+                .update();
+    }
+
+    /** "업체/항목/모델/사업장" */
+    private static List<String> items(Reply reply, String name) {
+        return reply.data()
+                .path(name)
+                .valueStream()
+                .flatMap(t ->
+                        t.path("metaCodes")
+                                .valueStream()
+                                .map(code ->
+                                        String.join(
+                                                "/",
+                                                t.path("vendorId").asString(),
+                                                code.asString(),
+                                                t.path("productModelRef").asString("-"),
+                                                t.path("siteRef").asString("-"))))
+                .toList();
+    }
+
     private void refused(String expected, ToolRun run, String bodyLine, Map<String, ?> body) {
         String before = state();
         var sent = new HashMap<String, Object>(body);
@@ -241,11 +560,11 @@ class MetadataCollectTests extends RfqApiTest {
     }
 
     private Reply collect(String key) {
-        return call(LINE, run, key).get();
+        return call(LINE, run, key, 1014).get();
     }
 
-    private Supplier<Reply> call(String line, ToolRun run, String key) {
-        var body = new HashMap<>(body("AUTO", target(1014, "product_spec")));
+    private Supplier<Reply> call(String line, ToolRun run, String key, long vendorId) {
+        var body = new HashMap<>(body("AUTO", target(vendorId, "product_spec")));
         body.put("purchaseRequestLineId", line);
         return () -> collect(run, line, key, body);
     }
@@ -271,6 +590,13 @@ class MetadataCollectTests extends RfqApiTest {
         return Map.of("vendorId", vendorId, "metaCodes", List.of(metaCodes));
     }
 
+    private static Map<String, Object> scoped(String model, String site, String... metaCodes) {
+        var target = new HashMap<>(target(1014, metaCodes));
+        target.put("productModelRef", model);
+        target.put("siteRef", site);
+        return target;
+    }
+
     private String result(Reply reply) {
         return Stream.of("evalRunId", "callNo", "callsRemaining")
                 .map(name -> reply.data().path(name).asString())
@@ -284,14 +610,15 @@ class MetadataCollectTests extends RfqApiTest {
                         + "'");
     }
 
-    /** 횟수, 호출 기록, 수집 대상 전부. */
+    /** 횟수, 호출 기록, 수집 대상, 업체 표시 전부. */
     private String state() {
         return value(
                 """
                 SELECT concat_ws('|',
                     (SELECT string_agg(l::text, ',' ORDER BY l::text) FROM venfit.purchase_request_line l),
                     (SELECT string_agg(c::text, ',' ORDER BY c::text) FROM venfit.collection_call c),
-                    (SELECT string_agg(i::text, ',' ORDER BY i::text) FROM venfit.eval_collect_item i))
+                    (SELECT string_agg(i::text, ',' ORDER BY i::text) FROM venfit.eval_collect_item i),
+                    (SELECT string_agg(v::text, ',' ORDER BY v::text) FROM venfit.vendor_refresh_lock v))
                 """);
     }
 

@@ -33,6 +33,15 @@ class VendorFacts {
         }
     }
 
+    /** 이 구매요청에 다시 쓸 수 있는 고객사 관측(vendor_meta). 값은 tenant, line이다. */
+    static final String REUSABLE =
+            """
+            tenant_id = :tenant AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date)
+              AND revoked_at IS NULL AND meta_version IS NOT NULL
+              AND (collection_origin = 'CUSTOMER' OR collection_origin = 'REQUEST' AND reuse_pr_id =
+                  (SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = :line))
+            """;
+
     /**
      * 업체의 자료마다 한 행인 scoped까지의 WITH 절. 값은 vendor, line, tenant, given(평가한 등록번호, 정하지 못했으면 null)이다.
      *
@@ -110,16 +119,16 @@ class VendorFacts {
                 SELECT collection_origin, evidence_id::text, meta_code, value, NULL, valid_until, meta_version, NULL,
                        CASE WHEN meta_code IN ('management_certification', 'product_certification') THEN 'UNCONFIRMED' ELSE 'VALID' END,
                        num_nonnulls(product_model_ref, site_ref) > 0, NULL, NULL, product_model_ref, site_ref
-                FROM venfit.vendor_meta WHERE tenant_id = :tenant AND vendor_id = :vendor AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date)
-                  AND revoked_at IS NULL AND meta_version IS NOT NULL
-                  AND (collection_origin = 'CUSTOMER' OR collection_origin = 'REQUEST' AND reuse_pr_id =
-                      (SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = :line))
-            ), scoped AS (
-                -- 게시 품목이 공통 제품에 연결돼 있으면 제품으로 적는다
-                SELECT f.*, CASE origin WHEN 'BASE' THEN 'BASE' ELSE 'CUSTOMER' END AS kind,
-                       COALESCE(product_ref, 'product:' || COALESCE(f.product_id, i.product_id), 'listing_item:' || f.listing_item_id) AS model_ref
-                FROM facts f LEFT JOIN common_mirror.listing_item i ON i.listing_item_id = f.listing_item_id
-            """;
+                FROM venfit.vendor_meta WHERE vendor_id = :vendor AND \
+            """
+                    + REUSABLE
+                    + """
+                    ), scoped AS (
+                        -- 게시 품목이 공통 제품에 연결돼 있으면 제품으로 적는다
+                        SELECT f.*, CASE origin WHEN 'BASE' THEN 'BASE' ELSE 'CUSTOMER' END AS kind,
+                               COALESCE(product_ref, 'product:' || COALESCE(f.product_id, i.product_id), 'listing_item:' || f.listing_item_id) AS model_ref
+                        FROM facts f LEFT JOIN common_mirror.listing_item i ON i.listing_item_id = f.listing_item_id
+                    """;
 
     private final JdbcClient jdbc;
     private final RfqLines lines;

@@ -44,7 +44,16 @@ class WebPages {
 
     private CrawlerClient.Page read(String url) {
         try {
-            return crawler.fetch(new CrawlerClient.Target(url)).data();
+            var answer = crawler.fetch(new CrawlerClient.Target(url));
+            CrawlerClient.Page page = answer == null ? null : answer.data();
+            if (page == null
+                    || page.url() == null
+                    || page.content() == null
+                    || page.text() == null
+                    || page.fetchedAt() == null) {
+                throw unavailable();
+            }
+            return page;
         } catch (RestClientResponseException e) {
             throw refused(e.getResponseBodyAsByteArray());
         } catch (RestClientException e) {

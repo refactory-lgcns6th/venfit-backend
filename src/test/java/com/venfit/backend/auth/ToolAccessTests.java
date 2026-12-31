@@ -460,33 +460,48 @@ class ToolAccessTests {
                                 List.of(callers.systemTasks()));
                     }
                 });
-        assertThat(open.remove("[POST] [/tools/v1/vendors/{vendorId}/observations]"))
-                .containsExactly("VENDOR_RECOMMEND");
         assertThat(open)
                 .containsExactlyInAnyOrderEntriesOf(
-                        Map.of(
-                                "[POST] [/tools/v1/runs/{taskRunId}/finish]",
-                                List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE"),
-                                "[GET] [/tools/v1/erp/suppliers/{businessRegNo}/transactions]",
-                                List.of("VENDOR_RECOMMEND"),
-                                "[POST] [/tools/v1/metadata/collect]",
-                                List.of("VENDOR_RECOMMEND"),
-                                "[GET] [/tools/v1/vendors/{vendorId}/meta]",
-                                List.of("VENDOR_RECOMMEND"),
-                                "[PUT] [/tools/v1/eval-runs/{evalRunId}/vendors/{vendorId}]",
-                                List.of("VENDOR_RECOMMEND"),
-                                "[POST] [/tools/v1/web/fetch]",
-                                List.of("VENDOR_RECOMMEND"),
-                                "[POST] [/tools/v1/mail-drafts]",
-                                List.of("REMINDER_DRAFT"),
-                                "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
-                                List.of("REMINDER_DRAFT"),
-                                "[POST] [/tools/v1/quotes/{quoteId}/extract]",
-                                List.of("QUOTE_EXTRACT"),
-                                "[POST] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
-                                List.of("QUOTE_COMPARE"),
-                                "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
-                                List.of("QUOTE_COMPARE")));
+                        Map.ofEntries(
+                                Map.entry(
+                                        "[POST] [/tools/v1/runs/{taskRunId}/finish]",
+                                        List.of(
+                                                "VENDOR_RECOMMEND",
+                                                "REMINDER_DRAFT",
+                                                "QUOTE_COMPARE")),
+                                Map.entry(
+                                        "[GET] [/tools/v1/erp/suppliers/{businessRegNo}/transactions]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/metadata/collect]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[GET] [/tools/v1/vendors/{vendorId}/meta]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[PUT] [/tools/v1/eval-runs/{evalRunId}/vendors/{vendorId}]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/web/fetch]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/mail-drafts]",
+                                        List.of("REMINDER_DRAFT")),
+                                Map.entry(
+                                        "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
+                                        List.of("REMINDER_DRAFT")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/quotes/{quoteId}/extract]",
+                                        List.of("QUOTE_EXTRACT")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
+                                        List.of("QUOTE_COMPARE")),
+                                Map.entry(
+                                        "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
+                                        List.of("QUOTE_COMPARE")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/vendors/{vendorId}/observations]",
+                                        List.of("VENDOR_RECOMMEND"))));
     }
 
     /** T-12·T-30. 권한을 통과하면 빈 본문이라 422, 아니면 본문을 보기 전에 403이다. */

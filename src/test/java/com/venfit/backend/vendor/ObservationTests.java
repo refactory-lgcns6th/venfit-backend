@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -70,6 +71,14 @@ class ObservationTests extends RfqApiTest {
                         ("<p>" + TEXT + "</p>").getBytes(StandardCharsets.UTF_8),
                         TEXT,
                         Instant.now());
+    }
+
+    @AfterEach
+    void clearRefreshLock() {
+        jdbc.sql(
+                        "DELETE FROM venfit.vendor_refresh_lock WHERE vendor_id = 1014 AND owner_run_id = ?::uuid")
+                .param(EVAL)
+                .update();
     }
 
     @Test
@@ -309,6 +318,75 @@ class ObservationTests extends RfqApiTest {
                 .isEqualTo("UNRESOLVED:NO_RESULT");
         assertThat(count("vendor_meta")).isZero();
         assertThat(count("local_evidence")).isZero();
+    }
+
+    @Test
+    void releasesTheLockOnlyAfterTheFinalItemIsSaved() {
+        lockVendor();
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.eval_collect_item
+                            (tenant_id, eval_run_id, vendor_id, meta_code, subject_ref, trigger, call_no, status)
+                        SELECT tenant_id, eval_run_id, vendor_id, 'other', subject_ref, trigger, call_no, status
+                        FROM venfit.eval_collect_item WHERE meta_code = 'capability'
+                        """)
+                .update();
+        assertThat(save(1014, key(), foundBody()).status()).isEqualTo(200);
+        assertThat(refreshLocked()).isTrue();
+
+        var last =
+                Map.of(
+                        "evalRunId", EVAL,
+                        "callNo", 1,
+                        "siteRef", "42",
+                        "metaCode", "other",
+                        "result", "UNRESOLVED",
+                        "unresolvedReason", "NO_RESULT");
+        assertThat(save(1014, key(), last).status()).isEqualTo(200);
+        assertThat(refreshLocked()).isFalse();
+    }
+
+    @Test
+    void rejectsWaitingItemsWithoutReleasingTheLock() {
+        lockVendor();
+        jdbc.sql("UPDATE venfit.eval_collect_item SET status = 'LOCK_WAITING'").update();
+        assertThat(save(1014, key(), foundBody()).status()).isEqualTo(404);
+        assertThat(value("SELECT status FROM venfit.eval_collect_item")).isEqualTo("LOCK_WAITING");
+        assertThat(count("local_evidence")).isZero();
+        assertThat(refreshLocked()).isTrue();
+    }
+
+    @Test
+    void lateResultsDoNotReleaseTheNextCallsLock() {
+        lockVendor();
+        UUID nextOwner = UUID.randomUUID();
+        jdbc.sql("UPDATE venfit.vendor_refresh_lock SET owner_token = ? WHERE vendor_id = 1014")
+                .param(nextOwner)
+                .update();
+        assertThat(save(1014, key(), foundBody()).status()).isEqualTo(200);
+        assertThat(refreshLocked()).isTrue();
+        assertThat(
+                        value(
+                                "SELECT owner_token::text FROM venfit.vendor_refresh_lock WHERE vendor_id = 1014"))
+                .isEqualTo(nextOwner.toString());
+    }
+
+    private void lockVendor() {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.vendor_refresh_lock
+                            (vendor_id, tenant_id, owner_run_id, owner_token, is_updating, lease_until)
+                        SELECT 1014, tenant_id, eval_run_id, request_id, true, now() + interval '10 minutes'
+                        FROM venfit.collection_call WHERE eval_run_id = ?::uuid AND call_no = 1
+                        """)
+                .param(EVAL)
+                .update();
+    }
+
+    private boolean refreshLocked() {
+        return jdbc.sql("SELECT is_updating FROM venfit.vendor_refresh_lock WHERE vendor_id = 1014")
+                .query(Boolean.class)
+                .single();
     }
 
     @Test

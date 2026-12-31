@@ -31,6 +31,7 @@ class Observations {
     private final Documents documents;
     private final Evaluations evaluations;
     private final WorkRecords workRecords;
+    private final MetadataCollections collections;
 
     Observations(
             JdbcClient jdbc,
@@ -38,13 +39,15 @@ class Observations {
             JsonMapper json,
             Documents documents,
             Evaluations evaluations,
-            WorkRecords workRecords) {
+            WorkRecords workRecords,
+            MetadataCollections collections) {
         this.jdbc = jdbc;
         this.access = access;
         this.json = json;
         this.documents = documents;
         this.evaluations = evaluations;
         this.workRecords = workRecords;
+        this.collections = collections;
     }
 
     enum Result {
@@ -89,6 +92,13 @@ class Observations {
         if (observation.evalRunId() == null) {
             throw invalid("evalRunId");
         }
+        // 업무 기록의 품목행 참조가 T-10의 품목행·평가 잠금 순서와 충돌하지 않게 한다.
+        jdbc.sql(
+                        "SELECT 1 FROM venfit.purchase_request_line WHERE tenant_id = ? AND purchase_request_line_id = ? FOR KEY SHARE")
+                .params(access.tenantId(), lineId)
+                .query(Integer.class)
+                .optional()
+                .orElseThrow(RfqLines::notFound);
         evaluations.lock(run, lineId, observation.evalRunId());
         String requestKey = RfqLines.key(key);
         String body = json.writeValueAsString(observation);
@@ -156,39 +166,34 @@ class Observations {
                 target.status(),
                 status,
                 Map.of("idempotency_key", requestKey, "payload_hash", hash, "result", result));
-        // #311의 소유 토큰 확인과 조사 중 표시 해제를 이 트랜잭션에 연결한다.
+        collections.release(observation.evalRunId(), observation.callNo(), vendorId);
         return result;
     }
 
     private Target target(UUID lineId, long vendorId, Observation observation) {
-        String model = observation.productModelRef();
-        String site = observation.siteRef();
-        // #311의 수집 범위 해석 함수가 들어오면 이 비교를 공유한다.
+        var scope = new CollectScope(observation.productModelRef(), observation.siteRef());
         List<Target> matches =
                 jdbc.sql(
                                 """
                                 SELECT i.eval_collect_item_id AS id, i.status
                                 FROM venfit.eval_collect_item i
                                 JOIN venfit.collection_call c USING (tenant_id, eval_run_id, call_no)
-                                LEFT JOIN common_mirror.listing_item requested
-                                  ON requested.listing_item_id = substring(split_part(i.subject_ref, '|', 1) FROM '^listing_item:([0-9]+)$')::bigint
-                                LEFT JOIN common_mirror.listing_item observed
-                                  ON observed.listing_item_id = substring(:model FROM '^listing_item:([0-9]+)$')::bigint
                                 WHERE i.tenant_id = :tenant AND c.purchase_request_line_id = :line AND i.eval_run_id = :eval
                                   AND i.call_no = :call AND i.vendor_id = :vendor AND i.meta_code = :code
-                                  AND nullif(split_part(i.subject_ref, '|', 2), '') IS NOT DISTINCT FROM :site::text
-                                  AND COALESCE('product:' || requested.product_id, nullif(split_part(i.subject_ref, '|', 1), ''))
-                                      IS NOT DISTINCT FROM COALESCE('product:' || observed.product_id, :model::text)
+                                  AND i.status <> 'LOCK_WAITING'
+                                  AND %s IS NOT DISTINCT FROM %s
                                 FOR UPDATE OF i
-                                """)
+                                """
+                                        .formatted(
+                                                CollectScope.comparable("i.subject_ref"),
+                                                CollectScope.comparable(":subject::text")))
                         .param("tenant", access.tenantId())
                         .param("line", lineId)
                         .param("eval", observation.evalRunId())
                         .param("call", observation.callNo())
                         .param("vendor", vendorId)
                         .param("code", observation.metaCode())
-                        .param("model", model)
-                        .param("site", site)
+                        .param("subject", scope.subjectRef())
                         .query(Target.class)
                         .list();
         if (matches.size() != 1) {

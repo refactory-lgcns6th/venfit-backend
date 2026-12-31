@@ -48,6 +48,6 @@ class ToolLineHeaderTests {
                                 .contentType("application/json")
                                 .content("{}"))
                 .andExpect(status().isUnprocessableContent())
-                .andExpect(jsonPath("$.error.details[0]").value("X-Pr-Line-Id"));
+                .andExpect(jsonPath("$.error.details[0].field").value("X-Pr-Line-Id"));
     }
 }

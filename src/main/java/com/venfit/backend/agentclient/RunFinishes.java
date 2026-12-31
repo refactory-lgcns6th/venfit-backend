@@ -223,7 +223,7 @@ class RunFinishes {
                             SELECT k.vendor_id FROM venfit.vendor_refresh_lock k
                             JOIN venfit.collection_call c ON c.tenant_id = k.tenant_id AND c.request_id = k.owner_token
                             JOIN venfit.task_run t ON t.tenant_id = c.tenant_id AND t.payload ->> 'evalRunId' = c.eval_run_id::text
-                            WHERE t.task_run_id = ? AND t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN', 'EVIDENCE_COLLECT') AND k.lease_until > now()
+                            WHERE t.task_run_id = ? AND t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN', 'EVIDENCE_COLLECT') AND k.lease_until > clock_timestamp()
                             ORDER BY k.vendor_id FOR UPDATE OF k)
                         """)
                 .param(taskRunId)

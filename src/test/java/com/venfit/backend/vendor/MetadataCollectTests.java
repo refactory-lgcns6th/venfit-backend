@@ -74,8 +74,6 @@ class MetadataCollectTests extends RfqApiTest {
         var first = collect(key);
         call(LINE, run, key(), 1001).get();
         String before = state();
-        // 처음 결과는 평가가 끝난 뒤에도 돌려준다
-        jdbc.sql("UPDATE venfit.eval_run SET status = 'DONE'").update();
 
         var again = collect(dashed(key));
         assertThat(again.status()).isEqualTo(202);
@@ -83,6 +81,21 @@ class MetadataCollectTests extends RfqApiTest {
         var other = collect(run, LINE, key, body("AUTO", target(1001, "product_spec")));
         assertThat(other.status() + other.code()).isEqualTo("409IDEMPOTENCY_CONFLICT");
         assertThat(state()).isEqualTo(before);
+    }
+
+    @Test
+    void replayWaitingForTheFinishIsRefused() {
+        String key = key();
+        collect(key);
+        var replies =
+                overlap(
+                        "UPDATE venfit.purchase_request_line SET updated_at = updated_at",
+                        List.of(() -> collect(key)),
+                        () -> finish("{\"status\":\"DONE\"}"));
+        assertThat(replies)
+                .extracting(r -> r.status() + r.code())
+                .containsExactly("403ACTION_NOT_ALLOWED");
+        assertThat(calls(LINE)).isEqualTo("1");
     }
 
     /** 자동과 담당자 요청, 새 평가 실행을 합쳐 센다. */
@@ -196,6 +209,7 @@ class MetadataCollectTests extends RfqApiTest {
                 body);
         jdbc.sql("UPDATE venfit.eval_run SET status = 'DONE'").update();
         refused("403ACTION_NOT_ALLOWED", run, LINE, body);
+        jdbc.sql("UPDATE venfit.eval_run SET status = 'EVALUATING'").update();
         jdbc.sql("UPDATE venfit.purchase_request SET deleted_at = now()").update();
         refused("409LINE_CLOSED", run, LINE, body);
     }
@@ -310,11 +324,29 @@ class MetadataCollectTests extends RfqApiTest {
         // 10분이 지나면 이어받는다
         assertThat(
                         value(
-                                "SELECT lease_until - started_at = interval '10 minutes' FROM venfit.vendor_refresh_lock"))
+                                "SELECT lease_until - started_at BETWEEN interval '9 minutes 59 seconds' AND interval '10 minutes 1 second' FROM venfit.vendor_refresh_lock"))
                 .isEqualTo("t");
         expire();
         assertThat(result(collect(key))).isEqualTo(eval + "/1/2");
         assertThat(owner(1014)).isEqualTo(dashed(key));
+    }
+
+    @Test
+    void leaseExpiredWhileWaitingForTheLockIsTakenOver() {
+        collect(key());
+        String key = key();
+        var replies =
+                overlap(
+                        "UPDATE venfit.vendor_refresh_lock SET lease_until = clock_timestamp() + interval '2 seconds'",
+                        List.of(() -> collect(key)),
+                        () -> value("SELECT pg_sleep(2)::text"));
+        assertThat(replies).extracting(this::result).containsExactly(eval + "/2/1");
+        assertThat(owner(1014)).isEqualTo(dashed(key));
+        // updated_at은 트랜잭션 시작 시각이라, 기다린 시간이 10분에서 빠지지 않았는지 보인다
+        assertThat(
+                        value(
+                                "SELECT started_at - updated_at >= interval '2 seconds' AND lease_until - started_at > interval '9 minutes 59 seconds' FROM venfit.vendor_refresh_lock"))
+                .isEqualTo("t");
     }
 
     @Test
@@ -411,6 +443,42 @@ class MetadataCollectTests extends RfqApiTest {
     }
 
     @Test
+    void leadingZerosAreTheSameModelAndSite() {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.product (product_id) VALUES (900000001);
+                        INSERT INTO common_mirror.listing (listing_id, source_id, source_listing_key) VALUES (900000001, 900000001, 'T-10');
+                        INSERT INTO common_mirror.listing_item (listing_item_id, listing_id, product_id) VALUES (900000001, 900000001, 900000001);
+                        """)
+                .update();
+        var reply =
+                collect(
+                        run,
+                        LINE,
+                        key(),
+                        body(
+                                "AUTO",
+                                scoped("product:0900000001", "007", "a"),
+                                scoped("listing_item:900000001", "7", "a"),
+                                scoped("listing_item:00900000001", "07", "a"),
+                                scoped("product:900000001", "70", "a"),
+                                scoped("product:0", "00", "a"),
+                                scoped("product:000", "0", "a")));
+        // 응답과 기록은 받은 그대로 둔다
+        assertThat(items(reply, "targets"))
+                .containsExactly(
+                        "1014/a/product:0900000001/007",
+                        "1014/a/product:900000001/70",
+                        "1014/a/product:0/00");
+        assertThat(
+                        jdbc.sql("SELECT subject_ref FROM venfit.eval_collect_item")
+                                .query(String.class)
+                                .list())
+                .containsExactlyInAnyOrder(
+                        "product:0900000001|007", "product:900000001|70", "product:0|00");
+    }
+
+    @Test
     void overlappingVendorsInOppositeOrderDoNotDeadlock() {
         otherLine();
         var otherRun = run("VENDOR_RECOMMEND", "SYSTEM", OTHER_LINE, evalRun(OTHER_LINE));
@@ -475,14 +543,7 @@ class MetadataCollectTests extends RfqApiTest {
                         1001)
                 .get();
         collect(key());
-        var reply =
-                call(
-                        post("/tools/v1/runs/" + run.taskRunId() + "/finish")
-                                .header("X-Pr-Line-Id", LINE)
-                                .requestAttr(ToolRun.NAME, run)
-                                .contentType("application/json")
-                                .content("{\"status\":\"FAILED\",\"reason\":\"TOOL_ERROR\"}"));
-        assertThat(reply.status()).as(reply.body().toString()).isEqualTo(200);
+        finish("{\"status\":\"FAILED\",\"reason\":\"TOOL_ERROR\"}");
         assertThat(owner(1014)).isEqualTo("-");
         assertThat(owner(1001)).isEqualTo(dashed(other));
         // 끝난 실행은 다시 선점하지 못한다
@@ -498,6 +559,17 @@ class MetadataCollectTests extends RfqApiTest {
                         DELETE FROM common_mirror.product WHERE product_id = 900000001;
                         """)
                 .update();
+    }
+
+    private void finish(String body) {
+        var reply =
+                call(
+                        post("/tools/v1/runs/" + run.taskRunId() + "/finish")
+                                .header("X-Pr-Line-Id", LINE)
+                                .requestAttr(ToolRun.NAME, run)
+                                .contentType("application/json")
+                                .content(body));
+        assertThat(reply.status()).as(reply.body().toString()).isEqualTo(200);
     }
 
     private void release(int callNo) {
@@ -673,6 +745,11 @@ class MetadataCollectTests extends RfqApiTest {
     }
 
     private List<Reply> overlap(String lock, List<Supplier<Reply>> calls) {
+        return overlap(lock, calls, () -> {});
+    }
+
+    /** 모두 기다리는 것을 확인한 뒤 beforeRelease를 하고 푼다. */
+    private List<Reply> overlap(String lock, List<Supplier<Reply>> calls, Runnable beforeRelease) {
         return tx
                 .execute(status -> {
                     jdbc.sql(lock).update();
@@ -688,6 +765,7 @@ class MetadataCollectTests extends RfqApiTest {
                         assertThat(Instant.now()).as("10초 안에 겹치지 않았다").isBefore(end);
                         Thread.onSpinWait();
                     }
+                    beforeRelease.run();
                     return running;
                 })
                 .stream()

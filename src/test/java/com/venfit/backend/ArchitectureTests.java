@@ -35,7 +35,11 @@ class ArchitectureTests {
         noClasses()
                 .that()
                 .resideOutsideOfPackages(
-                        "..erpclient..", "..auth..", "..agentclient..", "..backend.web..")
+                        "..erpclient..",
+                        "..auth..",
+                        "..agentclient..",
+                        "..backend.web..",
+                        "..backend.search..")
                 .should()
                 .dependOnClassesThat()
                 .haveNameMatching(

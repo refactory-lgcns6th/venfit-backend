@@ -326,6 +326,19 @@ class ObservationTests extends RfqApiTest {
     }
 
     @Test
+    void rejectsNulCharactersButAcceptsTheSameTextWrittenOut() {
+        var request = foundBody();
+        request.put("value", Map.of("공정", List.of("연마\u0000")));
+        Reply refused = save(1014, key(), request);
+        assertThat(refused.status()).isEqualTo(422);
+        assertThat(refused.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(count("local_evidence")).isZero();
+
+        request.put("value", "\\u0000");
+        assertThat(save(1014, key(), request).status()).isEqualTo(200);
+    }
+
+    @Test
     void rejectsDocumentsFromAnotherTenant() {
         jdbc.sql("UPDATE venfit.raw_doc SET tenant_id = gen_random_uuid() WHERE storage_ref = ?")
                 .param(storageRef)

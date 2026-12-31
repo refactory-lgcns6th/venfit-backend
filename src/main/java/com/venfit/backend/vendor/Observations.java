@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.NulChars;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.Documents;
 import com.venfit.backend.rfq.Hashes;
@@ -101,10 +102,11 @@ class Observations {
                 .orElseThrow(RfqLines::notFound);
         evaluations.lock(run, lineId, observation.evalRunId());
         String requestKey = RfqLines.key(key);
-        String body = json.writeValueAsString(observation);
-        if (body.contains("\\u0000")) {
+        // PostgreSQL의 글자와 jsonb에는 NUL을 넣을 수 없다
+        if (NulChars.in(json.valueToTree(observation))) {
             throw invalid("observation");
         }
+        String body = json.writeValueAsString(observation);
         String canonical =
                 jdbc.sql(
                                 "SELECT pg_advisory_xact_lock(hashtextextended(?, 0)), ?::jsonb::text AS body")

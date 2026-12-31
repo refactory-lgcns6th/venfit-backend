@@ -215,6 +215,19 @@ class RunFinishes {
                         """)
                 .param(taskRunId)
                 .update();
+        // 끝난 수집의 업체를 다른 실행이 10분을 기다리지 않고 조사하게 한다. T-10과 같은 순서로 잠근다
+        jdbc.sql(
+                        """
+                        UPDATE venfit.vendor_refresh_lock v SET is_updating = false, owner_token = NULL, lease_until = NULL, updated_at = now()
+                        WHERE v.vendor_id IN (
+                            SELECT k.vendor_id FROM venfit.vendor_refresh_lock k
+                            JOIN venfit.collection_call c ON c.tenant_id = k.tenant_id AND c.request_id = k.owner_token
+                            JOIN venfit.task_run t ON t.tenant_id = c.tenant_id AND t.payload ->> 'evalRunId' = c.eval_run_id::text
+                            WHERE t.task_run_id = ? AND t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN', 'EVIDENCE_COLLECT') AND k.lease_until > clock_timestamp()
+                            ORDER BY k.vendor_id FOR UPDATE OF k)
+                        """)
+                .param(taskRunId)
+                .update();
     }
 
     private static ApiException invalid(String field) {

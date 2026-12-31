@@ -64,12 +64,16 @@ public class FinalReviews {
     public FinalReviewResponse createForBuyer(UUID lineId, String key, FinalReviewRequest req) {
         CurrentUser buyer = support.requireBuyer();
         if (req == null || req.basisQuoteComparisonId() == null) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "기준 비교표 ID가 필요합니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED,
+                    "기준 비교표 ID가 필요합니다.",
+                    List.of("basisQuoteComparisonId"));
         }
         if (req.earlyDecision() != null
                 && req.earlyDecision().reason() != null
                 && req.earlyDecision().reason().indexOf('\0') >= 0) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.", List.of("reason"));
         }
         String earlyReason = normalizeReason(req.earlyDecision());
 
@@ -221,7 +225,10 @@ public class FinalReviews {
     public PrepareResponse prepareForTool(UUID lineId, PrepareRequest req, UUID headerLineId) {
         RfqLines.requireSameLine(headerLineId, lineId);
         if (req == null || req.basisQuoteComparisonId() == null) {
-            throw new ApiException(ErrorCode.VALIDATION_FAILED, "기준 비교표 ID가 필요합니다.");
+            throw new ApiException(
+                    ErrorCode.VALIDATION_FAILED,
+                    "기준 비교표 ID가 필요합니다.",
+                    List.of("basisQuoteComparisonId"));
         }
         LineInfo line = support.lockLine(lineId, null);
         UUID tenantId = support.tenantId();
@@ -241,17 +248,28 @@ public class FinalReviews {
         if (req.explanations() != null) {
             for (ExplanationInput exp : req.explanations()) {
                 if (exp == null || exp.rfqVendorId() == null) {
-                    throw new ApiException(ErrorCode.VALIDATION_FAILED, "설명 대상 업체 ID가 필요합니다.");
+                    throw new ApiException(
+                            ErrorCode.VALIDATION_FAILED,
+                            "설명 대상 업체 ID가 필요합니다.",
+                            List.of("rfqVendorId"));
                 }
-                if ((exp.text() != null && exp.text().indexOf('\0') >= 0)
-                        || (exp.evidenceIds() != null
-                                && exp.evidenceIds().stream()
-                                        .anyMatch(e -> e != null && e.indexOf('\0') >= 0))) {
-                    throw new ApiException(ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.");
+                List<String> invalid = new ArrayList<>();
+                if (exp.text() != null && exp.text().indexOf('\0') >= 0) {
+                    invalid.add("text");
+                }
+                if (exp.evidenceIds() != null
+                        && exp.evidenceIds().stream()
+                                .anyMatch(e -> e != null && e.indexOf('\0') >= 0)) {
+                    invalid.add("evidenceIds");
+                }
+                if (!invalid.isEmpty()) {
+                    throw new ApiException(
+                            ErrorCode.VALIDATION_FAILED, "허용되지 않는 문자가 포함되어 있습니다.", invalid);
                 }
                 RankedRow target = byVendor.get(exp.rfqVendorId());
                 if (target == null) {
-                    throw new ApiException(ErrorCode.VALIDATION_FAILED, "비교표에 없는 업체입니다.");
+                    throw new ApiException(
+                            ErrorCode.VALIDATION_FAILED, "비교표에 없는 업체입니다.", List.of("rfqVendorId"));
                 }
                 validateExplanationText(exp.text(), target, basis, line);
                 explanationMap.put(
@@ -351,11 +369,16 @@ public class FinalReviews {
                                     Integer.parseInt(m.group(2)),
                                     Integer.parseInt(m.group(3)));
                 } catch (RuntimeException e) {
-                    throw new ApiException(ErrorCode.VALIDATION_FAILED, "추천 사유의 날짜 형식이 올바르지 않습니다.");
+                    throw new ApiException(
+                            ErrorCode.VALIDATION_FAILED,
+                            "추천 사유의 날짜 형식이 올바르지 않습니다.",
+                            List.of("text"));
                 }
                 if (!allowedDates.contains(parsed)) {
                     throw new ApiException(
-                            ErrorCode.VALIDATION_FAILED, "추천 사유의 날짜가 비교표 값과 일치하지 않습니다.");
+                            ErrorCode.VALIDATION_FAILED,
+                            "추천 사유의 날짜가 비교표 값과 일치하지 않습니다.",
+                            List.of("text"));
                 }
                 m.appendReplacement(sb, " ");
             }
@@ -401,7 +424,8 @@ public class FinalReviews {
             if (!amount && !quantity && !days && !rank) {
                 throw new ApiException(
                         ErrorCode.VALIDATION_FAILED,
-                        "추천 사유의 수치가 비교표 값과 일치하지 않습니다. 금액은 원 단위 숫자로, 수량·납기·순위는 단위를 붙여 적어 주세요.");
+                        "추천 사유의 수치가 비교표 값과 일치하지 않습니다. 금액은 원 단위 숫자로, 수량·납기·순위는 단위를 붙여 적어 주세요.",
+                        List.of("text"));
             }
         }
     }

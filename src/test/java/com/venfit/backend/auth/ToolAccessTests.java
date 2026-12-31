@@ -382,6 +382,39 @@ class ToolAccessTests {
         }
     }
 
+    /** T-09는 명세의 호출자에게만 답한다. */
+    @ParameterizedTest
+    @CsvSource({
+        "P20101, CHAT, buyer, true",
+        "P20101, CHAT, recommendation, true",
+        "P20101, CHAT, metadata, true",
+        "P20101, FINAL_REVIEW, handoff, true",
+        "SYSTEM, VENDOR_RECOMMEND, metadata, true",
+        "P20101, CHAT, requester, false",
+        "P20101, CHAT, intake, false",
+        "P20101, CHAT, quotation, false",
+        "P20101, CHAT, negotiation, false",
+        "SYSTEM, QUOTE_EXTRACT, event, false"
+    })
+    void vendorMetaAnswersOnlyItsCallers(String actor, String task, String agent, boolean allowed)
+            throws Exception {
+        String kind = "SYSTEM".equals(actor) ? "ERP_EVENT" : "USER_ACTION";
+        var result =
+                mvc.perform(
+                        onToolPort(
+                                get("/tools/v1/vendors/1014/meta?metaCodes=company_name")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run("RUNNING", actor, LINE, kind, task))
+                                        .header("X-Agent-Id", agent)
+                                        .header("X-Pr-Line-Id", LINE)));
+        if (allowed) {
+            result.andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.values[0].value").value("유니진공"));
+        } else {
+            refused(result, 403, "ACTION_NOT_ALLOWED");
+        }
+    }
+
     /** 인증을 거친 도구가 실제로 답하는지. 자동 작업은 로그인한 직원이 없어도 된다. */
     @Test
     void theToolAnswersBothTheEmployeesRunAndTheAutomaticRun() throws Exception {
@@ -433,6 +466,8 @@ class ToolAccessTests {
                                 "[POST] [/tools/v1/runs/{taskRunId}/finish]",
                                 List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE"),
                                 "[GET] [/tools/v1/erp/suppliers/{businessRegNo}/transactions]",
+                                List.of("VENDOR_RECOMMEND"),
+                                "[GET] [/tools/v1/vendors/{vendorId}/meta]",
                                 List.of("VENDOR_RECOMMEND"),
                                 "[PUT] [/tools/v1/eval-runs/{evalRunId}/vendors/{vendorId}]",
                                 List.of("VENDOR_RECOMMEND"),
@@ -1125,6 +1160,75 @@ class ToolAccessTests {
                 .andExpect(jsonPath("$.data.purchaseRequestId").value(draft.toString()))
                 .andExpect(jsonPath("$.data.versionNo").value(2));
         assertThat(output).doesNotContain("비밀 볼트");
+    }
+
+    /** T-38. U-010과 같은 내용을 본인 초안만 주고, 409 뒤 읽은 버전으로 다시 저장된다. */
+    @Test
+    void draftIsReadLikeTheScreenAndSavedAgain() throws Exception {
+        requesterLogin("REQUESTER");
+        var screen =
+                new Cookie(
+                        Cookies.SESSION,
+                        sessions.create(
+                                "M20101", idp.refresh(new LoginSessions.Tokens("old", "refresh"))));
+        UUID draft = otherRequest();
+        UUID other = otherRequestOf(draft);
+        UUID run = chat("REQUESTER", draft.toString(), null);
+        save(run, draft, draft).andExpect(status().isOk());
+        rejected(save(run, draft, draft), 409, "VERSION_MISMATCH");
+
+        String tool = body(read(run, "intake", draft, draft));
+        assertThat(tool)
+                .isEqualTo(
+                        body(
+                                mvc.perform(
+                                        get("/api/v1/purchase-requests/" + draft + "/draft")
+                                                .cookie(screen))));
+        int version = JsonPath.<Integer>read(tool, "$.data.versionNo");
+        assertThat(version).isEqualTo(2);
+        String line = JsonPath.read(tool, "$.data.lines[0].purchaseRequestLineId");
+        mvc.perform(
+                        onToolPort(
+                                put("/tools/v1/purchase-requests/" + draft + "/draft")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", "intake")
+                                        .header("X-Pr-Id", draft)
+                                        .header("X-Pr-Line-Id", line)
+                                        .header("If-Match", version)
+                                        .contentType("application/json")
+                                        .content(
+                                                "{\"versionNo\":2,\"lines\":[{\"lineNo\":1,\"rawText\":\"볼트\",\"missingFields\":[]}]}")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.versionNo").value(3));
+
+        refused(read(run, "quotation", draft, draft), 403, "ACTION_NOT_ALLOWED");
+        refused(read(run, "intake", other, other), 404, "NOT_FOUND");
+        rejected(read(run, "intake", other, draft), 404, "NOT_FOUND");
+        rejected(read(run, "intake", draft, null), 422, "VALIDATION_FAILED");
+        // 초안이 연결되지 않은 실행도 없는 대상은 주지 않는다
+        UUID unlinked = chat("REQUESTER", null, null);
+        UUID missing = UUID.randomUUID();
+        refused(read(unlinked, "intake", missing, missing), 404, "NOT_FOUND");
+        for (String change :
+                List.of(
+                        "requester_emp_no = 'M99999'",
+                        "requester_emp_no = 'M20101', tenant_id = '00000000-0000-4000-8000-0000000000c2'")) {
+            jdbc.sql("UPDATE venfit.purchase_request SET " + change).update();
+            refused(read(run, "intake", draft, draft), 404, "NOT_FOUND");
+        }
+    }
+
+    private ResultActions read(UUID run, String agent, UUID path, UUID header) throws Exception {
+        var request =
+                get("/tools/v1/purchase-requests/" + path + "/draft")
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", agent);
+        if (header != null) {
+            request.header("X-Pr-Id", header);
+        }
+        return mvc.perform(onToolPort(request));
     }
 
     private ResultActions save(UUID run, UUID path, UUID header) throws Exception {

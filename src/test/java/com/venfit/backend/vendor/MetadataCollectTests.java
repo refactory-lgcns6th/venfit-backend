@@ -229,6 +229,9 @@ class MetadataCollectTests extends RfqApiTest {
                 "[{'vendorId':1014,'metaCodes':['a'],'productModelRef':'7200'}]",
                 "[{'vendorId':1014,'metaCodes':['a'],'productModelRef':'product:1|2'}]",
                 "[{'vendorId':1014,'metaCodes':['a'],'siteRef':'x'}]",
+                "[{'vendorId':1014,'metaCodes':['a'],'productModelRef':'product:042'}]",
+                "[{'vendorId':1014,'metaCodes':['a'],'productModelRef':'listing_item:00'}]",
+                "[{'vendorId':1014,'metaCodes':['a'],'siteRef':'007'}]",
                 "[{'vendorId':1014,'metaCodes':['product_spec']},{'vendorId':999999999,'metaCodes':['product_spec']}]"
             })
     void badTargetsAreRefused(String targets) {
@@ -440,42 +443,6 @@ class MetadataCollectTests extends RfqApiTest {
                 .containsExactly(
                         "1014/product_spec/product:900000001/8",
                         "1014/product_spec/listing_item:900000002/7");
-    }
-
-    @Test
-    void leadingZerosAreTheSameModelAndSite() {
-        jdbc.sql(
-                        """
-                        INSERT INTO common_mirror.product (product_id) VALUES (900000001);
-                        INSERT INTO common_mirror.listing (listing_id, source_id, source_listing_key) VALUES (900000001, 900000001, 'T-10');
-                        INSERT INTO common_mirror.listing_item (listing_item_id, listing_id, product_id) VALUES (900000001, 900000001, 900000001);
-                        """)
-                .update();
-        var reply =
-                collect(
-                        run,
-                        LINE,
-                        key(),
-                        body(
-                                "AUTO",
-                                scoped("product:0900000001", "007", "a"),
-                                scoped("listing_item:900000001", "7", "a"),
-                                scoped("listing_item:00900000001", "07", "a"),
-                                scoped("product:900000001", "70", "a"),
-                                scoped("product:0", "00", "a"),
-                                scoped("product:000", "0", "a")));
-        // 응답과 기록은 받은 그대로 둔다
-        assertThat(items(reply, "targets"))
-                .containsExactly(
-                        "1014/a/product:0900000001/007",
-                        "1014/a/product:900000001/70",
-                        "1014/a/product:0/00");
-        assertThat(
-                        jdbc.sql("SELECT subject_ref FROM venfit.eval_collect_item")
-                                .query(String.class)
-                                .list())
-                .containsExactlyInAnyOrder(
-                        "product:0900000001|007", "product:900000001|70", "product:0|00");
     }
 
     @Test

@@ -17,9 +17,9 @@ import tools.jackson.databind.json.JsonMapper;
 @Service
 class VendorFacts {
 
-    static final String MODEL_REF = "(product|listing_item):[0-9]+";
+    static final String MODEL_REF = "(product|listing_item):(0|[1-9][0-9]*)";
 
-    static final String SITE_REF = "[0-9]+";
+    static final String SITE_REF = "(0|[1-9][0-9]*)";
 
     static boolean validRef(String ref, String format) {
         if (!ref.matches(format)) {
@@ -36,7 +36,7 @@ class VendorFacts {
     /** 이 구매요청에 다시 쓸 수 있는 고객사 관측(vendor_meta). 값은 tenant, line이다. */
     static final String REUSABLE =
             """
-            tenant_id = :tenant AND (valid_until IS NULL OR valid_until >= (now() AT TIME ZONE 'Asia/Seoul')::date)
+            tenant_id = :tenant AND (valid_until IS NULL OR valid_until >= (statement_timestamp() AT TIME ZONE 'Asia/Seoul')::date)
               AND revoked_at IS NULL AND meta_version IS NOT NULL
               AND (collection_origin = 'CUSTOMER' OR collection_origin = 'REQUEST' AND reuse_pr_id =
                   (SELECT purchase_request_id FROM venfit.purchase_request_line WHERE purchase_request_line_id = :line))

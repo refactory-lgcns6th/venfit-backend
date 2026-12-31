@@ -22,14 +22,11 @@ record CollectScope(String productModelRef, String siteRef) {
                         + (siteRef == null ? "" : siteRef);
     }
 
-    /**
-     * 비교할 값으로 바꾸는 SQL. 공통 제품에 연결된 게시 품목은 그 제품으로 보고, 숫자 앞의 0은 없앤다. 둘 다 null일 수 있어 IS NOT DISTINCT
-     * FROM으로 비교한다.
-     */
+    /** 비교할 값으로 바꾸는 SQL. 공통 제품에 연결된 게시 품목은 그 제품으로 본다. 둘 다 null일 수 있어 IS NOT DISTINCT FROM으로 비교한다. */
     static String comparable(String subjectRef) {
         return """
-        regexp_replace(COALESCE((SELECT 'product:' || product_id || substring(%1$s FROM '[|].*$') FROM common_mirror.listing_item
-                  WHERE listing_item_id = substring(%1$s FROM '^listing_item:([0-9]+)[|]')::bigint), %1$s), '([:|])0+([0-9])', '\\1\\2', 'g')\
+        COALESCE((SELECT 'product:' || product_id || substring(%1$s FROM '[|].*$') FROM common_mirror.listing_item
+                  WHERE listing_item_id = substring(%1$s FROM '^listing_item:([0-9]+)[|]')::bigint), %1$s)\
         """
                 .formatted(subjectRef);
     }

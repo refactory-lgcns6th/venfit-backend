@@ -469,6 +469,8 @@ class ToolAccessTests {
                                 List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE"),
                                 "[GET] [/tools/v1/erp/suppliers/{businessRegNo}/transactions]",
                                 List.of("VENDOR_RECOMMEND"),
+                                "[POST] [/tools/v1/metadata/collect]",
+                                List.of("VENDOR_RECOMMEND"),
                                 "[GET] [/tools/v1/vendors/{vendorId}/meta]",
                                 List.of("VENDOR_RECOMMEND"),
                                 "[PUT] [/tools/v1/eval-runs/{evalRunId}/vendors/{vendorId}]",

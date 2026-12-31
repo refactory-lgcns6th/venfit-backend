@@ -35,6 +35,7 @@ class ToolLineHeaderTests {
         "POST, rfq-vendors/{id}/negotiation-target-range",
         "GET, purchase-request-lines/{id}/work-records",
         "GET, erp/suppliers/{id}/transactions",
+        "POST, metadata/collect",
         "GET, vendors/1014/meta",
         "POST, vendors/1014/observations",
         "PUT, eval-runs/{id}/vendors/1014"

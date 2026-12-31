@@ -98,6 +98,8 @@ class MetadataCollections {
         }
         requireRefs(request.targets());
         String body = json.writeValueAsString(request);
+        // 품목행을 기다리는 동안 T-34가 끝냈으면 재전송도 거절한다
+        UUID evalRunId = evaluation(run, lineId);
         var recorded =
                 jdbc.sql(
                                 "SELECT eval_run_id, call_no, calls_remaining, request_body = ?::jsonb AS same FROM venfit.collection_call WHERE tenant_id = ? AND request_id = ?::uuid")
@@ -117,7 +119,6 @@ class MetadataCollections {
                     only(request.targets(), recordedItems(first, true)::remove));
         }
         line.requireOpen();
-        UUID evalRunId = evaluation(run, lineId);
         requireVendors(request.targets());
 
         // 잠근 뒤에 읽어야 방금 표시를 푼 수집의 결과가 보인다
@@ -158,7 +159,7 @@ class MetadataCollections {
         jdbc.sql(
                         """
                         UPDATE venfit.vendor_refresh_lock SET tenant_id = :tenant, is_updating = true, owner_token = :key::uuid, owner_run_id = :eval,
-                            started_at = now(), lease_until = now() + interval '10 minutes', updated_at = now()
+                            started_at = clock_timestamp(), lease_until = clock_timestamp() + interval '10 minutes', updated_at = now()
                         WHERE vendor_id IN (:vendors)
                         """)
                 .param("tenant", access.tenantId())
@@ -196,7 +197,7 @@ class MetadataCollections {
                         UPDATE venfit.vendor_refresh_lock v SET is_updating = false, owner_token = NULL, lease_until = NULL, updated_at = now()
                         FROM venfit.collection_call c
                         WHERE c.tenant_id = ? AND c.eval_run_id = ? AND c.call_no = ? AND v.vendor_id = ?
-                          AND v.owner_token = c.request_id AND v.lease_until > now()
+                          AND v.owner_token = c.request_id AND v.lease_until > clock_timestamp()
                           AND NOT EXISTS (SELECT 1 FROM venfit.eval_collect_item i
                               WHERE i.tenant_id = c.tenant_id AND i.eval_run_id = c.eval_run_id AND i.call_no = c.call_no
                                 AND i.vendor_id = v.vendor_id AND i.status NOT IN ('FOUND', 'REUSED', 'UNRESOLVED'))
@@ -207,23 +208,21 @@ class MetadataCollections {
 
     /** 업체마다 한 행을 번호 순서로 잠그고, 다른 호출이 조사 중인 업체를 돌려준다. 순서가 같아야 겹친 요청끼리 서로 기다리지 않는다. */
     private Set<Long> lockVendors(List<Target> targets) {
-        record Row(long vendorId, boolean busy) {}
-        return jdbc
-                .sql(
+        jdbc.sql(
                         """
                         INSERT INTO venfit.vendor_refresh_lock AS v (vendor_id, tenant_id)
                         SELECT id, :tenant::uuid FROM unnest(:vendors::bigint[]) id ORDER BY id
                         ON CONFLICT (vendor_id) DO UPDATE SET updated_at = v.updated_at
-                        RETURNING vendor_id, is_updating AND COALESCE(lease_until > now(), false) AS busy
                         """)
                 .param("tenant", access.tenantId())
                 .param("vendors", vendorIds(targets).toArray(Long[]::new))
-                .query(Row.class)
-                .list()
-                .stream()
-                .filter(Row::busy)
-                .map(Row::vendorId)
-                .collect(Collectors.toSet());
+                .update();
+        // 잠금을 기다리는 동안 만료될 수 있어 모두 잠근 뒤의 시각으로 판단한다
+        return jdbc.sql(
+                        "SELECT vendor_id FROM venfit.vendor_refresh_lock WHERE vendor_id IN (:vendors) AND is_updating AND lease_until > clock_timestamp()")
+                .param("vendors", vendorIds(targets))
+                .query(Long.class)
+                .set();
     }
 
     /** 이 평가에서 이미 찾았고 지금도 T-09가 돌려주는 결과. 찾지 못한 항목은 다시 조사할 수 있다. */
@@ -284,6 +283,7 @@ class MetadataCollections {
                 .toList();
     }
 
+    /** 처음 응답의 대기 여부를 LOCK_WAITING으로 되살리므로 이 상태는 나중에도 바꾸면 안 된다. */
     private Set<Item> recordedItems(Recorded call, boolean waiting) {
         return new HashSet<>(
                 jdbc.sql(

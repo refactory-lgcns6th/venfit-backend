@@ -63,11 +63,121 @@ class RecommendationRerunTests extends RfqApiTest {
         assertThat(texts(run)).containsExactlyInAnyOrder("구경 30 mm", "기업 안정성", "당일 출고");
 
         finish(run, "DONE", "NONE");
+        judge(run, 1014, "STABILITY", "NO_RESULT");
+        String removedKey = added.path("criterionKey").asString();
+        judge(run, 1014, removedKey, "AMBIGUOUS");
         // 빼기만 해도 되고, 지정하지 않은 조건은 남는다
-        var second = write(RERUN, key(), remove(added.path("criterionKey").asString()));
+        var second = write(RERUN, key(), remove(removedKey));
         assertThat(second.status()).isEqualTo(202);
-        assertThat(texts(second.data().path("evalRunId").asString()))
-                .containsExactlyInAnyOrder("구경 30 mm", "기업 안정성");
+        String nextRun = second.data().path("evalRunId").asString();
+        assertThat(texts(nextRun)).containsExactlyInAnyOrder("구경 30 mm", "기업 안정성");
+        assertThat(judgmentKeys(nextRun)).containsExactly("STABILITY");
+        assertThat(judgmentKeys(run)).containsExactlyInAnyOrder("STABILITY", removedKey);
+    }
+
+    @Test
+    void copiesPriorCandidatesEvidenceAndFinalJudgmentsWithoutRecommendingThem() {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.eval_run SET shown_rounds = 1, mirror_version = 42, mirror_synced_at = now();
+                        UPDATE venfit.eval_candidate SET status = 'NOT_RECOMMENDED', rank = NULL, shown_round = NULL WHERE vendor_id = 1001;
+                        UPDATE venfit.eval_candidate SET status = 'EXCLUDED', exclusion_reason = 'REQUIRED_UNMET',
+                            rank = NULL, shown_round = NULL WHERE vendor_id = 1016;
+                        INSERT INTO venfit.eval_candidate (tenant_id, eval_run_id, vendor_id, is_existing_supplier, spec_match, status, exclusion_reason)
+                        SELECT tenant_id, eval_run_id, v.vendor_id, false, 'PENDING', 'EXCLUDED', v.reason
+                        FROM venfit.eval_run CROSS JOIN (VALUES (2001, 'REQUIRED_UNKNOWN'), (2002, 'ITEM_NOT_HANDLED')) v(vendor_id, reason);
+                        UPDATE venfit.eval_candidate SET reason_evidence_ids = ARRAY['ref'] WHERE vendor_id = 1014;
+                        INSERT INTO venfit.eval_evidence (tenant_id, eval_candidate_id, evidence_ref, source_kind, source_versions, snapshot, saved_at)
+                        SELECT tenant_id, eval_candidate_id, 'ref', 'TEST', '{"v": 1}', '{"vendor": 1014}', '2026-12-01'
+                        FROM venfit.eval_candidate WHERE vendor_id = 1014;
+                        INSERT INTO venfit.eval_judgment (tenant_id, eval_candidate_id, criterion_key, round, verdict, judged_by, evidence_ids, is_final)
+                        SELECT tenant_id, eval_candidate_id, 'STABILITY', 'FIRST', 'MET', 'LLM', ARRAY['ref'], false
+                        FROM venfit.eval_candidate WHERE vendor_id = 1014;
+                        """)
+                .update();
+        judge(SEEDED, 1014, "SPEC_1", "NO_RESULT");
+        String original = candidateSnapshot(SEEDED);
+        String run = rerun(add("당일 출고", true));
+
+        assertThat(candidateSnapshot(SEEDED)).isEqualTo(original);
+        assertThat(judgmentKeys(SEEDED)).containsExactlyInAnyOrder("SPEC_1", "STABILITY");
+        assertThat(judgmentKeys(run)).containsExactly("SPEC_1");
+        assertThat(
+                        jdbc.sql(
+                                        """
+                                        SELECT concat_ws('/', vendor_id, status, exclusion_reason, rank, shown_round)
+                                        FROM venfit.eval_candidate WHERE eval_run_id = ?::uuid ORDER BY vendor_id
+                                        """)
+                                .param(run)
+                                .query(String.class)
+                                .list())
+                .containsExactly(
+                        "1001/ELIGIBLE",
+                        "1014/ELIGIBLE",
+                        "1016/ELIGIBLE",
+                        "2001/ELIGIBLE",
+                        "2002/EXCLUDED/ITEM_NOT_HANDLED");
+        var evidence =
+                jdbc.sql(
+                                """
+                                SELECT (to_jsonb(e) - 'eval_candidate_id' - 'eval_evidence_id')::text
+                                FROM venfit.eval_evidence e JOIN venfit.eval_candidate c USING (tenant_id, eval_candidate_id)
+                                WHERE c.eval_run_id IN (?::uuid, ?::uuid) AND c.reason_evidence_ids = ARRAY[e.evidence_ref]
+                                """)
+                        .params(SEEDED, run)
+                        .query(String.class)
+                        .list();
+        assertThat(evidence).hasSize(2);
+        assertThat(evidence.getFirst()).isEqualTo(evidence.getLast());
+
+        var response = read(PATH + "?evalRunId=" + run);
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(response.data().path("mirrorVersion").asLong()).isEqualTo(42);
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT count(DISTINCT mirror_synced_at) = 1 AND count(mirror_synced_at) = 2 FROM venfit.eval_run")
+                                .query(Boolean.class)
+                                .single())
+                .isTrue();
+        JsonNode current = response.data().path("runs").get(0);
+        assertThat(current.path("shownRounds").asInt()).isZero();
+        assertThat(current.path("vendors")).isEmpty();
+        assertThat(current.path("hasMore").asBoolean()).isFalse();
+        assertThat(current.path("exclusions"))
+                .isEqualTo(
+                        json.readTree(
+                                """
+                                [{"reason":"ITEM_NOT_HANDLED","count":1}]
+                                """));
+        assertThat(criterion(run, "당일 출고").path("isAmbiguous").asBoolean()).isFalse();
+    }
+
+    @Test
+    void finishesWithoutAnyRecommendationsWhenNoEvaluationWasSaved() {
+        String requestKey = key();
+        var reply = write(RERUN, requestKey, add("당일 출고", true));
+        assertThat(reply.status()).isEqualTo(202);
+        assertThat(write(RERUN, requestKey, add("당일 출고", true)).data()).isEqualTo(reply.data());
+        String run = reply.data().path("evalRunId").asString();
+        assertThat(count("eval_candidate WHERE eval_run_id = '" + run + "'")).isEqualTo(3);
+
+        jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING', started_at = now()").update();
+        var ended =
+                endTask(
+                        reply.data().path("taskRunId").asString(),
+                        "RECOMMEND_RERUN",
+                        Map.of("status", "DONE"));
+        assertThat(ended.status()).as(ended.body().toString()).isEqualTo(200);
+        var runs = read(PATH).data().path("runs");
+        assertThat(runs.get(0).path("evalRunId").asString()).isEqualTo(run);
+        assertThat(runs.get(0).path("status").asString()).isEqualTo("DONE");
+        assertThat(runs.get(0).path("result").asString()).isEqualTo("NONE");
+        assertThat(runs.get(0).path("vendors")).isEmpty();
+        assertThat(runs.get(1).path("vendors")).hasSize(3);
+        assertThat(
+                        value(
+                                "SELECT detail ->> 'vendor_ids' FROM venfit.work_record WHERE kind = 'RECOMMEND_DONE'"))
+                .isEqualTo("[]");
     }
 
     /** 결과를 내지 못한 실행에서 더한 조건은 이어받지 않는다. */
@@ -77,8 +187,9 @@ class RecommendationRerunTests extends RfqApiTest {
         finish(SEEDED, "FAILED", null);
         String run = rerun(add("당일 출고", false));
         finish(run, status, result);
-        assertThat(texts(rerun(add("국내 생산", false))))
-                .containsExactlyInAnyOrder("구경 30 mm", "기업 안정성", "국내 생산");
+        String nextRun = rerun(add("국내 생산", false));
+        assertThat(texts(nextRun)).containsExactlyInAnyOrder("구경 30 mm", "기업 안정성", "국내 생산");
+        assertThat(count("eval_candidate WHERE eval_run_id = '" + nextRun + "'")).isZero();
     }
 
     @ParameterizedTest
@@ -182,17 +293,7 @@ class RecommendationRerunTests extends RfqApiTest {
         assertInProgress(write(RERUN, key(), add("b", true)));
 
         jdbc.sql("UPDATE venfit.task_run SET status = 'RUNNING', started_at = now()").update();
-        var ended =
-                call(
-                        post("/tools/v1/runs/" + run + "/finish")
-                                .header("X-Pr-Line-Id", LINE)
-                                .requestAttr(
-                                        ToolRun.NAME,
-                                        new ToolRun(UUID.fromString(run), task, "SYSTEM"))
-                                .contentType("application/json")
-                                .content(
-                                        json.writeValueAsString(
-                                                Map.of("status", status, "reason", reason))));
+        var ended = endTask(run, task, Map.of("status", status, "reason", reason));
         assertThat(ended.status()).as(ended.body().toString()).isEqualTo(200);
         assertThat(write(RERUN, key(), add("b", true)).status()).isEqualTo(202);
     }
@@ -245,14 +346,14 @@ class RecommendationRerunTests extends RfqApiTest {
                         "UPDATE venfit.eval_run SET criteria = criteria || '[{\"key\": \"BUYER_x\", \"source\": \"BUYER_ADDED\", \"text\": \"빠른 곳\", \"importance\": \"REFERENCE\"}]'")
                 .update();
         assertThat(ambiguous("빠른 곳")).isFalse();
-        judge(1014, key, "AMBIGUOUS");
-        judge(1014, "STABILITY", "AMBIGUOUS");
+        judge(SEEDED, 1014, key, "AMBIGUOUS");
+        judge(SEEDED, 1014, "STABILITY", "AMBIGUOUS");
         assertThat(ambiguous("빠른 곳")).isTrue();
         assertThat(ambiguous("기업 안정성")).isFalse();
         jdbc.sql(
                         "UPDATE venfit.eval_candidate SET status = 'EXCLUDED', exclusion_reason = 'REQUIRED_UNKNOWN', rank = NULL, shown_round = NULL WHERE vendor_id = 1001")
                 .update();
-        judge(1001, key, "NO_RESULT");
+        judge(SEEDED, 1001, key, "NO_RESULT");
         assertThat(ambiguous("빠른 곳")).isFalse();
     }
 
@@ -298,14 +399,44 @@ class RecommendationRerunTests extends RfqApiTest {
                 .update();
     }
 
-    private void judge(long vendorId, String key, String unknownReason) {
+    private Reply endTask(String run, String task, Map<String, String> body) {
+        return call(
+                post("/tools/v1/runs/" + run + "/finish")
+                        .header("X-Pr-Line-Id", LINE)
+                        .requestAttr(
+                                ToolRun.NAME, new ToolRun(UUID.fromString(run), task, "SYSTEM"))
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(body)));
+    }
+
+    private String candidateSnapshot(String run) {
+        return jdbc.sql(
+                        "SELECT jsonb_agg(to_jsonb(c) ORDER BY vendor_id)::text FROM venfit.eval_candidate c WHERE eval_run_id = ?::uuid")
+                .param(run)
+                .query(String.class)
+                .single();
+    }
+
+    private List<String> judgmentKeys(String run) {
+        return jdbc.sql(
+                        """
+                        SELECT criterion_key FROM venfit.eval_judgment j
+                        JOIN venfit.eval_candidate c USING (tenant_id, eval_candidate_id)
+                        WHERE c.eval_run_id = ?::uuid
+                        """)
+                .param(run)
+                .query(String.class)
+                .list();
+    }
+
+    private void judge(String run, long vendorId, String key, String unknownReason) {
         jdbc.sql(
                         """
                         INSERT INTO venfit.eval_judgment (tenant_id, eval_candidate_id, criterion_key, round, verdict, judged_by, unknown_reason, reason, is_final)
                         SELECT tenant_id, eval_candidate_id, ?, 'FIRST', 'UNKNOWN', 'LLM', ?, '사유', true
-                        FROM venfit.eval_candidate WHERE vendor_id = ?
+                        FROM venfit.eval_candidate WHERE eval_run_id = ?::uuid AND vendor_id = ?
                         """)
-                .params(key, unknownReason, vendorId)
+                .params(key, unknownReason, run, vendorId)
                 .update();
     }
 

@@ -9,6 +9,7 @@ import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.Hashes;
 import com.venfit.backend.rfq.RfqLines;
 import com.venfit.backend.rfq.RfqTargets;
+import com.venfit.backend.vendor.EvaluationCopies;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -80,7 +81,12 @@ class Recommendations {
 
     private record Run(JsonNode result, Long mirrorVersion) {}
 
-    private record Base(UUID evalRunId, String criteria) {}
+    private record Base(
+            UUID evalRunId,
+            String criteria,
+            boolean producedResult,
+            Long mirrorVersion,
+            OffsetDateTime mirrorSyncedAt) {}
 
     @Transactional
     Recommendation read(UUID lineId, UUID evalRunId) {
@@ -268,17 +274,34 @@ class Recommendations {
         UUID evalRunId =
                 jdbc.sql(
                                 """
-                                INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, parent_run_id, request_key, status, criteria)
-                                VALUES (?, ?, 'ADDED_CONDITION', ?, ?, 'CANDIDATE_LOOKUP', ?::jsonb) RETURNING eval_run_id
+                                INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, parent_run_id, request_key, status, criteria,
+                                                             mirror_version, mirror_synced_at)
+                                VALUES (?, ?, 'ADDED_CONDITION', ?, ?, 'CANDIDATE_LOOKUP', ?::jsonb, ?, ?) RETURNING eval_run_id
                                 """)
                         .params(
                                 access.tenantId(),
                                 lineId,
                                 base.evalRunId(),
                                 key,
-                                changed(base.criteria(), request))
+                                changed(base.criteria(), request),
+                                base.producedResult() ? base.mirrorVersion() : null,
+                                base.producedResult() ? base.mirrorSyncedAt() : null)
                         .query(UUID.class)
                         .single();
+        if (base.producedResult()) {
+            EvaluationCopies.copy(
+                    jdbc, access.tenantId(), base.evalRunId(), evalRunId, request.removed());
+            jdbc.sql(
+                            """
+                            UPDATE venfit.eval_candidate
+                            SET status = 'ELIGIBLE', exclusion_reason = NULL, rank = NULL, shown_round = NULL
+                            WHERE tenant_id = ? AND eval_run_id = ?
+                              AND (status IN ('RECOMMENDABLE', 'NOT_RECOMMENDED')
+                                   OR (status = 'EXCLUDED' AND exclusion_reason IN ('REQUIRED_UNMET', 'REQUIRED_UNKNOWN')))
+                            """)
+                    .params(access.tenantId(), evalRunId)
+                    .update();
+        }
         tasks.enqueue(
                 new TaskCommand(
                         "USER_ACTION",
@@ -329,7 +352,9 @@ class Recommendations {
     private Base base(UUID lineId) {
         return jdbc.sql(
                         """
-                        SELECT r.eval_run_id, r.criteria::text AS criteria FROM venfit.eval_run r
+                        SELECT r.eval_run_id, r.criteria::text AS criteria, %1$s AS produced_result,
+                               r.mirror_version, r.mirror_synced_at
+                        FROM venfit.eval_run r
                         WHERE r.tenant_id = ? AND r.purchase_request_line_id = ? AND (%1$s OR r.trigger = 'PR_REGISTERED')
                         ORDER BY %1$s DESC, r.created_at DESC, r.eval_run_id DESC LIMIT 1
                         """

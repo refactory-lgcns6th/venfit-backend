@@ -8,6 +8,7 @@ import com.venfit.backend.IntegrationTest;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.rfq.Documents;
 import com.venfit.backend.temp.TempCommon;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
@@ -41,6 +42,7 @@ class SourceSelectionTests {
     @Autowired Quotes quotes;
     @Autowired QuoteComparisons comparisons;
     @Autowired FinalReviews finalReviews;
+    @Autowired Documents documents;
     @Autowired JdbcClient jdbc;
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
@@ -89,7 +91,10 @@ class SourceSelectionTests {
         assertThatThrownBy(() -> extract(quote, "196,000"))
                 .isInstanceOfSatisfying(
                         ApiException.class,
-                        e -> assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED"));
+                        e -> {
+                            assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED");
+                            assertThat(e.fields()).isEmpty();
+                        });
         assertThatThrownBy(() -> confirmAmount(quote)).isInstanceOf(ApiException.class);
         assertThat(state(quote)).isEqualTo("REVIEWING/false");
 
@@ -212,7 +217,10 @@ class SourceSelectionTests {
         assertThatThrownBy(() -> extract(old, "210,000", license))
                 .isInstanceOfSatisfying(
                         ApiException.class,
-                        e -> assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED"));
+                        e -> {
+                            assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED");
+                            assertThat(e.fields()).isEmpty();
+                        });
     }
 
     /** 같은 PDF를 겹쳐 읽는 사이 먼저 끝난 견적이 대체되면, 늦게 끝난 쪽에 대체된 값을 주지 않는다. */
@@ -347,9 +355,48 @@ class SourceSelectionTests {
         assertThatThrownBy(() -> extract(quote, "210,000"))
                 .isInstanceOfSatisfying(
                         ApiException.class,
-                        e -> assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED"));
+                        e -> {
+                            assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED");
+                            assertThat(e.details()).containsExactly("rawDocId");
+                        });
         assertThat(quotes.detail(quote).finalAmount()).isEqualTo("196000.00");
         assertThat(state(quote)).isEqualTo("VALID/true");
+    }
+
+    @Test
+    void aStoredMarkdownFailureDoesNotPointAtTheBodyReference() {
+        UUID quote = quotes.open(reply(NOW, pdf("견적서.pdf", license)));
+        UUID markdown = documents.addMarkdown(license, "한 줄");
+        jdbc.sql(
+                        "UPDATE venfit.quote SET md_raw_doc_id = ?, convert_status = 'PENDING' WHERE quote_id = ?")
+                .params(markdown, quote)
+                .update();
+        assertThatThrownBy(() -> extract(quote, "210,000"))
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        e -> {
+                            assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED");
+                            assertThat(e.fields()).isEmpty();
+                        });
+    }
+
+    @Test
+    void aConcurrentPdfChangeWithoutAnInputPdfHasNoField() {
+        UUID quote = quotes.open(reply(NOW, pdf("견적서.pdf", license)));
+        TestQuoteSupport.overrideExtractor =
+                (mail, md) -> {
+                    jdbc.sql("UPDATE venfit.quote SET raw_doc_id = ? WHERE quote_id = ?")
+                            .params(quotation, quote)
+                            .update();
+                    return new QuoteExtractor.Extracted(null, TestQuoteSupport.parse(md, "pdf"));
+                };
+        assertThatThrownBy(() -> extract(quote, "210,000", null))
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        e -> {
+                            assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED");
+                            assertThat(e.fields()).isEmpty();
+                        });
     }
 
     /** 추출에 실패하면 PDF가 하나뿐이어도 같은 PDF를 다시 골라 읽게 할 수 있다. */
@@ -387,7 +434,10 @@ class SourceSelectionTests {
             assertThatThrownBy(() -> extract(quote, "210,000", read))
                     .isInstanceOfSatisfying(
                             ApiException.class,
-                            e -> assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED"));
+                            e -> {
+                                assertThat(e.code().name()).isEqualTo("VALIDATION_FAILED");
+                                assertThat(e.details()).containsExactly("rawDocId");
+                            });
             assertThat(state(quote)).isEqualTo("REVIEWING/false");
         }
         extract(quote, "196,000", quotation);

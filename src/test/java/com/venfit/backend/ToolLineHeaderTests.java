@@ -36,6 +36,7 @@ class ToolLineHeaderTests {
         "GET, purchase-request-lines/{id}/work-records",
         "GET, erp/suppliers/{id}/transactions",
         "GET, vendors/1014/meta",
+        "POST, vendors/1014/observations",
         "PUT, eval-runs/{id}/vendors/1014"
     })
     void lineHeaderIsRequired(String method, String path) throws Exception {

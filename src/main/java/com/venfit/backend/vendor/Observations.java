@@ -1,0 +1,272 @@
+package com.venfit.backend.vendor;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.venfit.backend.common.Access;
+import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ToolRun;
+import com.venfit.backend.rfq.Documents;
+import com.venfit.backend.rfq.Hashes;
+import com.venfit.backend.rfq.RfqLines;
+import com.venfit.backend.rfq.WorkRecords;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/** T-30. 수집 결과와 검증한 고객사 근거를 함께 저장한다. */
+@Service
+class Observations {
+
+    private final JdbcClient jdbc;
+    private final Access access;
+    private final JsonMapper json;
+    private final Documents documents;
+    private final Evaluations evaluations;
+    private final WorkRecords workRecords;
+
+    Observations(
+            JdbcClient jdbc,
+            Access access,
+            JsonMapper json,
+            Documents documents,
+            Evaluations evaluations,
+            WorkRecords workRecords) {
+        this.jdbc = jdbc;
+        this.access = access;
+        this.json = json;
+        this.documents = documents;
+        this.evaluations = evaluations;
+        this.workRecords = workRecords;
+    }
+
+    enum Result {
+        FOUND,
+        UNRESOLVED
+    }
+
+    enum UnresolvedReason {
+        NOT_TRIED,
+        NO_RESULT,
+        ACCESS_BLOCKED,
+        AMBIGUOUS,
+        SEARCH_ERROR,
+        CONFLICT,
+        LIMIT_REACHED
+    }
+
+    record Observation(
+            UUID evalRunId,
+            Integer callNo,
+            String metaCode,
+            String productModelRef,
+            String siteRef,
+            LocalDate validUntil,
+            Result result,
+            JsonNode value,
+            LocalDate referenceDate,
+            String sourceUrl,
+            String storageRef,
+            String snippet,
+            UnresolvedReason unresolvedReason) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record Saved(UUID vendorMetaId, UUID evidenceId) {}
+
+    private record Target(UUID id, String status) {}
+
+    private record Recorded(String hash, String result) {}
+
+    @Transactional
+    Saved save(ToolRun run, UUID lineId, long vendorId, String key, Observation observation) {
+        if (observation.evalRunId() == null) {
+            throw invalid("evalRunId");
+        }
+        evaluations.lock(run, lineId, observation.evalRunId());
+        String requestKey = RfqLines.key(key);
+        String body = json.writeValueAsString(observation);
+        if (body.contains("\\u0000")) {
+            throw invalid("observation");
+        }
+        String canonical =
+                jdbc.sql(
+                                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0)), ?::jsonb::text AS body")
+                        .params(access.tenantId() + "/observation/" + requestKey, body)
+                        .query((rs, row) -> rs.getString("body"))
+                        .single();
+        String hash = Hashes.sha256((vendorId + "\n" + canonical).getBytes(StandardCharsets.UTF_8));
+        var previous =
+                jdbc.sql(
+                                """
+                                SELECT detail ->> 'payload_hash' AS hash, detail ->> 'result' AS result
+                                FROM venfit.work_record
+                                WHERE tenant_id = ? AND kind = 'STATUS_CHANGED' AND target_type = 'EVAL_COLLECT_ITEM'
+                                  AND detail ->> 'idempotency_key' = ?
+                                """)
+                        .params(access.tenantId(), requestKey)
+                        .query(Recorded.class)
+                        .optional();
+        if (previous.isPresent()) {
+            Recorded first = previous.get();
+            if (!first.hash().equals(hash)) {
+                throw new ApiException(ErrorCode.IDEMPOTENCY_CONFLICT, "같은 요청 키로 다른 내용을 보냈습니다.");
+            }
+            return json.readValue(first.result(), Saved.class);
+        }
+
+        validate(observation);
+        Target target = target(lineId, vendorId, observation);
+        if (!Set.of("QUEUED", "UPDATING").contains(target.status())) {
+            throw new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "저장할 수 있는 수집 항목이 아닙니다.");
+        }
+        Saved result =
+                observation.result() == Result.FOUND
+                        ? found(vendorId, observation)
+                        : new Saved(null, null);
+        String status = observation.result().name();
+        jdbc.sql(
+                        """
+                        UPDATE venfit.eval_collect_item
+                        SET status = ?, unresolved_reason = ?, vendor_meta_id = ?, updated_at = now()
+                        WHERE tenant_id = ? AND eval_collect_item_id = ?
+                        """)
+                .params(
+                        status,
+                        observation.result() == Result.UNRESOLVED
+                                ? observation.unresolvedReason().name()
+                                : null,
+                        result.vendorMetaId(),
+                        access.tenantId(),
+                        target.id())
+                .update();
+        workRecords.add(
+                "STATUS_CHANGED",
+                "TOOL",
+                run.actor(),
+                lineId,
+                "EVAL_COLLECT_ITEM",
+                target.id(),
+                target.status(),
+                status,
+                Map.of("idempotency_key", requestKey, "payload_hash", hash, "result", result));
+        // #311의 소유 토큰 확인과 조사 중 표시 해제를 이 트랜잭션에 연결한다.
+        return result;
+    }
+
+    private Target target(UUID lineId, long vendorId, Observation observation) {
+        String model = observation.productModelRef();
+        String site = observation.siteRef();
+        // #311의 수집 범위 해석 함수가 들어오면 이 비교를 공유한다.
+        List<Target> matches =
+                jdbc.sql(
+                                """
+                                SELECT i.eval_collect_item_id AS id, i.status
+                                FROM venfit.eval_collect_item i
+                                JOIN venfit.collection_call c USING (tenant_id, eval_run_id, call_no)
+                                LEFT JOIN common_mirror.listing_item requested
+                                  ON requested.listing_item_id = substring(split_part(i.subject_ref, '|', 1) FROM '^listing_item:([0-9]+)$')::bigint
+                                LEFT JOIN common_mirror.listing_item observed
+                                  ON observed.listing_item_id = substring(:model FROM '^listing_item:([0-9]+)$')::bigint
+                                WHERE i.tenant_id = :tenant AND c.purchase_request_line_id = :line AND i.eval_run_id = :eval
+                                  AND i.call_no = :call AND i.vendor_id = :vendor AND i.meta_code = :code
+                                  AND nullif(split_part(i.subject_ref, '|', 2), '') IS NOT DISTINCT FROM :site::text
+                                  AND COALESCE('product:' || requested.product_id, nullif(split_part(i.subject_ref, '|', 1), ''))
+                                      IS NOT DISTINCT FROM COALESCE('product:' || observed.product_id, :model::text)
+                                FOR UPDATE OF i
+                                """)
+                        .param("tenant", access.tenantId())
+                        .param("line", lineId)
+                        .param("eval", observation.evalRunId())
+                        .param("call", observation.callNo())
+                        .param("vendor", vendorId)
+                        .param("code", observation.metaCode())
+                        .param("model", model)
+                        .param("site", site)
+                        .query(Target.class)
+                        .list();
+        if (matches.size() != 1) {
+            throw RfqLines.notFound();
+        }
+        return matches.getFirst();
+    }
+
+    private Saved found(long vendorId, Observation observation) {
+        UUID doc =
+                documents.requireWebExcerpt(
+                        observation.sourceUrl(), observation.storageRef(), observation.snippet());
+        if (observation.value() == null || observation.value().isNull()) {
+            throw invalid("value");
+        }
+        UUID evidence =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.local_evidence
+                                  (tenant_id, raw_doc_id, source_url, storage_ref, snippet, reference_date, checked_at)
+                                VALUES (?, ?, ?, ?, ?, ?, now()) RETURNING evidence_id
+                                """)
+                        .params(
+                                access.tenantId(),
+                                doc,
+                                observation.sourceUrl(),
+                                observation.storageRef(),
+                                observation.snippet(),
+                                observation.referenceDate())
+                        .query(UUID.class)
+                        .single();
+        // 관측 당시 항목의 정의 판본을 확인할 수 없어 재사용되지 않게 비워 둔다.
+        UUID meta =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.vendor_meta
+                                  (tenant_id, vendor_id, meta_code, meta_version, collection_origin, value, product_model_ref, site_ref, valid_until, evidence_id)
+                                VALUES (?, ?, ?, NULL, 'CUSTOMER', ?::jsonb, ?, ?, ?, ?) RETURNING vendor_meta_id
+                                """)
+                        .params(
+                                access.tenantId(),
+                                vendorId,
+                                observation.metaCode(),
+                                json.writeValueAsString(observation.value()),
+                                observation.productModelRef(),
+                                observation.siteRef(),
+                                observation.validUntil(),
+                                evidence)
+                        .query(UUID.class)
+                        .single();
+        return new Saved(meta, evidence);
+    }
+
+    private static void validate(Observation observation) {
+        if (observation.callNo() == null || observation.callNo() < 1 || observation.callNo() > 3) {
+            throw invalid("callNo");
+        }
+        String code = observation.metaCode();
+        if (code == null || code.isBlank() || code.equals("business_status")) {
+            throw invalid("metaCode");
+        }
+        if (observation.productModelRef() != null
+                && !VendorFacts.validRef(observation.productModelRef(), VendorFacts.MODEL_REF)) {
+            throw invalid("productModelRef");
+        }
+        if (observation.siteRef() != null
+                && !VendorFacts.validRef(observation.siteRef(), VendorFacts.SITE_REF)) {
+            throw invalid("siteRef");
+        }
+        if (observation.result() == null) {
+            throw invalid("result");
+        }
+        if (observation.result() == Result.UNRESOLVED && observation.unresolvedReason() == null) {
+            throw invalid("unresolvedReason");
+        }
+    }
+
+    private static ApiException invalid(String field) {
+        return new ApiException(ErrorCode.VALIDATION_FAILED, "수집 결과 입력을 확인해 주세요.", List.of(field));
+    }
+}

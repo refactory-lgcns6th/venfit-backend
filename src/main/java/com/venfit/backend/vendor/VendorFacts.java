@@ -117,8 +117,11 @@ class VendorFacts {
             ), scoped AS (
                 -- 게시 품목이 공통 제품에 연결돼 있으면 제품으로 적는다
                 SELECT f.*, CASE origin WHEN 'BASE' THEN 'BASE' ELSE 'CUSTOMER' END AS kind,
-                       COALESCE(product_ref, 'product:' || COALESCE(f.product_id, i.product_id), 'listing_item:' || f.listing_item_id) AS model_ref
-                FROM facts f LEFT JOIN common_mirror.listing_item i ON i.listing_item_id = f.listing_item_id
+                       COALESCE('product:' || COALESCE(f.product_id, i.product_id), product_ref, 'listing_item:' || f.listing_item_id) AS model_ref
+                FROM facts f
+                LEFT JOIN common_mirror.listing_item i ON i.listing_item_id = COALESCE(f.listing_item_id,
+                    CASE WHEN pg_input_is_valid(substring(f.product_ref FROM '^listing_item:([0-9]+)$'), 'bigint')
+                         THEN substring(f.product_ref FROM '^listing_item:([0-9]+)$')::bigint END)
             """;
 
     private final JdbcClient jdbc;

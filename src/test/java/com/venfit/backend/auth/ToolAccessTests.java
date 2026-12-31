@@ -460,6 +460,8 @@ class ToolAccessTests {
                                 List.of(callers.systemTasks()));
                     }
                 });
+        assertThat(open.remove("[POST] [/tools/v1/vendors/{vendorId}/observations]"))
+                .containsExactly("VENDOR_RECOMMEND");
         assertThat(open)
                 .containsExactlyInAnyOrderEntriesOf(
                         Map.of(
@@ -485,7 +487,7 @@ class ToolAccessTests {
                                 List.of("QUOTE_COMPARE")));
     }
 
-    /** T-12. 권한을 통과하면 빈 본문이라 422, 아니면 본문을 보기 전에 403이다. */
+    /** T-12·T-30. 권한을 통과하면 빈 본문이라 422, 아니면 본문을 보기 전에 403이다. */
     @ParameterizedTest
     @CsvSource({
         "ERP_EVENT, VENDOR_RECOMMEND, metadata, 422",
@@ -493,19 +495,22 @@ class ToolAccessTests {
         "ERP_EVENT, VENDOR_RECOMMEND, negotiation, 403",
         "SCHEDULE, QUOTE_COMPARE, metadata, 403"
     })
-    void onlyTheMetadataAgentReadsTheWeb(String kind, String task, String agent, int status)
-            throws Exception {
+    void onlyTheMetadataAgentReadsWebPagesAndSavesObservations(
+            String kind, String task, String agent, int status) throws Exception {
         UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
-        mvc.perform(
-                        onToolPort(
-                                post("/tools/v1/web/fetch")
-                                        .header("Authorization", "Bearer agent-token")
-                                        .header("X-Run-Id", run)
-                                        .header("X-Agent-Id", agent)
-                                        .header("X-Pr-Line-Id", LINE)
-                                        .contentType("application/json")
-                                        .content("{}")))
-                .andExpect(status().is(status));
+        for (String path : List.of("/tools/v1/web/fetch", "/tools/v1/vendors/1014/observations")) {
+            mvc.perform(
+                            onToolPort(
+                                    post(path)
+                                            .header("Authorization", "Bearer agent-token")
+                                            .header("X-Run-Id", run)
+                                            .header("X-Agent-Id", agent)
+                                            .header("X-Pr-Line-Id", LINE)
+                                            .header("Idempotency-Key", UUID.randomUUID())
+                                            .contentType("application/json")
+                                            .content("{}")))
+                    .andExpect(status().is(status));
+        }
     }
 
     @Test

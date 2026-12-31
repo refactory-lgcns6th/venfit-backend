@@ -11,6 +11,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.format.annotation.DateTimeFormat.ISO;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -27,11 +28,17 @@ class VendorToolController {
     private final TradeHistory trades;
     private final Evaluations evaluations;
     private final VendorFacts facts;
+    private final Observations observations;
 
-    VendorToolController(TradeHistory trades, Evaluations evaluations, VendorFacts facts) {
+    VendorToolController(
+            TradeHistory trades,
+            Evaluations evaluations,
+            VendorFacts facts,
+            Observations observations) {
         this.trades = trades;
         this.evaluations = evaluations;
         this.facts = facts;
+        this.observations = observations;
     }
 
     /** T-08 */
@@ -73,5 +80,17 @@ class VendorToolController {
             @PathVariable long vendorId,
             @RequestBody Evaluations.Evaluation evaluation) {
         return new Data<>(evaluations.save(run, lineId, evalRunId, vendorId, evaluation));
+    }
+
+    /** T-30 */
+    @ToolCallers(value = Agent.METADATA, systemTasks = "VENDOR_RECOMMEND")
+    @PostMapping("/vendors/{vendorId}/observations")
+    Data<Observations.Saved> saveObservation(
+            @RequestAttribute(ToolRun.NAME) ToolRun run,
+            @RequestHeader("X-Pr-Line-Id") UUID lineId,
+            @RequestHeader("Idempotency-Key") String key,
+            @PathVariable long vendorId,
+            @RequestBody Observations.Observation observation) {
+        return new Data<>(observations.save(run, lineId, vendorId, key, observation));
     }
 }

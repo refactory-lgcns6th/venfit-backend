@@ -146,6 +146,37 @@ public class Documents {
         return key;
     }
 
+    /** T-12가 도구 응답에서 보여 준 본문 안에서 발췌를 확인한다. */
+    public UUID requireWebExcerpt(String sourceUrl, String storageRef, String snippet) {
+        if (sourceUrl == null
+                || sourceUrl.isBlank()
+                || storageRef == null
+                || !storageRef.matches("web-[0-9a-f]{64}")
+                || snippet == null
+                || snippet.codePoints().filter(Character::isLetterOrDigit).limit(5).count() < 5) {
+            throw missingWebEvidence();
+        }
+        UUID id =
+                jdbc.sql(
+                                """
+                                SELECT raw_doc_id FROM venfit.raw_doc
+                                WHERE tenant_id = ? AND document_key = ? AND storage_ref = ? AND source_url = ?
+                                """)
+                        .params(access.tenantId(), storageRef, storageRef, sourceUrl)
+                        .query(UUID.class)
+                        .optional()
+                        .orElseThrow(Documents::missingWebEvidence);
+        String text = new String(files.read(storageRef + "-text"), StandardCharsets.UTF_8);
+        if (!Replies.safeText(text).contains(snippet)) {
+            throw missingWebEvidence();
+        }
+        return id;
+    }
+
+    private static ApiException missingWebEvidence() {
+        return new ApiException(ErrorCode.EVIDENCE_REQUIRED, "웹 원문에서 출처와 발췌를 확인할 수 없습니다.");
+    }
+
     private String storageRef(UUID rawDocId) {
         return jdbc.sql(
                         "SELECT storage_ref FROM venfit.raw_doc WHERE raw_doc_id = ? AND tenant_id = ?")

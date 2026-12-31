@@ -9,6 +9,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -55,13 +56,17 @@ class LegalSearch {
     @PostMapping("/tools/v1/legal/search")
     Data<Found> search(
             @RequestHeader("X-Pr-Line-Id") UUID lineId, @Valid @RequestBody Search request) {
-        String text =
-                request.facts().isEmpty()
-                        ? request.query()
-                        : request.query() + "\n" + json.writeValueAsString(request.facts());
+        String facts = request.facts().isEmpty() ? "" : json.writeValueAsString(request.facts());
+        String text = facts.isEmpty() ? request.query() : request.query() + "\n" + facts;
         if (text.length() > MAX_TEXT) {
-            throw new ApiException(
-                    ErrorCode.VALIDATION_FAILED, "검색할 내용이 너무 깁니다.", List.of("query", "facts"));
+            List<String> fields = new ArrayList<>();
+            if (request.query().length() > MAX_TEXT) {
+                fields.add("query");
+            }
+            if (facts.length() > MAX_TEXT) {
+                fields.add("facts");
+            }
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "검색할 내용이 너무 깁니다.", fields);
         }
         int stored =
                 jdbc.sql(

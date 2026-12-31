@@ -3,7 +3,7 @@
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp:?}"' EXIT
-mkdir -p "$tmp/.github/scripts" "$tmp/source" "$tmp/ci"
+mkdir -p "$tmp/.github/scripts" "$tmp/source/migrations" "$tmp/ci"
 cp "$(dirname "$0")/../scripts/db-sql.sh" "$tmp/.github/scripts/"
 cd "$tmp"
 script=.github/scripts/db-sql.sh
@@ -14,11 +14,28 @@ reject() {
 for n in 02 03 04; do
   printf -- '-- Venfit DB v6.0\r\nBEGIN;\r\nSELECT %s;\r\nCOMMIT;\r\n' "$n" > "source/${n}_test.sql"
 done
+increment=V202612300001__quote_snapshot.sql
+reject source
+reject source --pack
+printf -- '-- Venfit DB v5.7\n' > "source/migrations/$increment"
+reject source
+printf -- '-- Venfit DB v6.0\r\nSELECT 05;\r\n' > "source/migrations/$increment"
 bash "$script" source
 bash "$script" --check
+printf -- '-- Venfit DB v6.0\nSELECT 05;\n' | diff - "$out/$increment"
 bash "$script" source --pack | base64 -d | tar -xJ -C ci
+mv "$out/$increment" saved.sql
+bash "$script" --check
 bash "$script" source
 diff -r ci "$out"
+echo 'SELECT 06;' >> "source/migrations/$increment"
+reject source
+diff -r ci "$out"
+cp saved.sql "source/migrations/$increment"
+echo 'SELECT 07;' >> "source/03_test.sql"
+reject source
+diff -r ci "$out"
+cp "$out/V202612290002__temp_business_v60.sql" source/03_test.sql
 printf -- '-- Venfit DB v6.0\nSELECT 03;\n' | diff - "$out/V202612290002__temp_business_v60.sql"
 mv source/04_test.sql old.sql
 reject source

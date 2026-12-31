@@ -5,6 +5,7 @@ import com.venfit.backend.common.Page;
 import com.venfit.backend.rfq.RfqLines;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import java.time.LocalDate;
 import java.util.UUID;
@@ -12,6 +13,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -49,6 +51,8 @@ class PurchaseRequestsController {
 
     record Submit(@NotNull @Positive Integer confirmedVersionNo) {}
 
+    record Cancel(@Pattern(regexp = "[^\\x00]*") String reason) {}
+
     /** U-020 */
     @GetMapping("/purchase-requests")
     Page<PurchaseRequestDetails.Summary> list(
@@ -72,6 +76,22 @@ class PurchaseRequestsController {
         return new Data<>(drafts.read(purchaseRequestId, drafts.requester()));
     }
 
+    /** U-011 */
+    @PatchMapping("/purchase-requests/{purchaseRequestId}/lines/{purchaseRequestLineId}")
+    Data<PrDrafts.Changed> changeLine(
+            @PathVariable UUID purchaseRequestId,
+            @PathVariable UUID purchaseRequestLineId,
+            @RequestHeader("If-Match") String ifMatch,
+            @Valid @RequestBody PrDrafts.Change request) {
+        return new Data<>(
+                drafts.changeLine(
+                        purchaseRequestId,
+                        purchaseRequestLineId,
+                        drafts.requester(),
+                        ifMatch,
+                        request));
+    }
+
     /** U-012 */
     @DeleteMapping("/purchase-requests/{purchaseRequestId}/lines/{purchaseRequestLineId}")
     Data<PrDrafts.Draft> deleteLine(
@@ -81,6 +101,15 @@ class PurchaseRequestsController {
         return new Data<>(
                 drafts.deleteLine(
                         purchaseRequestId, purchaseRequestLineId, drafts.requester(), ifMatch));
+    }
+
+    /** U-016 */
+    @PostMapping("/purchase-requests/{purchaseRequestId}/cancel")
+    Data<PrSubmissions.Cancelled> cancel(
+            @PathVariable UUID purchaseRequestId,
+            @Valid @RequestBody(required = false) Cancel request) {
+        return new Data<>(
+                submissions.cancel(purchaseRequestId, request == null ? null : request.reason()));
     }
 
     /** U-017 */

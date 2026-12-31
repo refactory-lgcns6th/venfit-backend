@@ -134,6 +134,10 @@ abstract class NegotiationApiTest extends RfqApiTest {
 
     /** T-14 */
     Reply writeMail(String targetVersionId, String body) {
+        return writeMail(targetVersionId, "납기 문의", body);
+    }
+
+    Reply writeMail(String targetVersionId, String subject, String body) {
         return write(
                 "/tools/v1/mail-drafts",
                 null,
@@ -145,7 +149,7 @@ abstract class NegotiationApiTest extends RfqApiTest {
                         "basisDraftVersionId",
                         targetVersionId,
                         "subject",
-                        "납기 문의",
+                        subject,
                         "body",
                         body));
     }

@@ -255,7 +255,8 @@ class ItemSelectionTests extends RfqApiTest {
                 .update();
         var reply = select("1", "{'unregistered':true}");
         assertThat(answer(reply)).isEqualTo("422 VALIDATION_FAILED");
-        assertThat(reply.body().toString()).contains("itemName");
+        assertThat(reply.body().path("error").path("details").toString())
+                .isEqualTo("[{\"field\":\"itemName\",\"lineId\":\"" + LINE + "\"}]");
         assertThat(ADAPTER.calls).isEmpty();
     }
 

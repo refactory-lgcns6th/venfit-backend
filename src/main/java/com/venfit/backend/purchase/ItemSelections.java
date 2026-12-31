@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ErrorField;
 import com.venfit.backend.erpclient.ErpClient.Item;
 import com.venfit.backend.rfq.RfqLines;
 import java.math.BigDecimal;
@@ -103,7 +104,10 @@ class ItemSelections {
         }
         if (!StringUtils.hasText(itemName)) {
             throw new ApiException(
-                    ErrorCode.VALIDATION_FAILED, "품목명을 먼저 입력해 주세요.", List.of("itemName"));
+                    ErrorCode.VALIDATION_FAILED,
+                    "품목명을 먼저 입력해 주세요.",
+                    List.of("itemName"),
+                    List.of(new ErrorField("itemName", lineId)));
         }
         items.requireUnregistered(access.erpToken(false), itemName);
         return tx.execute(s -> {

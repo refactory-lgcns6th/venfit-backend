@@ -6,6 +6,7 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.LineInput;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqLines;
 import jakarta.validation.Valid;
@@ -106,7 +107,8 @@ public class PrDrafts {
             String requestedUom,
             LocalDate requestedDeliveryDate,
             UUID termId,
-            @NotNull List<String> missingFields) {}
+            @NotNull List<String> missingFields)
+            implements LineInput {}
 
     record Specs(List<String> category, List<@NotNull @Valid Spec> specList) {}
 
@@ -408,7 +410,7 @@ public class PrDrafts {
         return sent == null ? null : sent.orElse(null);
     }
 
-    private String checkedText(String field, String value) {
+    private static String checkedText(String field, String value) {
         if (hasNul(value)) {
             throw invalid(field);
         }
@@ -416,8 +418,24 @@ public class PrDrafts {
     }
 
     /** PostgreSQL은 NUL 문자를 저장하지 못한다. */
-    private boolean hasNul(Object value) {
-        return json.writeValueAsString(value).contains("\\u0000");
+    private static boolean hasNul(String value) {
+        return value != null && value.indexOf(0) >= 0;
+    }
+
+    private boolean hasNul(Specs specs) {
+        JsonNode node = json.valueToTree(specs);
+        return hasNul(node);
+    }
+
+    private static boolean hasNul(JsonNode node) {
+        if (node.isString()) {
+            return hasNul(node.asString());
+        }
+        if (node.isObject()) {
+            return node.properties().stream()
+                    .anyMatch(field -> hasNul(field.getKey()) || hasNul(field.getValue()));
+        }
+        return node.valueStream().anyMatch(PrDrafts::hasNul);
     }
 
     /** 답이 없는 규격이 섞였거나 분류도 규격도 없다. 초안 조회는 분류가 없으면 빈 목록을 주므로 빈 분류만으로는 거절하지 않는다. */

@@ -169,7 +169,7 @@ class PrSubmissions {
             return "READY".equals(state) && missing().isEmpty();
         }
 
-        /** 저장된 누락·재확인 항목과 비어 있는 등록 값. 등록할 수량과 단위는 품목코드가 정해져야 생긴다. */
+        /** 저장된 누락·재확인 항목과 비어 있는 등록 값. 등록할 수량과 단위는 품목코드가 정해져야 생긴다. 규격은 필요한 품목이 따로 있어 저장된 항목만 따른다. */
         private Set<String> missing() {
             var missing = new LinkedHashSet<String>();
             if (!unanswered.isEmpty()) {
@@ -177,9 +177,6 @@ class PrSubmissions {
             }
             if (!present(name)) {
                 missing.add("itemName");
-            }
-            if (!present(specs) || List.of("[]", "{}", "null", "\"\"").contains(specs.strip())) {
-                missing.add("specs");
             }
             if (desiredDate == null) {
                 missing.add("requestedDeliveryDate");

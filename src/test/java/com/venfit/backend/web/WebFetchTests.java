@@ -161,7 +161,7 @@ class WebFetchTests extends RfqApiTest {
         assertThat(reply.status()).isEqualTo(to);
         assertThat(reply.code()).isEqualTo(expected);
         assertThat(reply.body().path("error").path("details").toString())
-                .isEqualTo(from == 422 ? "[\"url\"]" : "[]");
+                .isEqualTo(from == 422 ? "[{\"field\":\"url\"}]" : "[]");
     }
 
     @ParameterizedTest

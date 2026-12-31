@@ -54,6 +54,44 @@ class QuoteComparisonTests {
     }
 
     @Test
+    void pastRoundKeepsTermsIncludingNullWhileLegacyRowsUseCurrentQuote() throws Exception {
+        var setup =
+                QuoteFixtures.insertRfqAndThreeVendors(
+                        jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
+        extractFromResource(
+                setup.v14(), "reply_V14.json", OffsetDateTime.now(ZoneOffset.UTC), false);
+        jdbc.sql(
+                        "UPDATE venfit.quote SET payment_terms = '선불', moq = 1, price_terms = NULL, valid_until = '2027-02-01' WHERE rfq_vendor_id = ?")
+                .param(setup.v14())
+                .update();
+        var req = new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null);
+        var old = comparisons.compareForBuyer(QuoteFixtures.LINE, req);
+        jdbc.sql(
+                        "UPDATE venfit.quote SET payment_terms = '월말', moq = 2, price_terms = 'FOB', valid_until = '2027-03-01', updated_at = clock_timestamp() WHERE rfq_vendor_id = ?")
+                .param(setup.v14())
+                .update();
+        var current = comparisons.compareForBuyer(QuoteFixtures.LINE, req);
+        assertThat(current.versionNo()).isEqualTo(2);
+        assertThat(current.rows().get(0).paymentTerms()).isEqualTo("월말");
+        mvc.perform(get("/api/v1/comparisons/{id}", old.quoteComparisonId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rows[0].paymentTerms").value("선불"))
+                .andExpect(jsonPath("$.data.rows[0].moq").value("1.000"))
+                .andExpect(jsonPath("$.data.rows[0].priceTerms").doesNotExist())
+                .andExpect(jsonPath("$.data.rows[0].validUntil").value("2027-02-01"));
+        jdbc.sql(
+                        "UPDATE venfit.quote_comparison_row SET quote_snapshot = NULL WHERE quote_comparison_id = ?")
+                .param(old.quoteComparisonId())
+                .update();
+        mvc.perform(get("/api/v1/comparisons/{id}", old.quoteComparisonId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rows[0].paymentTerms").value("월말"))
+                .andExpect(jsonPath("$.data.rows[0].moq").value("2.000"))
+                .andExpect(jsonPath("$.data.rows[0].priceTerms").value("FOB"))
+                .andExpect(jsonPath("$.data.rows[0].validUntil").value("2027-03-01"));
+    }
+
+    @Test
     void noQuotesReturns409AndToolGetReturns404BeforeCreation() throws Exception {
         QuoteFixtures.insertRfqAndThreeVendors(
                 jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));

@@ -19,12 +19,7 @@ import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import tools.jackson.core.JsonParser;
-import tools.jackson.core.JsonToken;
-import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ValueDeserializer;
-import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.json.JsonMapper;
 
 /** T-30. 수집 결과와 검증한 고객사 근거를 함께 저장한다. */
@@ -75,9 +70,7 @@ class Observations {
             UUID evalRunId,
             Integer callNo,
             String metaCode,
-            @JsonInclude(JsonInclude.Include.NON_NULL)
-                    @JsonDeserialize(using = MetaVersionDeserializer.class)
-                    Integer metaVersion,
+            Integer metaVersion,
             String productModelRef,
             String siteRef,
             LocalDate validUntil,
@@ -88,19 +81,6 @@ class Observations {
             String storageRef,
             String snippet,
             UnresolvedReason unresolvedReason) {}
-
-    static final class MetaVersionDeserializer extends ValueDeserializer<Integer> {
-        @Override
-        public Integer deserialize(JsonParser parser, DeserializationContext context) {
-            if (parser.currentToken() == JsonToken.VALUE_NUMBER_INT) {
-                var version = parser.getBigIntegerValue();
-                return version.bitLength() <= 31 ? version.intValue() : 0;
-            }
-            // 잘못된 형식도 validate에서 metaVersion 입력 오류로 처리한다.
-            parser.skipChildren();
-            return 0;
-        }
-    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Saved(UUID vendorMetaId, UUID evidenceId) {}

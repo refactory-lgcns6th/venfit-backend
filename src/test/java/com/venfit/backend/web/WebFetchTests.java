@@ -275,7 +275,7 @@ class WebFetchTests extends RfqApiTest {
                 List.of(
                         "https://maker.example/제품 소개?q=베어링 6204|a",
                         "HTTP://한글회사.한국:8080",
-                        "https://id:secretpw@shop.example#top",
+                        "https://shop.example.:65535#top",
                         "http://[2001:db8::1]/a");
         var unusable =
                 List.of(
@@ -286,6 +286,12 @@ class WebFetchTests extends RfqApiTest {
                         "https://",
                         "https://?q=1",
                         "https://a b.example/",
+                        "https://id:secretpw@shop.example/",
+                        "https://[abc]/",
+                        "https://[1:2]/",
+                        "https://shop.example:65536/",
+                        "https://shop.example:99999999999/",
+                        "https://shop..example/",
                         "ftp://maker.example/a",
                         "javascript:alert(1)",
                         "mailto:a@maker.example");
@@ -297,7 +303,7 @@ class WebFetchTests extends RfqApiTest {
         assertThat(reply.status()).isEqualTo(200);
         assertThat(reply.data().path("results").findValuesAsString("url")).isEqualTo(usable);
         assertThat(output)
-                .contains("maker.example, 한글회사.한국, shop.example, [2001:db8::1]")
+                .contains("maker.example, 한글회사.한국, shop.example., [2001:db8::1]")
                 .doesNotContain("secretpw");
     }
 
@@ -315,9 +321,22 @@ class WebFetchTests extends RfqApiTest {
                         "maker..example",
                         "maker",
                         "127.0.0.1",
+                        "maker.example..",
+                        "-shop.example",
+                        "shop-.example",
+                        "shop.example-",
+                        "a".repeat(64) + ".example",
+                        "가나다라마바사아자차카타파하".repeat(3) + ".한국", // 42자지만 바꾸면 63자를 넘는다
+                        ("a".repeat(49) + ".").repeat(5) + "abcd", // 254자
+                        "가.".repeat(1000) + "한국",
                         "a.".repeat(50_000))) {
             Reply reply = search(run, Map.of("query", "베어링", "domainHints", List.of(hint)));
+            assertThat(reply.status()).as(hint).isEqualTo(422);
             assertThat(reply.code()).as(hint).isEqualTo("VALIDATION_FAILED");
+            assertThat(reply.body().path("error").path("message").asString())
+                    .isEqualTo("입력값을 확인해 주세요.");
+            assertThat(reply.body().path("error").path("details").toString())
+                    .isEqualTo("[{\"field\":\"domainHints\"}]");
         }
         assertThat(
                         search(
@@ -337,7 +356,12 @@ class WebFetchTests extends RfqApiTest {
                         "maker.example",
                         "www.my-shop.co.kr",
                         "한글회사.한국",
-                        "xn--3e0b707e.xn--3e0b707e");
+                        "xn--3e0b707e.xn--3e0b707e",
+                        "example.com.",
+                        "한글회사.한국.",
+                        "a".repeat(63) + ".example",
+                        ("a".repeat(49) + ".").repeat(5) + "abc", // 253자
+                        ("a".repeat(49) + ".").repeat(5) + "abc.");
         assertThat(search(run, Map.of("query", "베어링", "domainHints", hints)).status())
                 .isEqualTo(200);
         assertThat(json.readTree(asked).path("domainHints")).isEqualTo(json.valueToTree(hints));
@@ -352,6 +376,39 @@ class WebFetchTests extends RfqApiTest {
         assertThat(asked).contains("\"domainHints\":[]");
         assertThat(search(run, Map.of("query", "베어링")).status()).isEqualTo(200);
         assertThat(asked).isEqualTo("{\"query\":\"베어링\"}");
+    }
+
+    /** 검색어는 코드 포인트로 센다. */
+    @Test
+    void queryLengthIsCountedInCodePoints() {
+        found("");
+        for (String letter : List.of("가", "a", "😀")) {
+            assertThat(search(run, Map.of("query", letter.repeat(200))).status()).isEqualTo(200);
+            assertThat(json.readTree(asked).path("query").asString()).isEqualTo(letter.repeat(200));
+            Reply reply = search(run, Map.of("query", letter.repeat(201)));
+            assertThat(reply.status()).isEqualTo(422);
+            assertThat(reply.code()).isEqualTo("VALIDATION_FAILED");
+            assertThat(reply.body().path("error").path("details").toString())
+                    .isEqualTo("[{\"field\":\"query\"}]");
+        }
+    }
+
+    /** 권한을 확인한 뒤에 끝나거나 보류된 실행은 세지도 부르지도 않는다. 상한까지 쓴 실행도 같다. */
+    @ParameterizedTest
+    @CsvSource({"DONE, 3", "FAILED, 3", "STOPPED, 3", "STOPPED, 20"})
+    void endedRunsDoNotSearch(String ended, String used) {
+        found("");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET status = ?, result = jsonb_build_object('webSearchCount', ?::int) WHERE task_run_id = ?")
+                .params(ended, used, run)
+                .update();
+        Reply reply = search(run, Map.of("query", "베어링"));
+        assertThat(reply.status()).isEqualTo(403);
+        assertThat(reply.code()).isEqualTo("ACTION_NOT_ALLOWED");
+        assertThat(reply.body().path("error").path("message").asString())
+                .isEqualTo("진행 중인 실행이 아닙니다.");
+        assertThat(SEARCHED).hasValue(0);
+        assertThat(searches(run)).isEqualTo(used);
     }
 
     @Test

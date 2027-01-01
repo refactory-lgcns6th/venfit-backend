@@ -8,7 +8,6 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
-import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -31,14 +30,14 @@ class WebToolController {
         this.pages = pages;
     }
 
-    /** domainHints는 도메인만 받는다. 한글 도메인도 된다. */
+    /** query는 코드 포인트로 200자까지다. domainHints는 한글 도메인도 받고, 길이와 하이픈은 WebSearches가 본다. */
     record Search(
-            @NotBlank @Size(max = 200) String query,
+            @NotBlank @Pattern(regexp = "(?s).{0,200}") String query,
             List<
                             @NotNull
                             @Pattern(
                                     regexp =
-                                            "([\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}-]*+\\.)++\\p{L}[\\p{L}\\p{M}\\p{N}-]*+")
+                                            "([\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}-]*+\\.(?!$))++\\p{L}[\\p{L}\\p{M}\\p{N}-]*+\\.?")
                             String>
                     domainHints) {}
 

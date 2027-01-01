@@ -104,13 +104,22 @@ class ObservationTests extends RfqApiTest {
     }
 
     @Test
-    void keepsEvidenceOutOfLookupAndEvaluationUntilItsDefinitionVersionIsKnown() {
+    void reusesSavedEvidenceWithItsSubmittedDefinitionVersion() {
         Reply found = save(1014, key(), foundBody());
         assertThat(found.status()).isEqualTo(200);
         String evidence = found.data().path("evidenceId").asString();
         assertThat(found.data().path("vendorMetaId").asString()).isNotBlank();
-        assertThat(count("vendor_meta WHERE meta_version IS NULL")).isEqualTo(1);
-        assertThat(read(META + "&siteRef=42").data().path("values").isEmpty()).isTrue();
+        assertThat(count("vendor_meta WHERE meta_version = 7")).isEqualTo(1);
+        var values = read(META + "&siteRef=42").data().path("values");
+        assertThat(values.size()).isEqualTo(1);
+        var value = values.path(0);
+        assertThat(value.path("status").asString()).isEqualTo("CONFIRMED");
+        assertThat(value.path("metaVersion").asInt()).isEqualTo(7);
+        assertThat(value.path("validUntil").asString()).isEqualTo("2099-01-01");
+        assertThat(value.path("evidenceRefs").path(0).path("origin").asString())
+                .isEqualTo("CUSTOMER");
+        assertThat(value.path("evidenceRefs").path(0).path("id").asString()).isEqualTo(evidence);
+        assertThat(read(META + "&siteRef=43").data().path("values").isEmpty()).isTrue();
         assertThat(
                         jdbc.sql("SELECT reference_date::text FROM venfit.local_evidence")
                                 .query(String.class)
@@ -172,20 +181,6 @@ class ObservationTests extends RfqApiTest {
                             .requestAttr(ToolRun.NAME, run)
                             .contentType("application/json")
                             .content(json.writeValueAsString(evaluation));
-            assertThat(call(request).code()).isEqualTo("EVIDENCE_REQUIRED");
-
-            setKnownVersion();
-            var values = read(META + "&siteRef=42").data().path("values");
-            assertThat(values.size()).isEqualTo(1);
-            var value = values.path(0);
-            assertThat(value.path("status").asString()).isEqualTo("CONFIRMED");
-            assertThat(value.path("metaVersion").asInt()).isEqualTo(7);
-            assertThat(value.path("validUntil").asString()).isEqualTo("2099-01-01");
-            assertThat(value.path("evidenceRefs").path(0).path("origin").asString())
-                    .isEqualTo("CUSTOMER");
-            assertThat(value.path("evidenceRefs").path(0).path("id").asString())
-                    .isEqualTo(evidence);
-            assertThat(read(META + "&siteRef=43").data().path("values").isEmpty()).isTrue();
             assertThat(call(request).status()).isEqualTo(200);
             assertThat(
                             jdbc.sql(
@@ -200,12 +195,50 @@ class ObservationTests extends RfqApiTest {
     }
 
     @Test
+    void rejectsMissingOrInvalidDefinitionVersionForFoundResults() {
+        var request = foundBody();
+        request.remove("metaVersion");
+        assertInvalidVersion(save(1014, key(), request));
+        for (Object version : List.of(0, -1, 1.5, "3", 2147483648L)) {
+            request.put("metaVersion", version);
+            assertInvalidVersion(save(1014, key(), request));
+        }
+        assertThat(count("vendor_meta")).isZero();
+    }
+
+    private static void assertInvalidVersion(Reply reply) {
+        assertThat(reply.status()).isEqualTo(422);
+        assertThat(reply.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(reply.body().path("error").path("details").path(0).path("field").asString())
+                .isEqualTo("metaVersion");
+    }
+
+    @Test
+    void savesAndReadsProductSpecNameValueListAtVersionThree() {
+        jdbc.sql("UPDATE venfit.eval_collect_item SET meta_code = 'product_spec'").update();
+        var request = foundBody();
+        var specs = List.of(Map.of("name", "규격", "value", "25 mm"));
+        request.put("metaCode", "product_spec");
+        request.put("metaVersion", 3);
+        request.put("value", specs);
+        assertThat(save(1014, key(), request).status()).isEqualTo(200);
+        assertThat(count("vendor_meta WHERE meta_code = 'product_spec' AND meta_version = 3"))
+                .isEqualTo(1);
+        var values =
+                read("/tools/v1/vendors/1014/meta?metaCodes=product_spec&siteRef=42")
+                        .data()
+                        .path("values");
+        assertThat(values.size()).isEqualTo(1);
+        assertThat(values.path(0).path("metaVersion").asInt()).isEqualTo(3);
+        assertThat(values.path(0).path("value")).isEqualTo(json.valueToTree(specs));
+    }
+
+    @Test
     void omitsExpiredObservationsAndMarksUnknownScope() {
         jdbc.sql("UPDATE venfit.eval_collect_item SET subject_ref = NULL").update();
         var request = foundBody();
         request.remove("siteRef");
         assertThat(save(1014, key(), request).status()).isEqualTo(200);
-        setKnownVersion();
         var unknown = read(META + "&siteRef=42").data().path("values").path(0);
         assertThat(unknown.path("status").asString()).isEqualTo("SCOPE_UNKNOWN");
         assertThat(unknown.hasNonNull("siteRef")).isFalse();
@@ -232,7 +265,6 @@ class ObservationTests extends RfqApiTest {
             assertThat(save(1014, key(), request).status()).isEqualTo(200);
             assertThat(value("SELECT product_model_ref FROM venfit.vendor_meta"))
                     .isEqualTo("listing_item:374");
-            setKnownVersion();
             assertThat(
                             read(META + "&productModelRef=product:373")
                                     .data()
@@ -393,6 +425,9 @@ class ObservationTests extends RfqApiTest {
         String key = key();
         assertThat(save(1014, key, request).status()).isEqualTo(422);
         request.put("unresolvedReason", "NO_RESULT");
+        request.put("metaVersion", 0);
+        assertInvalidVersion(save(1014, key, request));
+        request.remove("metaVersion");
         Reply reply = save(1014, key, request);
         assertThat(reply.status()).isEqualTo(200);
         assertThat(reply.data().isEmpty()).isTrue();
@@ -496,6 +531,11 @@ class ObservationTests extends RfqApiTest {
                 .startsWith("UPDATING:FOUND:")
                 .contains(saved.data().path("evidenceId").asString())
                 .doesNotContain(TEXT, URL, storageRef);
+        request.put("metaVersion", 8);
+        Reply conflict = save(1014, key, request);
+        assertThat(conflict.status()).isEqualTo(409);
+        assertThat(conflict.code()).isEqualTo("IDEMPOTENCY_CONFLICT");
+        request.put("metaVersion", 7);
         request.put("value", "다른 값");
         assertThat(save(1014, key, request).code()).isEqualTo("IDEMPOTENCY_CONFLICT");
     }
@@ -506,6 +546,7 @@ class ObservationTests extends RfqApiTest {
                         Map.entry("evalRunId", EVAL),
                         Map.entry("callNo", 1),
                         Map.entry("metaCode", "capability"),
+                        Map.entry("metaVersion", 7),
                         Map.entry("siteRef", "42"),
                         Map.entry("validUntil", "2099-01-01"),
                         Map.entry("result", "FOUND"),
@@ -514,10 +555,6 @@ class ObservationTests extends RfqApiTest {
                         Map.entry("sourceUrl", URL),
                         Map.entry("storageRef", storageRef),
                         Map.entry("snippet", TEXT)));
-    }
-
-    private void setKnownVersion() {
-        jdbc.sql("UPDATE venfit.vendor_meta SET meta_version = 7").update();
     }
 
     private Reply save(long vendor, String key, Object body) {

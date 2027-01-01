@@ -19,7 +19,12 @@ import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.json.JsonMapper;
 
 /** T-30. 수집 결과와 검증한 고객사 근거를 함께 저장한다. */
@@ -70,6 +75,9 @@ class Observations {
             UUID evalRunId,
             Integer callNo,
             String metaCode,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+                    @JsonDeserialize(using = MetaVersionDeserializer.class)
+                    Integer metaVersion,
             String productModelRef,
             String siteRef,
             LocalDate validUntil,
@@ -80,6 +88,19 @@ class Observations {
             String storageRef,
             String snippet,
             UnresolvedReason unresolvedReason) {}
+
+    static final class MetaVersionDeserializer extends ValueDeserializer<Integer> {
+        @Override
+        public Integer deserialize(JsonParser parser, DeserializationContext context) {
+            if (parser.currentToken() == JsonToken.VALUE_NUMBER_INT) {
+                var version = parser.getBigIntegerValue();
+                return version.bitLength() <= 31 ? version.intValue() : 0;
+            }
+            // 잘못된 형식도 validate에서 metaVersion 입력 오류로 처리한다.
+            parser.skipChildren();
+            return 0;
+        }
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record Saved(UUID vendorMetaId, UUID evidenceId) {}
@@ -227,18 +248,18 @@ class Observations {
                                 observation.referenceDate())
                         .query(UUID.class)
                         .single();
-        // 관측 당시 항목의 정의 판본을 확인할 수 없어 재사용되지 않게 비워 둔다.
         UUID meta =
                 jdbc.sql(
                                 """
                                 INSERT INTO venfit.vendor_meta
                                   (tenant_id, vendor_id, meta_code, meta_version, collection_origin, value, product_model_ref, site_ref, valid_until, evidence_id)
-                                VALUES (?, ?, ?, NULL, 'CUSTOMER', ?::jsonb, ?, ?, ?, ?) RETURNING vendor_meta_id
+                                VALUES (?, ?, ?, ?, 'CUSTOMER', ?::jsonb, ?, ?, ?, ?) RETURNING vendor_meta_id
                                 """)
                         .params(
                                 access.tenantId(),
                                 vendorId,
                                 observation.metaCode(),
+                                observation.metaVersion(),
                                 json.writeValueAsString(observation.value()),
                                 observation.productModelRef(),
                                 observation.siteRef(),
@@ -267,6 +288,11 @@ class Observations {
         }
         if (observation.result() == null) {
             throw invalid("result");
+        }
+        if (observation.metaVersion() == null
+                ? observation.result() == Result.FOUND
+                : observation.metaVersion() <= 0) {
+            throw invalid("metaVersion");
         }
         if (observation.result() == Result.UNRESOLVED && observation.unresolvedReason() == null) {
             throw invalid("unresolvedReason");

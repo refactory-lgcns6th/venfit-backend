@@ -515,10 +515,13 @@ class ToolAccessTests {
                                         List.of("QUOTE_COMPARE")),
                                 Map.entry(
                                         "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
-                                        List.of("QUOTE_COMPARE"))));
+                                        List.of("QUOTE_COMPARE")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/vendors/{vendorId}/observations]",
+                                        List.of("VENDOR_RECOMMEND"))));
     }
 
-    /** T-11, T-12. 권한을 통과하면 빈 본문이라 422, 아니면 본문을 보기 전에 403이다. */
+    /** T-12·T-30. 권한을 통과하면 빈 본문이라 422, 아니면 본문을 보기 전에 403이다. */
     @ParameterizedTest
     @CsvSource({
         "ERP_EVENT, VENDOR_RECOMMEND, metadata, 422",
@@ -526,10 +529,14 @@ class ToolAccessTests {
         "ERP_EVENT, VENDOR_RECOMMEND, negotiation, 403",
         "SCHEDULE, QUOTE_COMPARE, metadata, 403"
     })
-    void onlyTheMetadataAgentReadsTheWeb(String kind, String task, String agent, int status)
-            throws Exception {
+    void onlyTheMetadataAgentReadsWebPagesAndSavesObservations(
+            String kind, String task, String agent, int status) throws Exception {
         UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
-        for (String path : List.of("/tools/v1/web/search", "/tools/v1/web/fetch")) {
+        for (String path :
+                List.of(
+                        "/tools/v1/web/search",
+                        "/tools/v1/web/fetch",
+                        "/tools/v1/vendors/1014/observations")) {
             mvc.perform(
                             onToolPort(
                                     post(path)
@@ -537,6 +544,7 @@ class ToolAccessTests {
                                             .header("X-Run-Id", run)
                                             .header("X-Agent-Id", agent)
                                             .header("X-Pr-Line-Id", LINE)
+                                            .header("Idempotency-Key", UUID.randomUUID())
                                             .contentType("application/json")
                                             .content("{}")))
                     .andExpect(status().is(status));

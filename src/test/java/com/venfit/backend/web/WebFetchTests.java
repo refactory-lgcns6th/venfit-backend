@@ -1,11 +1,14 @@
 package com.venfit.backend.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ToolRun;
+import com.venfit.backend.rfq.Documents;
 import com.venfit.backend.rfq.Hashes;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.io.IOException;
@@ -35,6 +38,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -57,6 +61,8 @@ class WebFetchTests extends RfqApiTest {
     private static final AtomicInteger SEARCHED = new AtomicInteger();
 
     private UUID run;
+
+    @Autowired Documents documents;
 
     @DynamicPropertySource
     static void crawler(DynamicPropertyRegistry registry) throws IOException {
@@ -159,6 +165,24 @@ class WebFetchTests extends RfqApiTest {
         assertThat(Path.of("build/test-files", first + "-text")).hasContent("베어링 비밀본문");
         assertThat(Path.of("build/test-files", second + "-text")).hasContent("다른 추출문");
         assertThat(fetch().data().path("storageRef").asString()).isEqualTo(second);
+    }
+
+    @Test
+    void checksExcerptsFromTheDisplayedBodyWithoutAcceptingItsWrapper() {
+        String excerpt = "연마 가공을 지원함";
+        page("가".repeat(20_000 - excerpt.length()) + excerpt + " 잘린 문장은 보이지 않음");
+        var data = fetch().data();
+        String visible = data.path("text").asString();
+        String ref = data.path("storageRef").asString();
+        assertThat(visible).contains(excerpt).doesNotContain("잘린 문장은");
+        String copied =
+                visible.substring(
+                        visible.indexOf(excerpt), visible.indexOf(excerpt) + excerpt.length());
+        assertThat(documents.requireWebExcerpt(FINAL_URL, ref, copied)).isNotNull();
+        assertThatThrownBy(() ->
+                        documents.requireWebExcerpt(
+                                FINAL_URL, ref, visible.lines().findFirst().orElseThrow()))
+                .isInstanceOf(ApiException.class);
     }
 
     /** 잘린 뒤쪽에 있어도 찾고, 본문은 지우지 않는다. */

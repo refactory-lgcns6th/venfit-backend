@@ -317,6 +317,9 @@ public class Quotes {
                         .param(rfqVendorId)
                         .update();
             }
+            if (blocked) {
+                support.notifyValidation(created, tenantId);
+            }
             if (rawDocId != null) {
                 enqueueExtract(
                         "MAIL_RECEIVED",
@@ -470,13 +473,17 @@ public class Quotes {
                         .params(ctx.rfqVendorId(), tenantId)
                         .query(Integer.class)
                         .optional();
-                jdbc.sql(
-                                """
-                                UPDATE venfit.quote SET status = 'EXTRACT_FAILED', updated_at = clock_timestamp()
-                                WHERE quote_id = ? AND tenant_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED') AND raw_doc_id IS NOT DISTINCT FROM ?\
-                                """)
-                        .params(quoteId, tenantId, source.rawDocId())
-                        .update();
+                int updated =
+                        jdbc.sql(
+                                        """
+                                        UPDATE venfit.quote SET status = 'EXTRACT_FAILED', updated_at = clock_timestamp()
+                                        WHERE quote_id = ? AND tenant_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED') AND raw_doc_id IS NOT DISTINCT FROM ?\
+                                        """)
+                                .params(quoteId, tenantId, source.rawDocId())
+                                .update();
+                if (updated == 1) {
+                    support.notifyValidation(quoteId, tenantId);
+                }
             });
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE, "견적 추출 중 오류가 발생했습니다.", e);
@@ -732,6 +739,7 @@ public class Quotes {
                         row.quoteId(),
                         tenantId)
                 .update();
+        support.notifyValidation(row.quoteId(), tenantId);
 
         if (eval.valid()) {
             updateVendorForLatestValid(rfqVendorId, row.quoteId(), target.receivedAt());
@@ -970,6 +978,9 @@ public class Quotes {
                                 : eval.missingFields().toArray(String[]::new),
                         quoteId)
                 .update();
+        if (!row.status().equals(decision.status())) {
+            support.notifyValidation(quoteId, support.tenantId());
+        }
     }
 
     /** 같은 회신에서 PDF만 바꾼 견적판 모두. 반영 결정은 앞 판에 기록돼 있을 수 있다. */
@@ -1633,6 +1644,7 @@ public class Quotes {
                 row.status(),
                 decision.status(),
                 workDetail);
+        support.notifyValidation(quoteId, tenantId);
 
         if (validChanged || anyValueChanged) {
             tasks.enqueue(
@@ -2379,6 +2391,7 @@ public class Quotes {
                         quoteId,
                         tenantId)
                 .update();
+        support.notifyValidation(quoteId, tenantId);
 
         if (decision.updateVendorAsLatest()) {
             updateVendorForLatestValid(ctx.rfqVendorId(), quoteId, ctx.receivedAt());
@@ -2643,7 +2656,7 @@ public class Quotes {
         fieldStatus.put(name, entry);
     }
 
-    private static boolean isQtyUomMatch(
+    static boolean isQtyUomMatch(
             BigDecimal quotedQty, String uom, BigDecimal basisQty, String basisUom) {
         return quotedQty != null
                 && uom != null

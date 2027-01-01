@@ -281,6 +281,38 @@ class QuoteSupport {
                 .update();
     }
 
+    // U-127에서 새 값으로 검증할 때만 같은 상태의 알림을 다시 보낸다.
+    void notifyValidation(UUID quoteId, UUID tenantId) {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.notification (tenant_id, recipient_emp_no, kind, purchase_request_id, target_ref, message, status, event_id)
+                        SELECT p.tenant_id, p.buyer_emp_no,
+                               CASE WHEN q.status = 'VALID' THEN 'REPLY_STATUS' ELSE 'HUMAN_REVIEW' END,
+                               p.purchase_request_id,
+                               jsonb_build_object('purchaseRequestLineIds', jsonb_build_array(l.purchase_request_line_id), 'quoteId', q.quote_id),
+                               CASE WHEN q.status = 'VALID' THEN '견적 검증이 완료되었습니다.' ELSE '견적을 확인해 주세요.' END,
+                               'PENDING', e.event_id
+                        FROM venfit.quote q
+                        JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = q.rfq_vendor_id
+                        JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+                        JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = r.purchase_request_line_id
+                        JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
+                        CROSS JOIN LATERAL (
+                            SELECT 'E-07/' || q.quote_id || '/' || q.status || '/' || COALESCE(max(w.work_record_id), 0) AS event_id
+                            FROM venfit.work_record w
+                            WHERE w.tenant_id = q.tenant_id AND w.target_type = 'QUOTE' AND w.target_id = q.quote_id
+                              AND w.kind = 'STATUS_CHANGED' AND w.detail ->> 'action' = 'FIELDS_UPDATED'
+                        ) e
+                        WHERE q.quote_id = ? AND q.tenant_id = ? AND p.tenant_id = q.tenant_id
+                          AND q.status IN ('VALID', 'INCOMPLETE', 'VERSION_CONFIRM_WAIT', 'EXTRACT_FAILED')
+                          AND p.buyer_emp_no IS NOT NULL AND p.deleted_at IS NULL AND p.status <> 'DELETED'
+                          AND NOT EXISTS (SELECT 1 FROM venfit.notification n WHERE n.tenant_id = p.tenant_id AND n.event_id = e.event_id)
+                        ON CONFLICT DO NOTHING\
+                        """)
+                .params(quoteId, tenantId)
+                .update();
+    }
+
     Map<String, Object> parseMap(String raw) {
         if (raw == null || raw.isBlank()) {
             return new LinkedHashMap<>();

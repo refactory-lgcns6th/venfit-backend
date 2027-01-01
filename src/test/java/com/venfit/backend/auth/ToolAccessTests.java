@@ -476,6 +476,12 @@ class ToolAccessTests {
                                         "[POST] [/tools/v1/metadata/collect]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
+                                        "[POST] [/tools/v1/vendors/candidates]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/graph/query]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
                                         "[GET] [/tools/v1/vendors/{vendorId}/meta]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
@@ -518,6 +524,50 @@ class ToolAccessTests {
         mvc.perform(
                         onToolPort(
                                 post("/tools/v1/web/fetch")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", agent)
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .contentType("application/json")
+                                        .content("{}")))
+                .andExpect(status().is(status));
+    }
+
+    /** T-07. 업체 추천만 부른다. 통과하면 빈 본문이라 422다. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND, recommendation, 422",
+        "ERP_EVENT, VENDOR_RECOMMEND, intake, 403",
+        "SCHEDULE, QUOTE_COMPARE, recommendation, 403"
+    })
+    void onlyTheRecommendationAgentSearchesVendors(
+            String kind, String task, String agent, int status) throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/vendors/candidates")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", agent)
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .contentType("application/json")
+                                        .content("{}")))
+                .andExpect(status().is(status));
+    }
+
+    /** T-25. 업체 추천만 부른다. 통과하면 빈 본문이라 422다. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND, recommendation, 422",
+        "ERP_EVENT, VENDOR_RECOMMEND, metadata, 403",
+        "SCHEDULE, QUOTE_COMPARE, recommendation, 403"
+    })
+    void onlyTheRecommendationAgentReadsTheGraph(String kind, String task, String agent, int status)
+            throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/graph/query")
                                         .header("Authorization", "Bearer agent-token")
                                         .header("X-Run-Id", run)
                                         .header("X-Agent-Id", agent)
@@ -721,6 +771,79 @@ class ToolAccessTests {
                 .param(run)
                 .update();
         rejected(recommendation(run, "recommendation", LINE, ""), 404, "NOT_FOUND");
+    }
+
+    /** 담당자가 맡긴 재추천은 자기 평가에 판정을 저장하고, 끝나면 그 평가도 닫힌다. */
+    @Test
+    void rerunSavesToItsOwnEvaluationAndClosesIt() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "RECOMMEND_RERUN");
+        UUID evalRun =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, parent_run_id, request_key, status, criteria, created_at)
+                                SELECT tenant_id, purchase_request_line_id, 'ADDED_CONDITION', eval_run_id, 'rerun', 'CANDIDATE_LOOKUP',
+                                    '[{"key":"BUYER_x","source":"BUYER_ADDED","text":"빠른 곳","importance":"REFERENCE"}]', now() + interval '1 second'
+                                FROM venfit.eval_run RETURNING eval_run_id
+                                """)
+                        .query(UUID.class)
+                        .single();
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET payload = jsonb_build_object('evalRunId', ?::text) WHERE task_run_id = ?")
+                .params(evalRun, run)
+                .update();
+        mvc.perform(
+                        onToolPort(
+                                put("/tools/v1/eval-runs/" + evalRun + "/vendors/1014")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", "recommendation")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .header("X-Pr-Id", REQUEST)
+                                        .header("X-Stage", "RECOMMEND")
+                                        .contentType("application/json")
+                                        .content(
+                                                """
+                                                {"status":"EXCLUDED","erpTradingStatus":"TRADABLE","reason":"규격 미확인",
+                                                 "reasonEvidenceIds":[],"specMatch":"PENDING",
+                                                 "itemMatch":{"matchedSpecCount":0,"totalSpecCount":0,"matches":[]},
+                                                 "judgments":[{"criterionKey":"BUYER_x","round":"FIRST","isRequired":false,"verdict":"UNKNOWN",
+                                                  "judgedBy":"LLM","reason":"뜻이 여럿임","unknownReason":"AMBIGUOUS","evidenceIds":[]}]}
+                                                """)))
+                .andExpect(status().isOk());
+        recommendation(run, "recommendation", LINE, "")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.runs[0].evalRunId").value(evalRun.toString()))
+                .andExpect(jsonPath("$.data.runs[0].criteria[0].text").value("빠른 곳"))
+                .andExpect(jsonPath("$.data.runs[0].criteria[0].isAmbiguous").value(true));
+        // 더 최신 실행이 있어도 자기 평가만 받는다
+        String newer =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, parent_run_id, request_key, status, criteria, created_at)
+                                SELECT tenant_id, purchase_request_line_id, 'ADDED_CONDITION', eval_run_id, 'newer', 'RANKING', '[]', now() + interval '2 second'
+                                FROM venfit.eval_run WHERE eval_run_id = ?
+                                RETURNING eval_run_id
+                                """)
+                        .param(evalRun)
+                        .query(String.class)
+                        .single();
+        assertThat(
+                        JsonPath.<List<String>>read(
+                                body(recommendation(run, "recommendation", LINE, "")),
+                                "$.data.runs[*].evalRunId"))
+                .containsExactly(evalRun.toString());
+        rejected(
+                recommendation(run, "recommendation", LINE, "?evalRunId=" + newer),
+                404,
+                "NOT_FOUND");
+        finish(run, run, "{\"status\":\"DONE\"}", "recommendation").andExpect(status().isOk());
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT status || '/' || result FROM venfit.eval_run WHERE eval_run_id = ?")
+                                .param(evalRun)
+                                .query(String.class)
+                                .single())
+                .isEqualTo("DONE/NONE");
     }
 
     /** 추천이 없으면 오류가 아니라 빈 목록이고, 다른 품목행의 평가는 번호를 알아도 읽지 못한다. */

@@ -1294,15 +1294,26 @@ class HandoffTests {
         TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
 
         // 승인 직후 저장 내용 변조 -> A-07 0건, CORRECTION_WAIT
-        afterApproval(() ->
-                jdbc.sql(
-                                """
-                                UPDATE venfit.draft_version
-                                SET content = jsonb_set(content, '{prNo}', '"TAMPERED"')
-                                WHERE draft_id = ?\
-                                """)
-                        .param(draft.draftId())
-                        .update());
+        // 담당자가 뺀 업체도 있어, 거절된 접수와 집계할 접수가 다르다.
+        afterApproval(() -> {
+            jdbc.sql(
+                            """
+                            UPDATE venfit.draft_version
+                            SET content = jsonb_set(content, '{prNo}', '"TAMPERED"')
+                            WHERE draft_id = ?\
+                            """)
+                    .param(draft.draftId())
+                    .update();
+            jdbc.sql(
+                            """
+                            UPDATE venfit.draft
+                            SET context = jsonb_set(context, '{excluded}', jsonb_build_array(
+                                jsonb_build_object('rfqVendorId', ?::text, 'reason', '담당자 제외', 'byBuyer', true)))
+                            WHERE draft_id = ?\
+                            """)
+                    .params(setup.rv01().toString(), draft.draftId())
+                    .update();
+        });
         mvc.perform(
                         post("/api/v1/erp-transfers/{draftId}/approve", draft.draftId())
                                 .header("Idempotency-Key", KEY_2)
@@ -1311,6 +1322,18 @@ class HandoffTests {
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.data.status").value("CORRECTION_WAIT"));
         assertThat(sendCalls.get()).isZero();
+        // 뒤늦게 다시 집계해도 같은 결과는 한 번만 알린다.
+        handoffs.rollupStatuses(draft.draftId(), null, null, null, HandoffFixtures.TENANT);
+        assertThat(
+                        jdbc.sql(
+                                        """
+                                        SELECT count(*) FROM venfit.notification
+                                        WHERE event_id LIKE 'E-10/%' AND kind = 'HUMAN_REVIEW' AND target_ref ->> 'draftId' = ?
+                                        """)
+                                .param(draft.draftId().toString())
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(1);
     }
 
     @Test

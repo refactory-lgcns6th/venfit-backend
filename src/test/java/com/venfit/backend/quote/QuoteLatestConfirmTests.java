@@ -83,6 +83,7 @@ class QuoteLatestConfirmTests {
         UUID q2 = quotes.open(m2);
         quotes.extract(q2, new Quotes.ExtractRequest(null, m2), QuoteFixtures.LINE);
         assertThat(quoteStatus(q2)).isEqualTo("VERSION_CONFIRM_WAIT");
+        assertThat(QuoteFixtures.validationAlerts(jdbc, q2)).containsExactly("HUMAN_REVIEW");
 
         int tasksBefore = compareTaskCount();
 
@@ -102,6 +103,9 @@ class QuoteLatestConfirmTests {
         assertThat(quoteIsLatest(q1)).isFalse();
         assertThat(quoteStatus(q2)).isEqualTo("VALID");
         assertThat(quoteIsLatest(q2)).isTrue();
+        assertThat(QuoteFixtures.validationAlerts(jdbc, q1)).containsExactly("REPLY_STATUS");
+        assertThat(QuoteFixtures.validationAlerts(jdbc, q2))
+                .containsExactlyInAnyOrder("HUMAN_REVIEW", "REPLY_STATUS");
 
         var rv =
                 jdbc.sql(

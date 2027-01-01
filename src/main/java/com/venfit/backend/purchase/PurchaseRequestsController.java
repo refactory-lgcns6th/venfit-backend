@@ -33,6 +33,7 @@ class PurchaseRequestsController {
     private final PurchaseRequestDetails details;
     private final Briefings briefings;
     private final PrDrafts drafts;
+    private final ItemSelections selections;
 
     PurchaseRequestsController(
             PrSubmissions submissions,
@@ -40,13 +41,15 @@ class PurchaseRequestsController {
             Approvals approvals,
             PurchaseRequestDetails details,
             Briefings briefings,
-            PrDrafts drafts) {
+            PrDrafts drafts,
+            ItemSelections selections) {
         this.submissions = submissions;
         this.recommendations = recommendations;
         this.approvals = approvals;
         this.details = details;
         this.briefings = briefings;
         this.drafts = drafts;
+        this.selections = selections;
     }
 
     record Submit(@NotNull @Positive Integer confirmedVersionNo) {}
@@ -103,6 +106,23 @@ class PurchaseRequestsController {
                         purchaseRequestId, purchaseRequestLineId, drafts.requester(), ifMatch));
     }
 
+    /** U-014 */
+    @PostMapping(
+            "/purchase-requests/{purchaseRequestId}/lines/{purchaseRequestLineId}/item-selection")
+    Data<ItemSelections.Selected> selectItem(
+            @PathVariable UUID purchaseRequestId,
+            @PathVariable UUID purchaseRequestLineId,
+            @RequestHeader("If-Match") String ifMatch,
+            @RequestBody ItemSelections.Selection request) {
+        return new Data<>(
+                selections.select(
+                        purchaseRequestId,
+                        purchaseRequestLineId,
+                        drafts.requester(),
+                        ifMatch,
+                        request));
+    }
+
     /** U-016 */
     @PostMapping("/purchase-requests/{purchaseRequestId}/cancel")
     Data<PrSubmissions.Cancelled> cancel(
@@ -151,6 +171,16 @@ class PurchaseRequestsController {
             @PathVariable UUID purchaseRequestLineId,
             @RequestParam(required = false) UUID evalRunId) {
         return new Data<>(recommendations.read(purchaseRequestLineId, evalRunId));
+    }
+
+    /** U-044 */
+    @PostMapping("/purchase-request-lines/{purchaseRequestLineId}/recommendation/rerun")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    Data<Recommendations.RerunStarted> rerun(
+            @PathVariable UUID purchaseRequestLineId,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody Recommendations.Rerun request) {
+        return new Data<>(recommendations.rerun(purchaseRequestLineId, RfqLines.key(key), request));
     }
 
     /** U-141 */

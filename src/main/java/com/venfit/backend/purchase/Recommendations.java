@@ -10,6 +10,7 @@ import com.venfit.backend.rfq.Hashes;
 import com.venfit.backend.rfq.RfqLines;
 import com.venfit.backend.rfq.RfqTargets;
 import com.venfit.backend.vendor.EvaluationCopies;
+import com.venfit.backend.vendor.MoreCandidates;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -78,6 +79,10 @@ class Recommendations {
             @NotNull Boolean isRequired) {}
 
     record RerunStarted(UUID taskRunId, UUID evalRunId, int metadataCallsRemaining) {}
+
+    record NextPage(@NotNull UUID evalRunId) {}
+
+    record NextPageStarted(UUID taskRunId, int shownRound) {}
 
     private record Run(JsonNode result, Long mirrorVersion) {}
 
@@ -216,7 +221,8 @@ class Recommendations {
                         SELECT r.mirror_version, jsonb_build_object(
                             'evalRunId', r.eval_run_id, 'trigger', r.trigger, 'status', r.status, 'result', r.result,
                             'noneReason', r.none_reason, 'shownRounds', r.shown_rounds, 'fallbackAckAt', to_char(r.fallback_ack_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-                            'hasMore', EXISTS (SELECT 1 FROM candidates c WHERE c.status = 'RECOMMENDABLE' AND c.shown_round IS NULL),
+                            'hasMore', (r.status NOT IN ('DONE', 'FAILED', 'STOPPED') OR r.status = 'DONE' AND r.result IS NOT DISTINCT FROM 'RECOMMENDED')
+                                AND EXISTS (SELECT 1 FROM candidates c WHERE c.status = 'RECOMMENDABLE' AND c.shown_round IS NULL),
                             'isFallbackModel', %s,
                             'criteria', COALESCE((SELECT jsonb_agg(jsonb_build_object(
                                 'criterionKey', key, 'criterionSource', source, 'isRequired', required, 'value', value, 'text', text,
@@ -267,8 +273,7 @@ class Recommendations {
         }
         line.requireOpen();
         if (inProgress(lineId)) {
-            throw new ApiException(
-                    ErrorCode.RECOMMENDATION_IN_PROGRESS, "추천이 진행 중입니다. 끝난 뒤 다시 요청해 주세요.");
+            throw stillInProgress();
         }
         Base base = base(lineId);
         UUID evalRunId =
@@ -404,8 +409,80 @@ class Recommendations {
         return json.writeValueAsString(criteria);
     }
 
+    private static ApiException stillInProgress() {
+        return new ApiException(
+                ErrorCode.RECOMMENDATION_IN_PROGRESS, "추천이 진행 중입니다. 끝난 뒤 다시 요청해 주세요.");
+    }
+
     private static ApiException invalid(String message) {
         return new ApiException(ErrorCode.VALIDATION_FAILED, message);
+    }
+
+    /**
+     * U-043. 끝난 평가에서 아직 보여 주지 않은 다음 업체를 보여 주고 에이전트에 알린다. 새 평가는 만들지 않는다. 회차는 여기서 정해지므로 앞선
+     * RECOMMEND_MORE가 남아 있어도 받는다. 비어 있으면 더 보여 줄 업체가 없다. 그때도 영업 상태로 제외한 결과는 저장돼야 해서 예외로 되돌리지 않는다.
+     */
+    @Transactional
+    Optional<NextPageStarted> nextPage(UUID lineId, String key, UUID evalRunId) {
+        String buyer = lines.owned(lineId).buyerEmpNo();
+        lines.serialize("RECOMMEND_MORE/" + key);
+        var line = lines.lock(lineId);
+        var before = nextPageStarted(lineId, key, evalRunId);
+        if (before.isPresent()) {
+            return before;
+        }
+        line.requireOpen();
+        boolean recommended =
+                jdbc.sql(
+                                """
+                                SELECT status = 'DONE' AND result IS NOT DISTINCT FROM 'RECOMMENDED' FROM venfit.eval_run
+                                WHERE tenant_id = ? AND purchase_request_line_id = ? AND eval_run_id = ?
+                                """)
+                        .params(access.tenantId(), lineId, evalRunId)
+                        .query(Boolean.class)
+                        .optional()
+                        .orElseThrow(RfqLines::notFound);
+        if (inProgress(lineId)) {
+            throw stillInProgress();
+        }
+        if (!recommended) {
+            return Optional.empty();
+        }
+        return MoreCandidates.show(jdbc, access.tenantId(), evalRunId)
+                .map(round ->
+                        new NextPageStarted(
+                                tasks.enqueue(
+                                        new TaskCommand(
+                                                "USER_ACTION",
+                                                key,
+                                                "RECOMMEND_MORE",
+                                                lineId,
+                                                buyer,
+                                                Map.of(
+                                                        "evalRunId",
+                                                        evalRunId,
+                                                        "shownRound",
+                                                        round))),
+                                round));
+    }
+
+    private Optional<NextPageStarted> nextPageStarted(UUID lineId, String key, UUID evalRunId) {
+        return jdbc.sql(
+                        """
+                        SELECT task_run_id, (payload ->> 'shownRound')::int AS shown_round,
+                               purchase_request_line_id = ? AND payload ->> 'evalRunId' = ? AS same
+                        FROM venfit.task_run WHERE tenant_id = ? AND event_id = ? AND task = 'RECOMMEND_MORE'
+                        """)
+                .params(lineId, evalRunId.toString(), access.tenantId(), key)
+                .query((rs, i) -> {
+                    if (!rs.getBoolean("same")) {
+                        throw new ApiException(
+                                ErrorCode.IDEMPOTENCY_CONFLICT, "같은 요청 키로 다른 추가 후보를 요청했습니다.");
+                    }
+                    return new NextPageStarted(
+                            rs.getObject("task_run_id", UUID.class), rs.getInt("shown_round"));
+                })
+                .optional();
     }
 
     /** U-141. 처음 확인한 사람과 시각을 유지한다. 끝나지 않은 추천은 아직 확인할 결과가 없어 없는 것으로 답한다. */

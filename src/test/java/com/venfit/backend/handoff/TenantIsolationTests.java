@@ -158,6 +158,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 toolLine + "/final-reviews",
                 "{'basisQuoteComparisonId':'{quoteComparisonId}','explanations':[]}");
         BODIES.put(
+                line + "/recommendation/next-page",
+                "{'evalRunId':'10000000-0000-4000-8000-000000000021'}");
+        BODIES.put(
                 line + "/recommendation/rerun", "{'conditions':[{'text':'시험','isRequired':true}]}");
         BODIES.put(
                 line + "/rfq-target-choices",

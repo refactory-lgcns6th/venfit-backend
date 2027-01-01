@@ -77,6 +77,7 @@ class AgentTasksTests extends RfqApiTest {
             value = {
                 "VENDOR_RECOMMEND|{\"evalRunId\":\"a\"}",
                 "RECOMMEND_RERUN|{\"evalRunId\":\"a\"}",
+                "RECOMMEND_MORE|{\"evalRunId\":\"a\",\"shownRound\":2}",
                 "EVIDENCE_COLLECT|{\"evalRunId\":\"a\",\"targets\":[]}",
                 "RFQ_DRAFT|{\"rfqId\":\"a\",\"rfqVendorIds\":[\"b\",\"c\"]}",
                 "REMINDER_DRAFT|{\"rfqVendorIds\":[\"b\"]}",
@@ -90,9 +91,10 @@ class AgentTasksTests extends RfqApiTest {
     void sendsTheInputOfTheSpecification(String task, String input) {
         UUID run = enqueue(task, input.replaceFirst("\\{", "{\"extra\":\"x\","));
         var expected = (ObjectNode) json.readTree(input);
-        if ("VENDOR_RECOMMEND".equals(task) || "RECOMMEND_RERUN".equals(task)) {
+        if (task.contains("RECOMMEND")) {
             expected.put("itemName", itemName());
         }
+        agentTasks = tasksFor(agent, task);
         agentTasks.startNext();
         verify(agent)
                 .start(
@@ -127,6 +129,15 @@ class AgentTasksTests extends RfqApiTest {
         agentTasks.startNext();
         verifyNoMoreInteractions(agent);
         assertThat(count("task_run WHERE status = 'PENDING'")).isEqualTo(2);
+    }
+
+    /** R-02의 자동 전달 대상이 아니라 설정에 적기 전에는 넘기지 않는다. */
+    @Test
+    void leavesMoreCandidatesPendingUntilConfigured() {
+        enqueue("RECOMMEND_MORE", "{\"evalRunId\":\"a\",\"shownRound\":2}");
+        agentTasks.startNext();
+        verifyNoMoreInteractions(agent);
+        assertThat(count("task_run WHERE status = 'PENDING'")).isEqualTo(1);
     }
 
     @Test

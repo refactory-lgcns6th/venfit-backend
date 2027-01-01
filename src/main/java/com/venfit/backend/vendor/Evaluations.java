@@ -172,6 +172,8 @@ class Evaluations {
     /** 판정의 appliesTo이면 null은 적지 않은 값이고, 둘 다 null이면 업체 전체다. */
     private record Scope(String productModelRef, String siteRef) {}
 
+    private record Outcome(Verdict verdict, String productModelRef) {}
+
     /** 모델·사업장이 둘 다 null이면 scopeKnown일 때만 업체 전체의 자료다. */
     private record Item(
             String code,
@@ -207,8 +209,10 @@ class Evaluations {
             throw invalid("judgments.criterionKey");
         }
         requireEvidence(input, mirror.evidence(), metaCodes);
+        boolean rerun = "RECOMMEND_RERUN".equals(run.task());
         Map<String, Judgment> finals = finals(input.judgments());
-        Exclusion exclusion = exclusion(evalRunId, input, business, finals);
+        Map<String, Outcome> outcomes = finalOutcomes(evalRunId, vendorId, rerun, finals);
+        Exclusion exclusion = exclusion(evalRunId, input, business, outcomes);
         if (input.status() == Status.EXCLUDED && exclusion == null) {
             throw invalid("제외할 사유를 확인하지 못했습니다.", "status");
         }
@@ -252,7 +256,7 @@ class Evaluations {
                         "UPDATE venfit.eval_candidate SET reason_evidence_ids = ? WHERE eval_candidate_id = ?")
                 .params(refs(input.reasonEvidenceIds(), refs), candidateId)
                 .update();
-        replaceJudgments(candidateId, input.judgments(), finals, refs);
+        replaceJudgments(candidateId, input.judgments(), finals, refs, rerun);
         // 평가를 잠근 채로 세므로 동시에 저장해도 넘지 않는다
         if (recommended
                 && input.rank() <= SHOWN_PER_ROUND
@@ -598,7 +602,7 @@ class Evaluations {
 
     /** 기본 적격성은 언제나 보고, 거래 제한과 필수 조건은 평가를 마친 결과에만 적용한다. ERP 미등록은 제외 사유가 아니다. */
     private Exclusion exclusion(
-            UUID evalRunId, Evaluation e, Business business, Map<String, Judgment> finals) {
+            UUID evalRunId, Evaluation e, Business business, Map<String, Outcome> outcomes) {
         // shortcut: 공급 품목이 하나도 없는 업체만 가린다. itemMatch.matches의 형식이 명세에 정해지면 품목별로 대조한다
         if (e.specMatch() == SpecMatch.NOT_MATCHED || !business.suppliesAnything()) {
             return Exclusion.ITEM_NOT_HANDLED;
@@ -617,14 +621,14 @@ class Evaluations {
             return Exclusion.ERP_LOOKUP_FAILED;
         }
         // 에이전트가 필수가 아니라고 해도 평가 조건에 필수로 적혀 있으면 필수다
-        List<Judgment> judged =
+        List<Outcome> judged =
                 Stream.concat(
                                 requiredKeys(evalRunId).stream(),
                                 e.judgments().stream()
                                         .filter(Judgment::isRequired)
                                         .map(Judgment::criterionKey))
                         .distinct()
-                        .map(finals::get)
+                        .map(outcomes::get)
                         .toList();
         if (judged.stream().anyMatch(j -> j != null && j.verdict() == Verdict.UNMET)) {
             return Exclusion.REQUIRED_UNMET;
@@ -635,7 +639,7 @@ class Evaluations {
         // 모델마다 조건을 나눠 충족하면 모두 충족하는 모델이 있는지 모른다. 사업장은 같아야 한다는 기준이 없어 보지 않는다
         long models =
                 judged.stream()
-                        .map(j -> scope(j.appliesTo()).productModelRef())
+                        .map(Outcome::productModelRef)
                         .filter(Objects::nonNull)
                         .distinct()
                         .count();
@@ -711,13 +715,40 @@ class Evaluations {
         return finals;
     }
 
+    private Map<String, Outcome> finalOutcomes(
+            UUID evalRunId, long vendorId, boolean rerun, Map<String, Judgment> finals) {
+        var outcomes = new HashMap<String, Outcome>();
+        if (rerun) {
+            jdbc.sql(
+                            """
+                            SELECT j.criterion_key, j.verdict, j.applies_to ->> 'productModelRef' AS model_ref
+                            FROM venfit.eval_candidate c JOIN venfit.eval_judgment j USING (tenant_id, eval_candidate_id)
+                            WHERE c.tenant_id = ? AND c.eval_run_id = ? AND c.vendor_id = ? AND j.is_final
+                            """)
+                    .params(access.tenantId(), evalRunId, vendorId)
+                    .query(rs -> {
+                        outcomes.put(
+                                rs.getString("criterion_key"),
+                                new Outcome(
+                                        Verdict.valueOf(rs.getString("verdict")),
+                                        rs.getString("model_ref")));
+                    });
+        }
+        finals.forEach((key, j) ->
+                outcomes.put(
+                        key, new Outcome(j.verdict(), scope(j.appliesTo()).productModelRef())));
+        return outcomes;
+    }
+
     private void replaceJudgments(
             UUID candidateId,
             List<Judgment> judgments,
             Map<String, Judgment> finals,
-            Map<String, String> refs) {
-        jdbc.sql("DELETE FROM venfit.eval_judgment WHERE eval_candidate_id = ?")
-                .param(candidateId)
+            Map<String, String> refs,
+            boolean rerun) {
+        jdbc.sql(
+                        "DELETE FROM venfit.eval_judgment WHERE eval_candidate_id = ? AND (NOT ? OR criterion_key = ANY (?))")
+                .params(candidateId, rerun, finals.keySet().toArray(String[]::new))
                 .update();
         for (Judgment j : judgments) {
             jdbc.sql(

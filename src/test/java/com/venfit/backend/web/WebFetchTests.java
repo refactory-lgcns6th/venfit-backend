@@ -1,8 +1,11 @@
 package com.venfit.backend.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.Hashes;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.io.IOException;
@@ -13,8 +16,15 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,7 +38,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.node.ObjectNode;
 
-/** T-12. 웹 탐색 서비스만 가짜다. 주소 확인은 crawler의 시험이 본다. */
+/** T-11, T-12. 웹 탐색 서비스만 가짜다. 주소 확인은 crawler의 시험이 본다. */
 @ExtendWith(OutputCaptureExtension.class)
 class WebFetchTests extends RfqApiTest {
 
@@ -40,6 +50,10 @@ class WebFetchTests extends RfqApiTest {
     private static volatile int status;
     private static volatile String answer;
     private static volatile String asked;
+    private static volatile long delay;
+    private static final AtomicInteger SEARCHED = new AtomicInteger();
+
+    private UUID run;
 
     @DynamicPropertySource
     static void crawler(DynamicPropertyRegistry registry) throws IOException {
@@ -48,16 +62,34 @@ class WebFetchTests extends RfqApiTest {
                 "/crawler/v1/fetch",
                 x -> {
                     asked = new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                    byte[] body = answer.getBytes(StandardCharsets.UTF_8);
-                    x.getResponseHeaders().add("Content-Type", "application/json");
-                    x.sendResponseHeaders(status, body.length);
-                    x.getResponseBody().write(body);
-                    x.close();
+                    reply(x);
                 });
+        crawler.createContext(
+                "/crawler/v1/search",
+                x -> {
+                    SEARCHED.incrementAndGet();
+                    asked = new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                    reply(x);
+                });
+        crawler.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         crawler.start();
         registry.add(
                 "spring.http.serviceclient.crawler.base-url",
                 () -> "http://127.0.0.1:" + crawler.getAddress().getPort());
+        registry.add("spring.http.serviceclient.crawler.read-timeout", () -> "3s");
+    }
+
+    private static void reply(HttpExchange x) throws IOException {
+        try {
+            Thread.sleep(delay);
+        } catch (InterruptedException e) {
+            throw new IOException(e);
+        }
+        byte[] body = answer.getBytes(StandardCharsets.UTF_8);
+        x.getResponseHeaders().add("Content-Type", "application/json");
+        x.sendResponseHeaders(status, body.length);
+        x.getResponseBody().write(body);
+        x.close();
     }
 
     @AfterAll
@@ -69,6 +101,9 @@ class WebFetchTests extends RfqApiTest {
     void ready() {
         jdbc.sql("DELETE FROM venfit.raw_doc WHERE starts_with(document_key, 'web-')").update();
         page("베어링 비밀본문");
+        delay = 0;
+        SEARCHED.set(0);
+        run = run();
     }
 
     @Test
@@ -200,10 +235,162 @@ class WebFetchTests extends RfqApiTest {
         assertThat(asked).isNull();
     }
 
+    /** T-11. 주소 없는 결과는 빼고, 제목이 없으면 칸을 뺀다. 로그에는 호스트만 남는다. */
+    @Test
+    void searchGivesOnlyUsableResults(CapturedOutput output) {
+        found(
+                """
+                {"url": "https://maker.example/about?q=secretq", "title": "제조사 비밀제목", "snippet": "비밀요약"},
+                {"url": "https://shop.example/1", "title": " ", "snippet": "요약"},
+                {"url": " ", "title": "주소 빈 칸", "snippet": "요약"},
+                {"title": "주소 없음"}\
+                """);
+        Reply reply =
+                search(run, Map.of("query", "비밀검색어", "domainHints", List.of("maker.example")));
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(json.readTree(asked))
+                .isEqualTo(
+                        json.readTree("{\"query\":\"비밀검색어\",\"domainHints\":[\"maker.example\"]}"));
+        assertThat(reply.data())
+                .isEqualTo(
+                        json.readTree(
+                                """
+                                {"results": [
+                                    {"url": "https://maker.example/about?q=secretq", "title": "제조사 비밀제목", "snippet": "비밀요약"},
+                                    {"url": "https://shop.example/1", "snippet": "요약"}]}\
+                                """));
+        assertThat(output)
+                .contains(run.toString(), "maker.example", "shop.example")
+                .doesNotContain("secretq", "비밀");
+        assertThat(count("search_log")).isZero();
+    }
+
+    @Test
+    void noResultIsNotAnError() {
+        found("");
+        Reply reply = search(run, Map.of("query", "가".repeat(200), "domainHints", List.of()));
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(reply.data().toString()).isEqualTo("{\"results\":[]}");
+        assertThat(asked).contains("\"domainHints\":[]");
+        assertThat(search(run, Map.of("query", "베어링")).status()).isEqualTo(200);
+        assertThat(asked).isEqualTo("{\"query\":\"베어링\"}");
+    }
+
+    @Test
+    void wrongSearchesAreNotSentOrCounted() {
+        for (Map<String, ?> body :
+                List.<Map<String, ?>>of(
+                        Map.of(),
+                        Map.of("query", " "),
+                        Map.of("query", "가".repeat(201)),
+                        Map.of("query", "베어링", "domainHints", List.of(" ")))) {
+            Reply reply = search(run, body);
+            assertThat(reply.status()).isEqualTo(422);
+            assertThat(reply.code()).isEqualTo("VALIDATION_FAILED");
+        }
+        assertThat(SEARCHED).hasValue(0);
+        assertThat(searches(run)).isNull();
+    }
+
+    /** 실패한 검색도 센다. */
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "422 | {\"error\":{\"code\":\"VALIDATION_FAILED\",\"message\":\"사유\",\"details\":[\"query\"]}} | 0 | VALIDATION_FAILED",
+                "503 | {\"error\":{\"code\":\"POLICY_UNAVAILABLE\",\"message\":\"사유\"}} | 0 | SEARCH_UNAVAILABLE",
+                "404 | {} | 0 | SEARCH_UNAVAILABLE",
+                "502 | <html> | 0 | SEARCH_UNAVAILABLE",
+                "200 | not json | 0 | SEARCH_UNAVAILABLE",
+                "200 | {} | 0 | SEARCH_UNAVAILABLE",
+                "200 | {\"data\":{}} | 0 | SEARCH_UNAVAILABLE",
+                "200 | {\"data\":{\"results\":[null]}} | 0 | SEARCH_UNAVAILABLE",
+                "200 | {\"data\":{\"results\":[{\"url\":\"https://a.example\"}]}} | 0 | SEARCH_UNAVAILABLE",
+                "200 | {\"data\":{\"results\":[]}} | 4000 | SEARCH_UNAVAILABLE"
+            })
+    void failedSearchesAreToldApartAndCounted(int from, String body, long wait, String expected) {
+        status = from;
+        answer = body;
+        delay = wait;
+        Reply reply = search(run, Map.of("query", "베어링"));
+        assertThat(reply.code()).isEqualTo(expected);
+        assertThat(reply.status()).isEqualTo(from == 422 ? 422 : 503);
+        assertThat(searches(run)).isEqualTo("1");
+    }
+
+    /** 동시에 불러도 상한을 넘지 않고, 다른 실행은 따로 센다. 이미 있던 result의 값은 남는다. */
+    @Test
+    void eachRunSearchesUpToItsLimit() throws Exception {
+        found("");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET result = '{\"kept\": true, \"webSearchCount\": 15}' WHERE task_run_id = ?")
+                .param(run)
+                .update();
+        Callable<Integer> one = () -> search(run, Map.of("query", "베어링")).status();
+        var statuses = new ArrayList<Integer>();
+        try (var pool = Executors.newFixedThreadPool(12)) {
+            for (var reply : pool.invokeAll(Collections.nCopies(12, one))) {
+                statuses.add(reply.get());
+            }
+        }
+        assertThat(statuses).containsOnly(200, 429);
+        assertThat(Collections.frequency(statuses, 200)).isEqualTo(5);
+        assertThat(SEARCHED).hasValue(5);
+        assertThat(search(run, Map.of("query", "베어링")).code()).isEqualTo("SEARCH_LIMIT_REACHED");
+        assertThat(SEARCHED).hasValue(5);
+        assertThat(searches(run)).isEqualTo("20");
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT result ->> 'kept' FROM venfit.task_run WHERE task_run_id = ?")
+                                .param(run)
+                                .query(String.class)
+                                .single())
+                .isEqualTo("true");
+
+        UUID other = run();
+        assertThat(search(other, Map.of("query", "베어링")).status()).isEqualTo(200);
+        assertThat(searches(other)).isEqualTo("1");
+    }
+
     record Saved(String sha256, String sourceUrl, OffsetDateTime capturedAt) {}
 
     private Reply fetch() {
         return write(PATH, null, Map.of("url", "http://shop.example/?q=secretq"));
+    }
+
+    private UUID run() {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor)
+                        SELECT tenant_id, 'ERP_EVENT', gen_random_uuid()::text, 'VENDOR_RECOMMEND', 'RUNNING', purchase_request_line_id, 'SYSTEM'
+                        FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid RETURNING task_run_id\
+                        """)
+                .param(LINE)
+                .query(UUID.class)
+                .single();
+    }
+
+    private String searches(UUID run) {
+        return jdbc.sql(
+                        "SELECT result ->> 'webSearchCount' FROM venfit.task_run WHERE task_run_id = ?")
+                .param(run)
+                .query((rs, i) -> Optional.ofNullable(rs.getString(1)))
+                .single()
+                .orElse(null);
+    }
+
+    private Reply search(UUID run, Map<String, ?> body) {
+        return call(
+                post("/tools/v1/web/search")
+                        .header("X-Pr-Line-Id", LINE)
+                        .requestAttr(ToolRun.NAME, new ToolRun(run, "VENDOR_RECOMMEND", "SYSTEM"))
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(body)));
+    }
+
+    private void found(String results) {
+        status = 200;
+        answer = "{\"data\":{\"results\":[" + results + "]}}";
     }
 
     private void page(String text) {

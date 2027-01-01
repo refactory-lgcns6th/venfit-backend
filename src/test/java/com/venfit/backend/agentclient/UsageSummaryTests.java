@@ -31,7 +31,15 @@ class UsageSummaryTests extends RfqApiTest {
     }
 
     @Test
+    void metadataLimitMatchesCollectionWithoutConfiguration() {
+        jdbc.sql("DELETE FROM venfit.app_config WHERE config_key='limits'").update();
+        assertThat(read(path()).data().path("metadataCalls").get(0).path("limit").asInt())
+                .isEqualTo(3);
+    }
+
+    @Test
     void separatesReservedAndActualUsage() {
+        limits(LIMITS.replace("\"calls\": 10", "\"calls\": 2"));
         ToolRun run = run("RFQ_DRAFT");
         jdbc.sql(
                         """
@@ -53,13 +61,16 @@ class UsageSummaryTests extends RfqApiTest {
         assertThat(model.get("costUsd").isNull()).isTrue();
         assertThat(data.get("totalCostUsd").isNull()).isTrue();
         assertThat(data.path("limits").path("perModel").path("sonnet").path("calls").asInt())
-                .isEqualTo(10);
+                .isEqualTo(2);
         assertThat(data.path("metadataCalls").get(0).path("limit").asInt()).isEqualTo(3);
         jdbc.sql(
-                        "UPDATE venfit.llm_usage SET status='PASS', input_tokens=5, output_tokens=10, cost_usd=0.02 WHERE task_run_id=? AND status='STARTED'")
+                        "UPDATE venfit.llm_usage SET status='PASS', input_tokens=5, output_tokens=10, cost_usd=0.02, updated_at=now() WHERE task_run_id=? AND status='STARTED'")
                 .param(run.taskRunId())
                 .update();
         var settled = read(path()).data();
+        assertThat(model.hasNonNull("limitReachedAt")).isTrue();
+        assertThat(settled.path("perModel").get(0).path("limitReachedAt"))
+                .isEqualTo(model.path("limitReachedAt"));
         assertThat(settled.path("totalCostUsd").decimalValue()).isEqualByComparingTo("0.07");
         assertThat(settled.path("perModel").get(0).path("inputTokens").asInt()).isEqualTo(65);
     }

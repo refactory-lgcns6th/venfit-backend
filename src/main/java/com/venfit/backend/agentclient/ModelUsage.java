@@ -63,6 +63,8 @@ class ModelUsage {
             long output,
             BigDecimal costUsd,
             boolean costKnown,
+            long callNo,
+            OffsetDateTime createdAt,
             OffsetDateTime updatedAt) {}
 
     private record Line(UUID purchaseRequestLineId, int used) {}
@@ -89,7 +91,7 @@ class ModelUsage {
                                 + INPUT
                                 + " END AS input, CASE WHEN u.status = 'STARTED' THEN 0::bigint ELSE COALESCE(u.output_tokens, 0)::bigint END AS output, "
                                 + COST
-                                + " AS cost_usd, u.cost_usd IS NOT NULL AS cost_known, u.updated_at FROM venfit.llm_usage u WHERE u.tenant_id = ? AND u.purchase_request_id = ? AND u.status <> 'BLOCKED' ORDER BY u.updated_at, u.llm_usage_id")
+                                + " AS cost_usd, u.cost_usd IS NOT NULL AS cost_known, row_number() OVER (PARTITION BY u.model_id ORDER BY u.created_at, u.llm_usage_id) AS call_no, u.created_at, u.updated_at FROM venfit.llm_usage u WHERE u.tenant_id = ? AND u.purchase_request_id = ? AND u.status <> 'BLOCKED' ORDER BY u.updated_at, u.llm_usage_id")
                 .params(access.tenantId(), requestId)
                 .query(Call.class)
                 .list()
@@ -120,7 +122,8 @@ class ModelUsage {
                                 .map(ModelTotal::costUsd)
                                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                         : null;
-        Long metadataLimit = count(value.path("metadataCalls"));
+        // T-10은 설정 유무와 관계없이 품목행마다 세 번까지 허용한다.
+        long metadataLimit = 3;
         List<MetadataCalls> metadata =
                 jdbc
                         .sql(
@@ -152,10 +155,14 @@ class ModelUsage {
         ModelLimit limit = perModel.get(call.modelId());
         if (reached == null
                 && limit != null
-                && (calls >= limit.calls()
-                        || input + output >= limit.tokens()
-                        || cost.compareTo(limit.costUsd()) >= 0)) {
+                && (input + output >= limit.tokens() || cost.compareTo(limit.costUsd()) >= 0)) {
             reached = call.updatedAt();
+        }
+        // 횟수는 예약 시점에 차감되므로 정산 순서가 바뀌어도 도달 시각을 유지한다.
+        if (limit != null
+                && call.callNo() >= limit.calls()
+                && (reached == null || call.createdAt().isBefore(reached))) {
+            reached = call.createdAt();
         }
         return new ModelTotal(call.modelId(), calls, input, output, cost, reached);
     }

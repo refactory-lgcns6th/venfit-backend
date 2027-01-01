@@ -293,6 +293,13 @@ public class QuoteSupport {
                           AND t.stop_reason IN ('MODEL_CALL_LIMIT', 'TOKEN_LIMIT', 'COST_LIMIT', 'PR_BUDGET', 'TIME_LIMIT')
                           AND q.tenant_id = t.tenant_id AND q.quote_id::text = t.payload ->> 'quoteId'
                           AND q.raw_doc_id::text = t.payload ->> 'rawDocId' AND q.status = 'REVIEWING'
+                          -- A → B → A로 다시 선택했으면 처음 A의 늦은 중단을 무시한다.
+                          AND NOT EXISTS (
+                              SELECT 1 FROM venfit.task_run newer
+                              WHERE newer.tenant_id = t.tenant_id AND newer.task = 'QUOTE_EXTRACT'
+                                AND newer.purchase_request_line_id = t.purchase_request_line_id
+                                AND newer.payload ->> 'quoteId' = t.payload ->> 'quoteId'
+                                AND newer.created_at > t.created_at)
                         RETURNING q.quote_id
                         """)
                 .params(tenantId, taskRunId)

@@ -13,12 +13,13 @@ class QuoteLimitStopTests extends RfqApiTest {
 
     @ParameterizedTest
     @CsvSource({
-        "true, true, EXTRACT_FAILED/CONVERTED",
-        "true, false, EXTRACT_FAILED/FAILED",
-        "false, true, REVIEWING/CONVERTED"
+        "true, true, false, EXTRACT_FAILED/CONVERTED",
+        "true, false, false, EXTRACT_FAILED/FAILED",
+        "false, true, false, REVIEWING/CONVERTED",
+        "true, true, true, REVIEWING/CONVERTED"
     })
     void stoppingQuoteExtractOnlyFailsTheSamePdf(
-            boolean samePdf, boolean converted, String expected) {
+            boolean samePdf, boolean converted, boolean reselected, String expected) {
 
         UUID[] ids =
                 jdbc.sql(
@@ -66,6 +67,16 @@ class QuoteLimitStopTests extends RfqApiTest {
                 .params(ids[0], samePdf ? ids[1] : UUID.randomUUID(), extract)
                 .update();
 
+        if (reselected) {
+            jdbc.sql(
+                            """
+                            INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_id, purchase_request_line_id, actor, payload, created_at)
+                            SELECT tenant_id, start_kind, gen_random_uuid()::text, task, 'PENDING', purchase_request_id, purchase_request_line_id, actor, payload, created_at + interval '1 second'
+                            FROM venfit.task_run WHERE task_run_id = ?
+                            """)
+                    .param(extract)
+                    .update();
+        }
         finishes.finish(extract, RunFinishes.Status.STOPPED, "MODEL_CALL_LIMIT");
         assertThat(state(extract)).isEqualTo("STOPPED/MODEL_CALL_LIMIT");
         assertThat(
@@ -81,7 +92,7 @@ class QuoteLimitStopTests extends RfqApiTest {
                                 .param(ids[0].toString())
                                 .query(Integer.class)
                                 .single())
-                .isEqualTo(samePdf ? 1 : 0);
+                .isEqualTo(samePdf && !reselected ? 1 : 0);
     }
 
     private UUID extraction() {

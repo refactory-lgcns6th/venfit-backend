@@ -77,6 +77,7 @@ class AgentTasksTests extends RfqApiTest {
             value = {
                 "VENDOR_RECOMMEND|{\"evalRunId\":\"a\"}",
                 "RECOMMEND_RERUN|{\"evalRunId\":\"a\"}",
+                "RECOMMEND_MORE|{\"evalRunId\":\"a\",\"shownRound\":2}",
                 "EVIDENCE_COLLECT|{\"evalRunId\":\"a\",\"targets\":[]}",
                 "RFQ_DRAFT|{\"rfqId\":\"a\",\"rfqVendorIds\":[\"b\",\"c\"]}",
                 "REMINDER_DRAFT|{\"rfqVendorIds\":[\"b\"]}",
@@ -90,7 +91,7 @@ class AgentTasksTests extends RfqApiTest {
     void sendsTheInputOfTheSpecification(String task, String input) {
         UUID run = enqueue(task, input.replaceFirst("\\{", "{\"extra\":\"x\","));
         var expected = (ObjectNode) json.readTree(input);
-        if ("VENDOR_RECOMMEND".equals(task) || "RECOMMEND_RERUN".equals(task)) {
+        if (task.contains("RECOMMEND")) {
             expected.put("itemName", itemName());
         }
         agentTasks.startNext();

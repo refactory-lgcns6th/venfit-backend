@@ -37,6 +37,7 @@ class AgentTasks {
                     entry("EVIDENCE_COLLECT", Set.of("evalRunId", "targets")),
                     entry("VENDOR_RECOMMEND", Set.of("evalRunId", "itemName")),
                     entry("RECOMMEND_RERUN", Set.of("evalRunId", "itemName")),
+                    entry("RECOMMEND_MORE", Set.of("evalRunId", "shownRound", "itemName")),
                     entry("RFQ_DRAFT", Set.of("rfqId", "rfqVendorIds")),
                     entry("REMINDER_DRAFT", Set.of("rfqVendorIds")),
                     entry("REINQUIRY_DRAFT", Set.of("draftId", "rfqVendorId", "missingFields")),
@@ -161,7 +162,7 @@ class AgentTasks {
                                 + NOT_HELD
                                 + """
                                 RETURNING t.task_run_id, t.task, p.purchase_request_id, t.purchase_request_line_id,
-                                    (CASE WHEN t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN')
+                                    (CASE WHEN t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN', 'RECOMMEND_MORE')
                                         THEN t.payload || jsonb_build_object('itemName', l.item_name)
                                         ELSE t.payload END)::text AS payload, t.trace_id, t.attempt_count
                                 """)

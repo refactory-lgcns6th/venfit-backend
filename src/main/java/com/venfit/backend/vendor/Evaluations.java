@@ -27,7 +27,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Service
 class Evaluations {
 
-    private static final int SHOWN_PER_ROUND = 5;
+    static final int SHOWN_PER_ROUND = 5;
 
     /** evidence()가 공통 자료에 붙이는 항목 코드. 관측의 코드는 정해진 목록이 없어 보낸 근거에서 찾는다. */
     private static final Set<String> ITEM_CODES =
@@ -603,7 +603,7 @@ class Evaluations {
         if (e.specMatch() == SpecMatch.NOT_MATCHED || !business.suppliesAnything()) {
             return Exclusion.ITEM_NOT_HANDLED;
         }
-        Exclusion closed = businessExclusion(business);
+        Exclusion closed = businessExclusion(business.regNo(), business.status());
         if (closed != null) {
             return closed;
         }
@@ -643,11 +643,11 @@ class Evaluations {
     }
 
     /** 번호가 틀리면 함께 온 영업 상태를 믿지 않는다. */
-    private static Exclusion businessExclusion(Business business) {
-        if (business.regNo() != null && !validRegNo(business.regNo())) {
+    static Exclusion businessExclusion(String regNo, String statusName) {
+        if (regNo != null && !validRegNo(regNo)) {
             return Exclusion.BIZ_NO_INVALID;
         }
-        String status = business.status() == null ? "" : business.status().strip();
+        String status = statusName == null ? "" : statusName.strip();
         if ("계속사업자".equals(status)) {
             return null;
         }
@@ -754,7 +754,7 @@ class Evaluations {
 
     /** 상위 업체가 제외되면 다음 순위가 올라오도록 저장할 때마다 다시 정한다. 순위가 같으면 업체 번호순이다. */
     private void showTopRanked(UUID evalRunId) {
-        // shortcut: 회차는 최초 제시(1)만 정한다. 추가 후보(U-043)를 만들 때 그 실행의 회차를 받는다
+        // 최초 제시(1)만 정한다. 다음 회차는 평가가 끝난 뒤 U-043이 붙이고, 끝난 평가는 lock()이 거절해 지워지지 않는다
         jdbc.sql(
                         """
                         UPDATE venfit.eval_candidate c SET shown_round = n.shown_round, updated_at = now()

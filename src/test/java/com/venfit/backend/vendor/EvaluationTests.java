@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
+import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.time.Instant;
@@ -27,11 +28,15 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
 
 /** 업체별 추천 평가 저장(T-13). */
 class EvaluationTests extends RfqApiTest {
 
     private static final String EVAL = "10000000-0000-4000-8000-000000000021";
+
+    private static final String NEXT =
+            "/api/v1/purchase-request-lines/" + LINE + "/recommendation/next-page";
 
     /** 공동 시험 업체 1014에 더해 7201~7207. 근거 번호는 업체 번호와 같다. */
     private static final String VENDORS = "(1014, 7201, 7202, 7203, 7204, 7205, 7206, 7207)";
@@ -1777,6 +1782,213 @@ class EvaluationTests extends RfqApiTest {
                 });
         assertThat(late.get(10, TimeUnit.SECONDS).code()).isEqualTo("ACTION_NOT_ALLOWED");
         assertThat(count("eval_candidate")).isZero();
+    }
+
+    /** 7201~7207과 1014를 1~8위로 저장하고 평가를 끝낸다. 1~5위는 첫 회차로 보인다. */
+    private void finishWithEightVendors() {
+        for (int rank = 1; rank <= 7; rank++) {
+            saved(7200 + rank, body(rank));
+        }
+        saved(1014, body(8));
+        assertThat(finish().status()).isEqualTo(200);
+    }
+
+    /** U-043 */
+    private Reply next(String key, String evalRunId) {
+        return write(NEXT, key, Map.of("evalRunId", evalRunId));
+    }
+
+    private Reply next() {
+        return next(key(), EVAL);
+    }
+
+    private Reply endNext(Reply started, String body) {
+        run =
+                new ToolRun(
+                        UUID.fromString(started.data().path("taskRunId").asString()),
+                        "RECOMMEND_MORE",
+                        "P20101");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET status = 'RUNNING', started_at = now() WHERE task_run_id = ?")
+                .param(run.taskRunId())
+                .update();
+        return finish(body);
+    }
+
+    private void businessStatus(int id, String regNo, String status) {
+        jdbc.sql("INSERT INTO common_mirror.business_status VALUES (?, 900000001, ?, ?, now())")
+                .params(id, regNo, status)
+                .update();
+    }
+
+    private String rounds() {
+        return value(
+                "SELECT string_agg(vendor_id || ':' || shown_round, ',' ORDER BY shown_round, rank, vendor_id) FROM venfit.eval_candidate WHERE shown_round IS NOT NULL");
+    }
+
+    private JsonNode shownRun() {
+        return read(NEXT.replace("/next-page", "")).data().path("runs").get(0);
+    }
+
+    private void assertNoMore(Reply reply) {
+        assertThat(reply.status()).isEqualTo(422);
+        assertThat(reply.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(reply.body().path("error").path("details"))
+                .isEqualTo(json.readTree("[{\"field\":\"evalRunId\"}]"));
+    }
+
+    @Test
+    void nextPageShowsTheNextFiveAndKeepsEarlierRoundsAndChoices() {
+        finishWithEightVendors();
+        jdbc.sql("UPDATE venfit.eval_candidate SET shown_round = NULL WHERE rank > 1").update();
+        jdbc.sql("UPDATE venfit.eval_run SET fallback_ack_by = 'P20101', fallback_ack_at = now()")
+                .update();
+        select(7201);
+        String earlier =
+                "SELECT to_jsonb(c)::text || (SELECT jsonb_agg(to_jsonb(t))::text FROM venfit.rfq_vendor t) FROM venfit.eval_candidate c WHERE vendor_id = 7201";
+        String before = value(earlier);
+
+        var second = next();
+        assertThat(second.status()).as(second.body().toString()).isEqualTo(202);
+        assertThat(second.data().path("shownRound").asInt()).isEqualTo(2);
+        assertThat(rounds()).isEqualTo("7201:1,7202:2,7203:2,7204:2,7205:2,7206:2");
+        assertThat(value(earlier)).isEqualTo(before);
+        assertAcked(true);
+        assertThat(count("eval_run")).isEqualTo(1);
+        assertThat(
+                        value(
+                                "SELECT concat_ws('/', start_kind, status, actor, payload) FROM venfit.task_run WHERE task = 'RECOMMEND_MORE'"))
+                .isEqualTo(
+                        "USER_ACTION/PENDING/P20101/{\"evalRunId\": \"%s\", \"shownRound\": 2}"
+                                .formatted(EVAL));
+        assertThat(shownRun().path("shownRounds").asInt()).isEqualTo(2);
+        assertThat(shownRun().path("hasMore").asBoolean()).isTrue();
+
+        assertThat(endNext(second, "{\"status\":\"DONE\"}").status()).isEqualTo(200);
+        var third = next();
+        assertThat(third.data().path("shownRound").asInt()).isEqualTo(3);
+        assertThat(rounds()).endsWith("7206:2,7207:3,1014:3");
+        assertThat(shownRun().path("hasMore").asBoolean()).isFalse();
+        String last =
+                value("SELECT eval_candidate_id FROM venfit.eval_candidate WHERE vendor_id = 1014");
+        assertThat(choose(last).status()).isEqualTo(200);
+
+        assertThat(endNext(third, "{\"status\":\"DONE\"}").status()).isEqualTo(200);
+        assertNoMore(next());
+        assertThat(shownRun().path("shownRounds").asInt()).isEqualTo(3);
+        assertThat(count("task_run WHERE task = 'RECOMMEND_MORE'")).isEqualTo(2);
+    }
+
+    @Test
+    void theSameKeyShowsOneNextPage() {
+        finishWithEightVendors();
+        String key = key();
+        var both =
+                Stream.of(1, 2)
+                        .map(i -> CompletableFuture.supplyAsync(() -> next(key, EVAL)))
+                        .toList();
+        var first = both.getFirst().join();
+        assertThat(first.status()).isEqualTo(202);
+        assertThat(both.getLast().join().data()).isEqualTo(first.data());
+        // 끝나고 품목행이 닫힌 뒤에 다시 보내도 처음 결과를 준다
+        endNext(first, "{\"status\":\"DONE\"}");
+        jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now()").update();
+        assertThat(next(key, EVAL).data()).isEqualTo(first.data());
+        assertThat(next(key, UUID.randomUUID().toString()).code())
+                .isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(next().code()).isEqualTo("LINE_CLOSED");
+        assertThat(value("SELECT shown_rounds FROM venfit.eval_run")).isEqualTo("2");
+        assertThat(count("task_run WHERE task = 'RECOMMEND_MORE'")).isEqualTo(1);
+    }
+
+    /** 남은 업체가 한 회차보다 많아도 키가 다른 두 번 누르기는 한 회차만 늘린다. */
+    @Test
+    void differentKeysAtTheSameTimeShowOneNextPage() {
+        finishWithEightVendors();
+        jdbc.sql("UPDATE venfit.eval_candidate SET shown_round = NULL WHERE rank > 1").update();
+        var both = Stream.of(1, 2).map(i -> CompletableFuture.supplyAsync(() -> next())).toList();
+        var replies = both.stream().map(CompletableFuture::join).toList();
+        assertThat(replies).extracting(Reply::status).containsExactlyInAnyOrder(202, 409);
+        assertThat(replies).extracting(Reply::code).contains("RECOMMENDATION_IN_PROGRESS");
+        assertThat(rounds()).isEqualTo("7201:1,7202:2,7203:2,7204:2,7205:2,7206:2");
+        // 보류로 멈춘 작업은 이어서 할 것이라 아직 진행 중이다
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET status = 'STOPPED', stop_reason = 'BUYER_HOLD' WHERE task = 'RECOMMEND_MORE'")
+                .update();
+        assertThat(next().code()).isEqualTo("RECOMMENDATION_IN_PROGRESS");
+    }
+
+    @Test
+    void nextPageSkipsVendorsWhoseBusinessStatusGotWorse() {
+        finishWithEightVendors();
+        businessStatus(9014, "0000072066", "폐업자");
+        businessStatus(9015, "0000072014", "폐업자"); // 이미 보여 준 업체는 그대로 둔다
+        jdbc.sql(
+                        "DELETE FROM common_mirror.business_status WHERE registration_no = '0000072071'; DELETE FROM common_mirror.business_registration WHERE vendor_id = 7207")
+                .update();
+        assertThat(next().status()).isEqualTo(202);
+        assertThat(rounds()).isEqualTo("7201:1,7202:1,7203:1,7204:1,7205:1,1014:2");
+        assertThat(
+                        value(
+                                "SELECT string_agg(concat_ws('/', vendor_id, status, exclusion_reason, biz_status, rank), ',' ORDER BY vendor_id) FROM venfit.eval_candidate WHERE vendor_id IN (7206, 7207)"))
+                .isEqualTo("7206/EXCLUDED/CLOSED/폐업자,7207/EXCLUDED/STATUS_UNKNOWN");
+    }
+
+    /** 거절해도 제외한 결과는 남아 더 볼 업체가 있다고 계속 안내하지 않는다. */
+    @Test
+    void nextPageIsRefusedWhenOnlyWorseVendorsAreLeft() {
+        finishWithEightVendors();
+        businessStatus(9014, "0000072066", "폐업자");
+        businessStatus(9015, "0000072071", "휴업자");
+        businessStatus(9016, "0000001014", "폐업자");
+        assertThat(shownRun().path("hasMore").asBoolean()).isTrue();
+        assertNoMore(next());
+        assertThat(shownRun().path("hasMore").asBoolean()).isFalse();
+        assertThat(shownRun().path("shownRounds").asInt()).isEqualTo(1);
+        assertThat(shownRun().path("vendors")).hasSize(5);
+        assertThat(count("task_run WHERE task = 'RECOMMEND_MORE'")).isZero();
+    }
+
+    /** 에이전트가 작업을 못 끝내도 보여 준 업체와 끝난 평가는 그대로고, 추천 실패로 알리지 않는다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"FAILED", "STOPPED"})
+    void unfinishedNextPageTaskKeepsTheShownVendors(String status) {
+        finishWithEightVendors();
+        var started = next();
+        String evaluation = value("SELECT to_jsonb(e)::text FROM venfit.eval_run e");
+        String shown = rounds();
+        int notified = count("notification");
+        int recorded = count("work_record WHERE kind = 'RECOMMEND_DONE'");
+        var ended =
+                endNext(
+                        started,
+                        "{\"status\":\"%s\",\"reason\":\"%s\"}"
+                                .formatted(status, "STOPPED".equals(status) ? "TIME_LIMIT" : "오류"));
+        assertThat(ended.status()).as(ended.body().toString()).isEqualTo(200);
+        assertThat(value("SELECT status FROM venfit.task_run WHERE task = 'RECOMMEND_MORE'"))
+                .isEqualTo(status);
+        assertThat(value("SELECT to_jsonb(e)::text FROM venfit.eval_run e")).isEqualTo(evaluation);
+        assertThat(rounds()).isEqualTo(shown).endsWith("7206:2,7207:2,1014:2");
+        assertThat(count("notification")).isEqualTo(notified);
+        assertThat(count("work_record WHERE kind = 'RECOMMEND_DONE'")).isEqualTo(recorded);
+    }
+
+    @Test
+    void nextPageIsOnlyForTheBuyersOwnFinishedRecommendation() {
+        finishWithEightVendors();
+        assertThat(next(key(), UUID.randomUUID().toString()).status()).isEqualTo(404);
+        assertThat(write(NEXT, key(), Map.of()).code()).isEqualTo("VALIDATION_FAILED");
+        login("P99999", Role.BUYER);
+        assertThat(next().status()).isEqualTo(404);
+        login("P20101", Role.BUYER);
+        jdbc.sql("UPDATE venfit.eval_run SET status = 'RANKING'").update();
+        assertThat(next().code()).isEqualTo("RECOMMENDATION_IN_PROGRESS");
+        jdbc.sql("UPDATE venfit.eval_run SET status = 'FAILED'").update();
+        assertNoMore(next());
+        assertThat(count("eval_candidate WHERE shown_round = 1")).isEqualTo(5);
+        assertThat(count("eval_candidate WHERE shown_round IS NULL AND status = 'RECOMMENDABLE'"))
+                .isEqualTo(3);
+        assertThat(count("task_run WHERE task = 'RECOMMEND_MORE'")).isZero();
     }
 
     /** 지금 트랜잭션이 잡은 잠금을 기다릴 때까지 다른 연결에서 저장한다. */

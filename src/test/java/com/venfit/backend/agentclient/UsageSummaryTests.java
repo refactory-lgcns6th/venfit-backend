@@ -76,6 +76,27 @@ class UsageSummaryTests extends RfqApiTest {
     }
 
     @Test
+    void keepsReservationTimeWhenActualCostIsUnknown() {
+        var run = run("RFQ_DRAFT");
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.llm_usage (tenant_id, task_run_id, purchase_request_id, judgment_name, agent, model_id, model_tier, model_policy_version, region, prompt_version, input_hash, status, estimated_cost_usd)
+                        SELECT tenant_id, task_run_id, purchase_request_id, 'comparison', 'quotation', 'sonnet', 'MID', 1, 'local', '1', 'x', 'STARTED', 1.00
+                        FROM venfit.task_run WHERE task_run_id = ?
+                        """)
+                .param(run.taskRunId())
+                .update();
+        var reached = read(path()).data().path("perModel").get(0).get("limitReachedAt");
+        assertThat(reached).isNotNull();
+        jdbc.sql("UPDATE venfit.llm_usage SET status='ERROR', updated_at=now() WHERE task_run_id=?")
+                .param(run.taskRunId())
+                .update();
+        var model = read(path()).data().path("perModel").get(0);
+        assertThat(model.get("limitReachedAt")).isEqualTo(reached);
+        assertThat(model.get("costUsd").isNull()).isTrue();
+    }
+
+    @Test
     void onlyCompletionOfTheSameTaskClearsTheStop() {
         var stopped = run("RFQ_DRAFT");
         jdbc.sql(

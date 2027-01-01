@@ -63,9 +63,8 @@ class ModelUsage {
             long output,
             BigDecimal costUsd,
             boolean costKnown,
-            long callNo,
-            OffsetDateTime createdAt,
-            OffsetDateTime updatedAt) {}
+            long calls,
+            OffsetDateTime at) {}
 
     private record Line(UUID purchaseRequestLineId, int used) {}
 
@@ -86,12 +85,22 @@ class ModelUsage {
         Map<String, ModelLimit> perModel = perModel(value);
         var totals = new LinkedHashMap<String, ModelTotal>();
         var unknownCost = new HashSet<String>();
+        // 예약 시점에 횟수와 예상 비용을 더하고 정산 시점에 실제 토큰과 비용 차액만 반영한다.
         jdbc.sql(
-                        "SELECT u.model_id, CASE WHEN u.status = 'STARTED' THEN 0::bigint ELSE "
-                                + INPUT
-                                + " END AS input, CASE WHEN u.status = 'STARTED' THEN 0::bigint ELSE COALESCE(u.output_tokens, 0)::bigint END AS output, "
-                                + COST
-                                + " AS cost_usd, u.cost_usd IS NOT NULL AS cost_known, row_number() OVER (PARTITION BY u.model_id ORDER BY u.created_at, u.llm_usage_id) AS call_no, u.created_at, u.updated_at FROM venfit.llm_usage u WHERE u.tenant_id = ? AND u.purchase_request_id = ? AND u.status <> 'BLOCKED' ORDER BY u.updated_at, u.llm_usage_id")
+                        """
+                        SELECT u.model_id, e.input, e.output, e.cost_usd, u.cost_usd IS NOT NULL AS cost_known,
+                               e.calls, e.event_at AS "at"
+                        FROM venfit.llm_usage u CROSS JOIN LATERAL (
+                            SELECT u.created_at AS event_at, 1 AS calls, 0::bigint AS input, 0::bigint AS output,
+                                   u.estimated_cost_usd AS cost_usd
+                            UNION ALL
+                            SELECT u.updated_at, 0, %s, COALESCE(u.output_tokens, 0), %s - u.estimated_cost_usd
+                            WHERE u.status <> 'STARTED'
+                        ) e
+                        WHERE u.tenant_id = ? AND u.purchase_request_id = ? AND u.status <> 'BLOCKED'
+                        ORDER BY e.event_at, u.llm_usage_id, e.calls DESC
+                        """
+                                .formatted(INPUT, COST))
                 .params(access.tenantId(), requestId)
                 .query(Call.class)
                 .list()
@@ -99,10 +108,7 @@ class ModelUsage {
                     if (!c.costKnown()) {
                         unknownCost.add(c.modelId());
                     }
-                    totals.merge(
-                            c.modelId(),
-                            add(null, c, perModel),
-                            (sum, first) -> add(sum, c, perModel));
+                    totals.compute(c.modelId(), (key, sum) -> add(sum, c, perModel));
                 });
         // 예상 비용은 한도 계산에만 쓴다. 실제 비용을 모르는 호출이 있으면 U-111처럼 null로 보여 준다
         unknownCost.forEach(m ->
@@ -147,7 +153,7 @@ class ModelUsage {
     }
 
     private static ModelTotal add(ModelTotal sum, Call call, Map<String, ModelLimit> perModel) {
-        long calls = (sum == null ? 0 : sum.callCount()) + 1;
+        long calls = (sum == null ? 0 : sum.callCount()) + call.calls();
         long input = (sum == null ? 0 : sum.inputTokens()) + call.input();
         long output = (sum == null ? 0 : sum.outputTokens()) + call.output();
         BigDecimal cost = sum == null ? call.costUsd() : sum.costUsd().add(call.costUsd());
@@ -155,14 +161,10 @@ class ModelUsage {
         ModelLimit limit = perModel.get(call.modelId());
         if (reached == null
                 && limit != null
-                && (input + output >= limit.tokens() || cost.compareTo(limit.costUsd()) >= 0)) {
-            reached = call.updatedAt();
-        }
-        // 횟수는 예약 시점에 차감되므로 정산 순서가 바뀌어도 도달 시각을 유지한다.
-        if (limit != null
-                && call.callNo() >= limit.calls()
-                && (reached == null || call.createdAt().isBefore(reached))) {
-            reached = call.createdAt();
+                && (calls >= limit.calls()
+                        || input + output >= limit.tokens()
+                        || cost.compareTo(limit.costUsd()) >= 0)) {
+            reached = call.at();
         }
         return new ModelTotal(call.modelId(), calls, input, output, cost, reached);
     }

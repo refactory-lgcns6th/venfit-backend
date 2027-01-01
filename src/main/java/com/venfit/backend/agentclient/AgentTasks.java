@@ -97,7 +97,8 @@ class AgentTasks {
 
     private static List<String> allowedTasks(String configured) {
         if (configured == null || configured.isBlank()) {
-            return List.copyOf(INPUTS.keySet());
+            // R-02의 자동 전달 대상이 아니다. 에이전트가 받을 수 있게 되면 AGENT_RUN_TASKS에 적어 넘긴다
+            return INPUTS.keySet().stream().filter(task -> !"RECOMMEND_MORE".equals(task)).toList();
         }
         // 쉼표만 있는 설정이 "모든 작업"이 되지 않게 빈 이름도 모르는 이름으로 본다
         List<String> selected =

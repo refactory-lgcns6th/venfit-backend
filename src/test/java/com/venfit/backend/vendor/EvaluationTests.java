@@ -1740,15 +1740,18 @@ class EvaluationTests extends RfqApiTest {
             assertThat(ordinaryVendor.has(field)).as(field).isFalse();
         }
 
-        body.put("status", "ELIGIBLE");
+        // 순위 없이 저장한 업체는 재개한 뒤에도 다시 받는다
         body.remove("rank");
-        assertThat(save(rerun, eval, 1014, body).status()).isEqualTo(200);
-        assertThat(
-                        toolRecommendation(recommendation, rerun, eval)
-                                .path("runs")
-                                .get(0)
-                                .path("vendors"))
-                .isEmpty();
+        for (var status : List.of("ELIGIBLE", "CANDIDATE")) {
+            body.put("status", status);
+            assertThat(save(rerun, eval, 1014, body).status()).isEqualTo(200);
+            var unranked =
+                    toolRecommendation(recommendation, rerun, eval)
+                            .path("runs")
+                            .get(0)
+                            .path("vendors");
+            assertThat(unranked.findValuesAsString("vendorId")).containsExactly("1014");
+        }
     }
 
     private JsonNode toolRecommendation(String path, ToolRun by, String evalRunId) {

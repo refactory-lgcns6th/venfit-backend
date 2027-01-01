@@ -218,9 +218,9 @@ class Recommendations {
                             SELECT c.*, v.vendor_name
                             FROM candidates c LEFT JOIN common_mirror.vendor v USING (vendor_id)
                             WHERE c.status = 'RECOMMENDABLE' AND c.shown_round IS NOT NULL
-                               -- 복사는 실행을 만드는 트랜잭션에서 하고, T-13 재저장은 updated_at을 바꾼다.
-                               OR (:rerun AND c.status = 'ELIGIBLE' AND c.rank IS NULL
-                                   AND c.created_at = (SELECT created_at FROM run) AND c.updated_at = c.created_at)
+                               -- 복사는 실행을 만드는 트랜잭션에서 하므로 생성 시각이 같다. T-13이 새로 더한 업체는 다르다
+                               OR (:rerun AND c.status IN ('CANDIDATE', 'ELIGIBLE') AND c.rank IS NULL
+                                   AND c.created_at = (SELECT created_at FROM run))
                         )
                         SELECT r.mirror_version, jsonb_build_object(
                             'evalRunId', r.eval_run_id, 'trigger', r.trigger, 'status', r.status, 'result', r.result,

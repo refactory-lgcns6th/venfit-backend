@@ -609,6 +609,13 @@ public class PrDrafts {
         return line;
     }
 
+    /** 새 품목행의 규격과 누락 항목이 add에서 거절될 형식이면 같은 코드로 미리 거절한다. */
+    void check(SaveLine line) {
+        specs(line.specs(), null);
+        // 거절 여부는 보낸 값만으로 정해지고, 나머지 인자는 돌려주는 목록에만 쓰인다
+        missing(line, null, false, null, null, null, null);
+    }
+
     /** 새 품목행을 넣는다. 부른 쪽이 lock과 saved를 함께 부른다. */
     void add(UUID id, SaveLine line) {
         write(id, null, line, Map.of(), Set.of());

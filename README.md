@@ -91,6 +91,26 @@
 - T-12는 웹 탐색 서비스([`crawler/`](crawler/README.md))를 불러 페이지를 읽고, 원문과 뽑은 글을 위 "메일 원문과 첨부"와 같은 곳에 저장한다.
 - `CRAWLER_URL`에 웹 탐색 서비스 주소를 넣는다. 기본값은 `http://127.0.0.1:8092`이고, 서비스가 없으면 T-12만 503으로 답한다.
 
+## 후보 업체 조회
+
+- T-07은 Elasticsearch에서 상품을 찾고, 업체와 영업 상태는 미러 DB에서 읽는다. 색인이 없거나 답이 온전하지 않으면 T-07만 503으로 답한다.
+- 색인의 이름과 칸은 임시이고 `ItemSearch` 한곳에 있다. 색인을 채우는 코드는 아직 없다.
+- 요청의 임베딩 모델과 차원이 `TERM_EMBEDDING_MODEL_ID`, `TERM_EMBEDDING_DIMENSION`과 다르면 422 `EMBEDDING_MODEL_MISMATCH`다. 모델을 비워 두면 503으로 답한다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `ELASTICSEARCH_URL` | 기본값 `http://127.0.0.1:9200` |
+| `ELASTICSEARCH_USERNAME`, `ELASTICSEARCH_PASSWORD` | 색인을 읽기만 하는 계정. 비우면 계정 없이 부른다 |
+| `VENDOR_SEARCH_SIZE` | 검색어 하나로 품목명과 정의에서 각각 가져올 상품 수. 기본값 100 |
+
+실제 Elasticsearch와 맞는지는 노트북에서만 확인한다(검사 시간이 길어 CI에서는 건너뛴다).
+
+```sh
+docker run --rm -d --name venfit-es-test -p 127.0.0.1:19200:9200 -e discovery.type=single-node -e xpack.security.enabled=false -e ES_JAVA_OPTS="-Xms512m -Xmx512m" docker.elastic.co/elasticsearch/elasticsearch:9.6.0
+TEST_ELASTICSEARCH_URL=http://127.0.0.1:19200 ./gradlew test --tests '*ItemSearchTests'
+docker stop venfit-es-test
+```
+
 ## 스펙 그래프 조회
 
 - T-25는 업체 추천이 보낸 읽기 Cypher를 Neo4j에서 실행한다. 쓰기 절, `CALL`, `LOAD CSV`, 여러 문장은 422 `GRAPH_QUERY_REJECTED`다.
@@ -112,7 +132,7 @@ docker stop venfit-neo4j-test
 
 ## 법령 검색
 
-- `TERM_EMBEDDING_MODEL_ID`에 Bedrock 임베딩 모델을 설정하면 T-19가 `legal_chunk`를 검색한다. 비워 두면 T-19만 503으로 답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
+- `TERM_EMBEDDING_MODEL_ID`에 Bedrock 임베딩 모델을 설정하면 T-19가 `legal_chunk`를 검색한다. 비워 두면 T-19와 T-07이 503으로 답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
 - `TERM_EMBEDDING_DIMENSION`(기본 1024)은 저장된 벡터와 같아야 하며, 다르면 T-19만 503으로 답한다. 두 값은 `graph-sync`와 같게 둔다.
 
 ## 로그인

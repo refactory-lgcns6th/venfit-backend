@@ -780,10 +780,8 @@ public class FinalReviews {
             boolean itemOk =
                     row.itemMatch() != null && Boolean.TRUE.equals(row.itemMatch().get("matched"));
             boolean qtyOk =
-                    row.quotedQty() != null
-                            && row.uom() != null
-                            && row.quotedQty().compareTo(basis.basisQty()) == 0
-                            && row.uom().equalsIgnoreCase(basis.basisUom());
+                    Quotes.isQtyUomMatch(
+                            row.quotedQty(), row.uom(), basis.basisQty(), basis.basisUom());
             boolean meetsRequired =
                     "INCLUDED".equals(row.inclusion())
                             && itemOk

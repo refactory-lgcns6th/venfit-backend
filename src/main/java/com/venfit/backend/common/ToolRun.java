@@ -6,6 +6,7 @@ import java.util.UUID;
 public record ToolRun(UUID taskRunId, String task, String actor) {
 
     public static final String NAME = "toolRun";
+    public static final String LINE_ID = "toolRunLineId";
 
     /** 직원이 아니라 백엔드가 시작한 자동 작업인지. */
     public boolean automatic() {

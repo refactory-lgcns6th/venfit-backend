@@ -67,7 +67,7 @@ class RunToolsController {
             @RequestAttribute(ToolRun.NAME) ToolRun run,
             @PathVariable UUID taskRunId,
             @RequestHeader(name = "X-Pr-Id", required = false) UUID requestId,
-            @RequestHeader(name = "X-Pr-Line-Id", required = false) UUID lineId) {
+            @RequestAttribute(name = ToolRun.LINE_ID, required = false) UUID lineId) {
         requireOwn(run, taskRunId);
         return new Data<>(usage.budget(run, requestId, lineId));
     }

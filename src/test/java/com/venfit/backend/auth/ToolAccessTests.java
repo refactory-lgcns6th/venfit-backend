@@ -602,6 +602,7 @@ class ToolAccessTests {
                         """)
                 .update();
         try {
+            UUID differentRequest = otherRequest();
             UUID work = run("RUNNING", "P20101", LINE, "USER_ACTION", "RFQ_DRAFT");
             budget(work, "quotation", "X-Pr-Line-Id", LINE)
                     .andExpect(status().isOk())
@@ -610,7 +611,7 @@ class ToolAccessTests {
             refused(budget(work, "quotation"), 422, "VALIDATION_FAILED");
             refused(budget(work, "negotiation", "X-Pr-Line-Id", LINE), 403, "ACTION_NOT_ALLOWED");
             refused(
-                    budget(work, "quotation", "X-Pr-Line-Id", LINE, "X-Pr-Id", otherRequest()),
+                    budget(work, "quotation", "X-Pr-Line-Id", LINE, "X-Pr-Id", differentRequest),
                     404,
                     "NOT_FOUND");
             budget(
@@ -619,6 +620,26 @@ class ToolAccessTests {
                             "X-Pr-Line-Id",
                             LINE)
                     .andExpect(status().isOk());
+
+            // 품목별 대화는 실행이 아닌 대화에만 품목행이 연결된다.
+            UUID buyerChat = chat("BUYER", null, LINE, "P20101");
+            jdbc.sql(
+                            """
+                            INSERT INTO venfit.llm_usage (tenant_id, task_run_id, purchase_request_id, judgment_name, agent, model_id, model_tier, model_policy_version, region, prompt_version, input_hash, status, estimated_cost_usd)
+                            SELECT tenant_id, task_run_id, ?::uuid, 'comparison', 'quotation', 'm', 'MID', 1, 'local', '1', 'x', 'STARTED', 0.10
+                            FROM venfit.task_run WHERE task_run_id = ?
+                            """)
+                    .params(REQUEST, work)
+                    .update();
+            budget(buyerChat, "buyer")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.remaining.calls").value(4))
+                    .andExpect(jsonPath("$.data.metadataCalls.purchaseRequestLineId").value(LINE));
+            refused(budget(buyerChat, "buyer", "X-Pr-Id", differentRequest), 404, "NOT_FOUND");
+            refused(
+                    budget(buyerChat, "buyer", "X-Pr-Line-Id", UUID.randomUUID()),
+                    404,
+                    "NOT_FOUND");
 
             requesterLogin("REQUESTER");
             UUID chat = chat("REQUESTER", null, null);

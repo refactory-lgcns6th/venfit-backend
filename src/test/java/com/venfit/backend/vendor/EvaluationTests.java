@@ -180,6 +180,121 @@ class EvaluationTests extends RfqApiTest {
         return save(run, EVAL, vendorId, body);
     }
 
+    private void rerunCriteria(String criteria) {
+        jdbc.sql("UPDATE venfit.eval_run SET criteria = ?::jsonb WHERE eval_run_id = ?::uuid")
+                .params(criteria, EVAL)
+                .update();
+        run = start("RECOMMEND_RERUN", EVAL);
+    }
+
+    private String certSnapshot() {
+        return value(
+                """
+                SELECT jsonb_build_array(to_jsonb(j), to_jsonb(e))::text
+                FROM venfit.eval_candidate c
+                JOIN venfit.eval_judgment j USING (tenant_id, eval_candidate_id)
+                JOIN venfit.eval_evidence e ON e.eval_candidate_id = c.eval_candidate_id AND e.evidence_ref = ANY (j.evidence_ids)
+                WHERE c.vendor_id = 1014 AND j.criterion_key = 'cert' AND j.is_final
+                """);
+    }
+
+    @Test
+    void rerunReplacesAllRoundsOfOnlyTheSubmittedCondition() {
+        saved(1014, body(1));
+        String before = certSnapshot();
+        rerunCriteria(
+                """
+                [{"criterionKey":"cert","isRequired":true},{"criterionKey":"size","isRequired":false}]
+                """);
+        bundle(102);
+        var first = judgment("size", "MET", false);
+        var rejudge = judgment("size", "MET", false);
+        rejudge.put("round", "REJUDGE");
+        assertThat(saved(1014, with("judgments", List.of(first, rejudge))))
+                .startsWith("RECOMMENDABLE");
+        assertThat(count("eval_judgment WHERE criterion_key = 'size'")).isEqualTo(2);
+        assertThat(certSnapshot()).isEqualTo(before);
+
+        var unproven = judgment("size", "UNMET", false);
+        unproven.put("evidenceIds", List.of());
+        assertThat(save(1014, with("judgments", List.of(unproven))).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+        assertThat(count("eval_judgment WHERE criterion_key = 'size'")).isEqualTo(2);
+
+        saved(1014, with("judgments", List.of(judgment("size", "UNKNOWN", false))));
+        assertThat(
+                        value(
+                                "SELECT concat_ws('/', round, verdict, is_final) FROM venfit.eval_judgment WHERE criterion_key = 'size'"))
+                .isEqualTo("FIRST/UNKNOWN/t");
+        assertThat(certSnapshot()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UNMET", "UNKNOWN"})
+    void rerunUsesRetainedRequiredVerdictToValidateExcludedStatus(String verdict) {
+        saved(1014, with("judgments", List.of(judgment("cert", verdict, true))));
+        rerunCriteria(
+                """
+                [{"criterionKey":"cert","isRequired":true},{"criterionKey":"size","isRequired":true}]
+                """);
+        var body = with("judgments", List.of(judgment("size", "MET", true)));
+        body.put("status", "EXCLUDED");
+        assertThat(saved(1014, body)).startsWith("EXCLUDED/REQUIRED_" + verdict);
+    }
+
+    @Test
+    void rerunWithNoNewJudgmentsKeepsTheRemainingCondition() {
+        saved(1014, body(1));
+        String before = certSnapshot();
+        rerunCriteria(
+                """
+                [{"criterionKey":"cert","isRequired":true}]
+                """);
+        assertThat(saved(1014, with("judgments", List.of()))).startsWith("RECOMMENDABLE");
+        assertThat(certSnapshot()).isEqualTo(before);
+
+        assertThat(saved(7201, with("judgments", List.of())))
+                .startsWith("EXCLUDED/REQUIRED_UNKNOWN");
+        assertThat(saved(7201, body(1))).startsWith("RECOMMENDABLE");
+    }
+
+    @Test
+    void rerunStillExcludesWhenANewRequiredConditionHasNoVerdict() {
+        saved(1014, body(1));
+        rerunCriteria(
+                """
+                [{"criterionKey":"cert","isRequired":true},{"criterionKey":"size","isRequired":true}]
+                """);
+        assertThat(saved(1014, with("judgments", List.of())))
+                .startsWith("EXCLUDED/REQUIRED_UNKNOWN");
+    }
+
+    @Test
+    void vendorRecommendStillReplacesJudgmentsOutsideTheSubmittedConditions() {
+        saved(1014, body(1));
+        saved(1014, with("judgments", List.of(judgment("size", "MET", true))));
+        assertThat(value("SELECT criterion_key FROM venfit.eval_judgment")).isEqualTo("size");
+        assertThat(saved(1014, with("judgments", List.of()))).startsWith("RECOMMENDABLE");
+        assertThat(count("eval_judgment")).isZero();
+    }
+
+    @Test
+    void rerunRestoresJudgmentsAndEvidenceWhenSavingFailsAfterReplacement() {
+        saved(1014, body(6));
+        for (int rank = 1; rank <= 5; rank++) {
+            saved(7200 + rank, body(rank));
+        }
+        String before = certSnapshot();
+        rerunCriteria(
+                """
+                [{"criterionKey":"cert","isRequired":true}]
+                """);
+        bundle(102);
+        assertThat(save(1014, body(1)).code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(certSnapshot()).isEqualTo(before);
+        assertThat(count("eval_evidence WHERE evidence_ref LIKE '%@102'")).isZero();
+    }
+
     private Reply finish() {
         return finish("{\"status\":\"DONE\"}");
     }
@@ -2142,15 +2257,20 @@ class EvaluationTests extends RfqApiTest {
         var spec = judgment("SPEC_1", "MET", true);
         spec.put("evidenceIds", List.of("7208"));
         spec.put("appliesTo", Map.of("productModelRef", "listing_item:7200"));
-        String candidate =
-                save(
-                                1014,
-                                with(
-                                        "judgments",
-                                        List.of(spec, judgment("CAPABILITY", "UNKNOWN", false))))
-                        .data()
-                        .path("evalCandidateId")
-                        .asString();
+        var body = with("judgments", List.of(spec, judgment("CAPABILITY", "UNKNOWN", false)));
+        var match =
+                json.readTree(
+                        """
+                        {"matchedSpecCount": 2, "totalSpecCount": 3, "matches": [
+                          {"itemId": 7200, "rawName": " 핀 <A> & \\"B\\" ", "termId": "10000000-0000-4000-8000-000000000123"}
+                        ]}
+                        """);
+        body.put("itemMatch", match);
+        var reply = save(1014, body);
+        assertThat(reply.status()).as(reply.body().toString()).isEqualTo(200);
+        String candidate = reply.data().path("evalCandidateId").asString();
+        assertThat(json.readTree(value("SELECT item_match::text FROM venfit.eval_candidate")))
+                .isEqualTo(match);
 
         var saved = detail();
         assertThat(saved.path("evalCandidateId").asString()).isEqualTo(candidate);
@@ -2163,7 +2283,12 @@ class EvaluationTests extends RfqApiTest {
         assertThat(saved.path("erpTradingStatus").asString()).isEqualTo("TRADABLE");
         assertThat(saved.path("isRefreshing").asBoolean()).isFalse();
         assertThat(saved.path("itemMatch"))
-                .isEqualTo(json.readTree("{\"internalName\": \"글라스 리프트 핀\"}"));
+                .isEqualTo(
+                        json.readTree(
+                                """
+                                {"internalName": "글라스 리프트 핀", "vendorRaw": " 핀 <A> & \\"B\\" ",
+                                 "listingItemId": 7200, "termId": "10000000-0000-4000-8000-000000000123"}
+                                """));
         assertThat(saved.path("specMatches"))
                 .isEqualTo(
                         json.readTree(
@@ -2198,10 +2323,45 @@ class EvaluationTests extends RfqApiTest {
                         UPDATE common_mirror.evidence SET locator = '바뀐 위치', captured_at = now() + interval '1 day' WHERE evidence_id = 7208;
                         UPDATE common_mirror.business_status SET status_name = '폐업자' WHERE registration_no = '0000001014' AND evidence_id = 900000001;
                         UPDATE common_mirror.vendor SET vendor_name = '바뀐 업체명' WHERE vendor_id = 1014;
+                        UPDATE common_mirror.listing_item SET raw_item_name = '바뀐 품목명' WHERE listing_item_id = 7200;
                         """)
                 .update();
         bundle(102);
         assertThat(detail()).isEqualTo(saved);
+    }
+
+    @Test
+    void savedItemWithoutATermOmitsTheTermId() {
+        var items =
+                Map.of(
+                        "matchedSpecCount", 2,
+                        "totalSpecCount", 3,
+                        "matches", List.of(Map.of("itemId", 7200, "rawName", "핀")));
+        saved(1014, with("itemMatch", items));
+        assertThat(json.readTree(value("SELECT item_match::text FROM venfit.eval_candidate")))
+                .isEqualTo(json.valueToTree(items));
+        assertThat(detail().path("itemMatch"))
+                .isEqualTo(
+                        json.readTree(
+                                "{\"internalName\": \"글라스 리프트 핀\", \"vendorRaw\": \"핀\", \"listingItemId\": 7200}"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{}",
+                "{\"matches\":[]}",
+                "{\"matches\":{\"0\":{\"itemId\":7200,\"rawName\":\"핀\"}}}",
+                "{\"matches\":[7200]}",
+                "{\"matches\":[{\"itemId\":7200}]}",
+                "{\"matches\":[{\"itemId\":7200,\"rawName\":\"\"}]}",
+                "{\"matches\":[{\"itemId\":7200,\"rawName\":\" \\t \"}]}"
+            })
+    void missingOrInvalidSavedItemIsOmitted(String snapshot) {
+        saved(1014, body(1));
+        jdbc.sql("UPDATE venfit.eval_candidate SET item_match = ?::jsonb").param(snapshot).update();
+        assertThat(detail().path("itemMatch"))
+                .isEqualTo(json.readTree("{\"internalName\": \"글라스 리프트 핀\"}"));
     }
 
     @Test

@@ -28,6 +28,7 @@ class ToolLineHeaderTests {
         "GET, purchase-request-lines/{id}/recommendation",
         "POST, rfq-vendors/{id}/negotiation-targets",
         "POST, legal/search",
+        "POST, web/search",
         "POST, web/fetch",
         "POST, mail-drafts/{id}/legal-reviews",
         "POST, purchase-request-lines/{id}/final-reviews",

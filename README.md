@@ -86,10 +86,12 @@
 - `DOCUMENTS_BUCKET`에 버킷 이름을 설정하면 S3에 저장하고, 첨부는 5분짜리 서명 URL로 302 응답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
 - 비워 두면 폴더(`venfit.files.dir`, 기본 `/tmp/venfit`)에 저장하고 백엔드가 직접 내려준다. 노트북에서만 쓴다.
 
-## 웹 페이지 읽기
+## 웹 검색과 페이지 읽기
 
 - T-12는 웹 탐색 서비스([`crawler/`](crawler/README.md))를 불러 페이지를 읽고, 원문과 뽑은 글을 위 "메일 원문과 첨부"와 같은 곳에 저장한다.
-- `CRAWLER_URL`에 웹 탐색 서비스 주소를 넣는다. 기본값은 `http://127.0.0.1:8092`이고, 서비스가 없으면 T-12만 503으로 답한다.
+- `CRAWLER_URL`에 웹 탐색 서비스 주소를 넣는다. 기본값은 `http://127.0.0.1:8092`이고, 서비스가 없으면 T-11과 T-12만 503으로 답한다.
+- T-11은 같은 서비스로 웹을 검색한다. 작업 실행 하나에 `WEB_SEARCH_LIMIT`번(기본 20)까지이고, 실패한 검색도 센다. 횟수는 `task_run.result`의 `webSearchCount`에 둔다.
+- T-11의 로그에는 작업 번호, 결과, 건수, 찾은 사이트의 호스트만 남긴다.
 
 ## 후보 업체 조회
 
@@ -175,6 +177,7 @@ docker stop venfit-neo4j-test
 | `AGENT_API_URL` | 에이전트 주소(`/agent/v1` 없이). 없으면 앱은 뜨고 채팅만 503이다. `AGENT_RUNS_ENABLED=true`면 없을 때 앱이 뜨지 않는다 |
 | `AGENT_API_TOKEN_FILE` | 마운트된 서비스 계정 토큰 경로. 부를 때마다 다시 읽는다 |
 | `AGENT_RUN_TASKS` | `AGENT_RUNS_ENABLED=true`일 때 넘길 작업 이름(쉼표 구분, 예: `QUOTE_COMPARE`). 비우면 `RECOMMEND_MORE`를 뺀 모든 작업을 넘기고, 모르는 이름이 있으면 앱이 뜨지 않는다 |
+| `AGENT_RECOMMENDATION_TIMEOUT_MINUTES` | 추천·재추천·근거 보강이 시작된 뒤 종료 알림을 기다리는 시간(분). 기본값은 30이며 양의 정수만 받는다. 에이전트 작업 전달을 꺼도 마감은 계속한다 |
 
 - `bootTestRun`에서는 `AGENT_API_URL`이 없으면 시험 코드의 `MockAgent`가 답한다. 운영 이미지에는 들어가지 않는다.
 - 같은 `clientMessageId`를 다시 받으면 저장한 답변을 보낸다. 실패한 실행만 같은 `taskRunId`로 다시 시작한다.

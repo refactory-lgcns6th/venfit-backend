@@ -2,15 +2,20 @@ package com.venfit.backend.agentclient;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.venfit.backend.common.Tasks;
 import com.venfit.backend.rfq.RfqApiTest;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Transactional;
 
 class QuoteLimitStopTests extends RfqApiTest {
     @Autowired RunFinishes finishes;
+    @Autowired Tasks tasks;
 
+    @Transactional
     @ParameterizedTest
     @CsvSource({
         "true, true, false, EXTRACT_FAILED/CONVERTED",
@@ -68,14 +73,14 @@ class QuoteLimitStopTests extends RfqApiTest {
                 .update();
 
         if (reselected) {
-            jdbc.sql(
-                            """
-                            INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_id, purchase_request_line_id, actor, payload, created_at)
-                            SELECT tenant_id, start_kind, gen_random_uuid()::text, task, 'PENDING', purchase_request_id, purchase_request_line_id, actor, payload, created_at + interval '1 second'
-                            FROM venfit.task_run WHERE task_run_id = ?
-                            """)
-                    .param(extract)
-                    .update();
+            tasks.enqueue(
+                    new Tasks.TaskCommand(
+                            "USER_ACTION",
+                            UUID.randomUUID().toString(),
+                            "QUOTE_EXTRACT",
+                            UUID.fromString(LINE),
+                            "P20101",
+                            Map.of("quoteId", ids[0].toString(), "rawDocId", ids[1].toString())));
         }
         finishes.finish(extract, RunFinishes.Status.STOPPED, "MODEL_CALL_LIMIT");
         assertThat(state(extract)).isEqualTo("STOPPED/MODEL_CALL_LIMIT");

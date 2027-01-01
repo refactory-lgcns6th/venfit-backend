@@ -28,6 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/tools/v1")
 class VendorToolController {
 
+    private final VendorCandidates candidates;
     private final TradeHistory trades;
     private final Evaluations evaluations;
     private final VendorFacts facts;
@@ -35,16 +36,27 @@ class VendorToolController {
     private final MetadataCollections collections;
 
     VendorToolController(
+            VendorCandidates candidates,
             TradeHistory trades,
             Evaluations evaluations,
             VendorFacts facts,
             Observations observations,
             MetadataCollections collections) {
+        this.candidates = candidates;
         this.trades = trades;
         this.evaluations = evaluations;
         this.facts = facts;
         this.observations = observations;
         this.collections = collections;
+    }
+
+    /** T-07 */
+    @ToolCallers(value = Agent.RECOMMENDATION, systemTasks = "VENDOR_RECOMMEND")
+    @PostMapping("/vendors/candidates")
+    Data<VendorCandidates.Found> candidates(
+            @RequestHeader("X-Pr-Line-Id") UUID lineId,
+            @RequestBody @Valid VendorCandidates.Search body) {
+        return new Data<>(candidates.find(lineId, body));
     }
 
     /** T-08 */

@@ -117,6 +117,16 @@ public class FakeAdapter {
     public volatile String tradeQuery;
 
     public volatile String orderUnit;
+
+    /** A-01의 data. null이면 orderUnit으로 만든 품목 하나, "403 코드"처럼 적으면 오류 */
+    public volatile String items;
+
+    /** 마지막 A-01의 검색 조건 */
+    public volatile String itemQuery;
+
+    /** A-01에 답하기 전에 부른다. */
+    public volatile Runnable duringItems;
+
     private final HttpServer server;
 
     FakeAdapter() {
@@ -177,6 +187,9 @@ public class FakeAdapter {
         trades = "";
         tradeQuery = null;
         orderUnit = "EA";
+        items = null;
+        itemQuery = null;
+        duringItems = null;
     }
 
     public List<Call> sends() {
@@ -203,11 +216,21 @@ public class FakeAdapter {
                         body));
         String last = path.substring(path.lastIndexOf('/') + 1);
         if (path.equals("/erp/v1/items")) {
+            itemQuery = ex.getRequestURI().getQuery();
+            if (duringItems != null) {
+                duringItems.run();
+            }
+            if (items != null && !items.startsWith("{")) {
+                error(ex, Integer.parseInt(items.substring(0, 3)), items.substring(4));
+                return;
+            }
             data(
                     ex,
-                    "{\"result\":\"SINGLE\",\"items\":[{\"itemCode\":\"MAT-100110\",\"orderUnit\":\""
-                            + orderUnit
-                            + "\"}]}");
+                    items != null
+                            ? items
+                            : "{\"result\":\"SINGLE\",\"items\":[{\"itemCode\":\"MAT-100110\",\"orderUnit\":\""
+                                    + orderUnit
+                                    + "\"}]}");
         } else if (last.equals("transactions")) {
             tradeQuery = ex.getRequestURI().getQuery();
             if (forbidden.contains(

@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.jayway.jsonpath.JsonPath;
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpServer;
+import com.venfit.backend.agentclient.StaleRecommendationRuns;
 import com.venfit.backend.common.ToolCallers;
 import com.venfit.backend.common.ToolRun;
 import jakarta.servlet.http.Cookie;
@@ -29,6 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.apache.catalina.connector.Connector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -102,6 +105,8 @@ class ToolAccessTests {
     @Autowired MockMvc mvc;
 
     @Autowired JdbcClient jdbc;
+
+    @Autowired StaleRecommendationRuns staleRuns;
 
     @Autowired LoginSessions sessions;
 
@@ -476,6 +481,12 @@ class ToolAccessTests {
                                         "[POST] [/tools/v1/metadata/collect]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
+                                        "[POST] [/tools/v1/vendors/candidates]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/graph/query]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
                                         "[GET] [/tools/v1/vendors/{vendorId}/meta]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
@@ -490,6 +501,9 @@ class ToolAccessTests {
                                 Map.entry(
                                         "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
                                         List.of("REMINDER_DRAFT")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/web/search]",
+                                        List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
                                         "[POST] [/tools/v1/web/fetch]",
                                         List.of("VENDOR_RECOMMEND")),
@@ -518,7 +532,11 @@ class ToolAccessTests {
     void onlyTheMetadataAgentReadsWebPagesAndSavesObservations(
             String kind, String task, String agent, int status) throws Exception {
         UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
-        for (String path : List.of("/tools/v1/web/fetch", "/tools/v1/vendors/1014/observations")) {
+        for (String path :
+                List.of(
+                        "/tools/v1/web/search",
+                        "/tools/v1/web/fetch",
+                        "/tools/v1/vendors/1014/observations")) {
             mvc.perform(
                             onToolPort(
                                     post(path)
@@ -531,6 +549,50 @@ class ToolAccessTests {
                                             .content("{}")))
                     .andExpect(status().is(status));
         }
+    }
+
+    /** T-07. 업체 추천만 부른다. 통과하면 빈 본문이라 422다. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND, recommendation, 422",
+        "ERP_EVENT, VENDOR_RECOMMEND, intake, 403",
+        "SCHEDULE, QUOTE_COMPARE, recommendation, 403"
+    })
+    void onlyTheRecommendationAgentSearchesVendors(
+            String kind, String task, String agent, int status) throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/vendors/candidates")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", agent)
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .contentType("application/json")
+                                        .content("{}")))
+                .andExpect(status().is(status));
+    }
+
+    /** T-25. 업체 추천만 부른다. 통과하면 빈 본문이라 422다. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND, recommendation, 422",
+        "ERP_EVENT, VENDOR_RECOMMEND, metadata, 403",
+        "SCHEDULE, QUOTE_COMPARE, recommendation, 403"
+    })
+    void onlyTheRecommendationAgentReadsTheGraph(String kind, String task, String agent, int status)
+            throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/graph/query")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", agent)
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .contentType("application/json")
+                                        .content("{}")))
+                .andExpect(status().is(status));
     }
 
     @Test
@@ -558,6 +620,82 @@ class ToolAccessTests {
                 .isEqualTo("STOPPEDTIME_LIMIT");
         // 끝난 실행으로 다른 도구는 쓸 수 없다
         refused(call(run), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void refusesCallbacksAndToolsAfterRecommendationTimeout() throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        jdbc.sql(
+                        """
+                        UPDATE venfit.task_run SET started_at = now() - interval '31 minutes'
+                        WHERE task_run_id = ?
+                        """)
+                .param(run)
+                .update();
+        staleRuns.expire();
+
+        rejected(
+                finish(run, run, "{\"status\":\"DONE\"}", "recommendation"),
+                403,
+                "ACTION_NOT_ALLOWED");
+        rejected(
+                finish(
+                        run,
+                        run,
+                        "{\"status\":\"FAILED\",\"reason\":\"FINISH_TIMEOUT\"}",
+                        "recommendation"),
+                403,
+                "ACTION_NOT_ALLOWED");
+        rejected(
+                mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/vendors/candidates")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", "recommendation")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .contentType("application/json")
+                                        .content("{}"))),
+                403,
+                "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void timeoutAndFinishAgreeOnOneOutcome() throws Exception {
+        jdbc.sql("DELETE FROM venfit.notification").update();
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P20101'").update();
+        jdbc.sql("UPDATE venfit.eval_run SET status = 'RANKING', completed_at = NULL").update();
+        UUID run = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        jdbc.sql(
+                        """
+                        UPDATE venfit.task_run SET started_at = now() - interval '31 minutes',
+                            payload = jsonb_build_object('evalRunId', (SELECT eval_run_id FROM venfit.eval_run))
+                        WHERE task_run_id = ?
+                        """)
+                .param(run)
+                .update();
+
+        var timeout = CompletableFuture.runAsync(staleRuns::expire);
+        var callback = finish(run, run, "{\"status\":\"DONE\"}", "recommendation");
+        timeout.get(10, TimeUnit.SECONDS);
+
+        int status = callback.andReturn().getResponse().getStatus();
+        assertThat(status).isIn(200, 403);
+        String expected = status == 200 ? "DONE" : "FAILED";
+        assertThat(
+                        jdbc.sql("SELECT status FROM venfit.task_run WHERE task_run_id = ?")
+                                .param(run)
+                                .query(String.class)
+                                .single())
+                .isEqualTo(expected);
+        assertThat(jdbc.sql("SELECT status FROM venfit.eval_run").query(String.class).single())
+                .isEqualTo(expected);
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT count(*) FROM venfit.notification WHERE kind = 'RECOMMEND_DONE'")
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(1);
     }
 
     /** 후보가 없어 T-13을 한 번도 부르지 않은 추천도 끝난다. */
@@ -727,6 +865,79 @@ class ToolAccessTests {
                 .param(run)
                 .update();
         rejected(recommendation(run, "recommendation", LINE, ""), 404, "NOT_FOUND");
+    }
+
+    /** 담당자가 맡긴 재추천은 자기 평가에 판정을 저장하고, 끝나면 그 평가도 닫힌다. */
+    @Test
+    void rerunSavesToItsOwnEvaluationAndClosesIt() throws Exception {
+        UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "RECOMMEND_RERUN");
+        UUID evalRun =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, parent_run_id, request_key, status, criteria, created_at)
+                                SELECT tenant_id, purchase_request_line_id, 'ADDED_CONDITION', eval_run_id, 'rerun', 'CANDIDATE_LOOKUP',
+                                    '[{"key":"BUYER_x","source":"BUYER_ADDED","text":"빠른 곳","importance":"REFERENCE"}]', now() + interval '1 second'
+                                FROM venfit.eval_run RETURNING eval_run_id
+                                """)
+                        .query(UUID.class)
+                        .single();
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET payload = jsonb_build_object('evalRunId', ?::text) WHERE task_run_id = ?")
+                .params(evalRun, run)
+                .update();
+        mvc.perform(
+                        onToolPort(
+                                put("/tools/v1/eval-runs/" + evalRun + "/vendors/1014")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", "recommendation")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .header("X-Pr-Id", REQUEST)
+                                        .header("X-Stage", "RECOMMEND")
+                                        .contentType("application/json")
+                                        .content(
+                                                """
+                                                {"status":"EXCLUDED","erpTradingStatus":"TRADABLE","reason":"규격 미확인",
+                                                 "reasonEvidenceIds":[],"specMatch":"PENDING",
+                                                 "itemMatch":{"matchedSpecCount":0,"totalSpecCount":0,"matches":[]},
+                                                 "judgments":[{"criterionKey":"BUYER_x","round":"FIRST","isRequired":false,"verdict":"UNKNOWN",
+                                                  "judgedBy":"LLM","reason":"뜻이 여럿임","unknownReason":"AMBIGUOUS","evidenceIds":[]}]}
+                                                """)))
+                .andExpect(status().isOk());
+        recommendation(run, "recommendation", LINE, "")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.runs[0].evalRunId").value(evalRun.toString()))
+                .andExpect(jsonPath("$.data.runs[0].criteria[0].text").value("빠른 곳"))
+                .andExpect(jsonPath("$.data.runs[0].criteria[0].isAmbiguous").value(true));
+        // 더 최신 실행이 있어도 자기 평가만 받는다
+        String newer =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, parent_run_id, request_key, status, criteria, created_at)
+                                SELECT tenant_id, purchase_request_line_id, 'ADDED_CONDITION', eval_run_id, 'newer', 'RANKING', '[]', now() + interval '2 second'
+                                FROM venfit.eval_run WHERE eval_run_id = ?
+                                RETURNING eval_run_id
+                                """)
+                        .param(evalRun)
+                        .query(String.class)
+                        .single();
+        assertThat(
+                        JsonPath.<List<String>>read(
+                                body(recommendation(run, "recommendation", LINE, "")),
+                                "$.data.runs[*].evalRunId"))
+                .containsExactly(evalRun.toString());
+        rejected(
+                recommendation(run, "recommendation", LINE, "?evalRunId=" + newer),
+                404,
+                "NOT_FOUND");
+        finish(run, run, "{\"status\":\"DONE\"}", "recommendation").andExpect(status().isOk());
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT status || '/' || result FROM venfit.eval_run WHERE eval_run_id = ?")
+                                .param(evalRun)
+                                .query(String.class)
+                                .single())
+                .isEqualTo("DONE/NONE");
     }
 
     /** 추천이 없으면 오류가 아니라 빈 목록이고, 다른 품목행의 평가는 번호를 알아도 읽지 못한다. */

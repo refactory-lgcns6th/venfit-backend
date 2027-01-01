@@ -1,5 +1,7 @@
 package com.venfit.backend.agentclient;
 
+import static java.util.Map.entry;
+
 import com.venfit.backend.common.Access;
 import java.util.Arrays;
 import java.util.List;
@@ -31,17 +33,19 @@ class AgentTasks {
 
     /** R-02의 작업과 input 항목. payload에 더 있는 값은 보내지 않는다. itemName은 보낼 때 품목행에서 읽는다. */
     private static final Map<String, Set<String>> INPUTS =
-            Map.of(
-                    "EVIDENCE_COLLECT", Set.of("evalRunId", "targets"),
-                    "VENDOR_RECOMMEND", Set.of("evalRunId", "itemName"),
-                    "RFQ_DRAFT", Set.of("rfqId", "rfqVendorIds"),
-                    "REMINDER_DRAFT", Set.of("rfqVendorIds"),
-                    "REINQUIRY_DRAFT", Set.of("draftId", "rfqVendorId", "missingFields"),
-                    "NOTICE_DRAFT", Set.of("draftIds", "rfqVendorIds", "reason"),
-                    "QUOTE_COMPARE", Set.of("quoteId"),
-                    "NEGO_TARGET", Set.of("rfqVendorIds", "quoteComparisonId"),
-                    "NEGOTIATION_DRAFT", Set.of("draftId", "draftVersionId"),
-                    "LEGAL_REVIEW", Set.of("draftId", "versionNo", "payloadHash"));
+            Map.ofEntries(
+                    entry("EVIDENCE_COLLECT", Set.of("evalRunId", "targets")),
+                    entry("VENDOR_RECOMMEND", Set.of("evalRunId", "itemName")),
+                    entry("RECOMMEND_RERUN", Set.of("evalRunId", "itemName")),
+                    entry("RECOMMEND_MORE", Set.of("evalRunId", "shownRound", "itemName")),
+                    entry("RFQ_DRAFT", Set.of("rfqId", "rfqVendorIds")),
+                    entry("REMINDER_DRAFT", Set.of("rfqVendorIds")),
+                    entry("REINQUIRY_DRAFT", Set.of("draftId", "rfqVendorId", "missingFields")),
+                    entry("NOTICE_DRAFT", Set.of("draftIds", "rfqVendorIds", "reason")),
+                    entry("QUOTE_COMPARE", Set.of("quoteId")),
+                    entry("NEGO_TARGET", Set.of("rfqVendorIds", "quoteComparisonId")),
+                    entry("NEGOTIATION_DRAFT", Set.of("draftId", "draftVersionId")),
+                    entry("LEGAL_REVIEW", Set.of("draftId", "versionNo", "payloadHash")));
 
     /** 보류로 멈추는 작업. 통지 메일은 끝난 품목행에 쓰므로 보류와 관계없다. */
     static final List<String> HOLDABLE =
@@ -93,7 +97,8 @@ class AgentTasks {
 
     private static List<String> allowedTasks(String configured) {
         if (configured == null || configured.isBlank()) {
-            return List.copyOf(INPUTS.keySet());
+            // R-02의 자동 전달 대상이 아니다. 에이전트가 받을 수 있게 되면 AGENT_RUN_TASKS에 적어 넘긴다
+            return INPUTS.keySet().stream().filter(task -> !"RECOMMEND_MORE".equals(task)).toList();
         }
         // 쉼표만 있는 설정이 "모든 작업"이 되지 않게 빈 이름도 모르는 이름으로 본다
         List<String> selected =
@@ -156,7 +161,12 @@ class AgentTasks {
                         WHERE t.task_run_id = :run AND l.tenant_id = t.tenant_id AND l.purchase_request_line_id = t.purchase_request_line_id
                         """
                                 + NOT_HELD
-                                + "RETURNING t.task_run_id, t.task, p.purchase_request_id, t.purchase_request_line_id, (CASE WHEN t.task = 'VENDOR_RECOMMEND' THEN t.payload || jsonb_build_object('itemName', l.item_name) ELSE t.payload END)::text AS payload, t.trace_id, t.attempt_count")
+                                + """
+                                RETURNING t.task_run_id, t.task, p.purchase_request_id, t.purchase_request_line_id,
+                                    (CASE WHEN t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN', 'RECOMMEND_MORE')
+                                        THEN t.payload || jsonb_build_object('itemName', l.item_name)
+                                        ELSE t.payload END)::text AS payload, t.trace_id, t.attempt_count
+                                """)
                 .param("run", taskRunId)
                 .query(Start.class)
                 .optional();

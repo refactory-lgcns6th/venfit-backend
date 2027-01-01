@@ -2,12 +2,15 @@ package com.venfit.backend.vendor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
+import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -27,11 +30,16 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
-/** 업체별 추천 평가 저장(T-13). */
+/** 업체별 추천 평가 저장(T-13)과 저장한 평가의 상세(U-041). */
 class EvaluationTests extends RfqApiTest {
 
     private static final String EVAL = "10000000-0000-4000-8000-000000000021";
+
+    private static final String NEXT =
+            "/api/v1/purchase-request-lines/" + LINE + "/recommendation/next-page";
 
     /** 공동 시험 업체 1014에 더해 7201~7207. 근거 번호는 업체 번호와 같다. */
     private static final String VENDORS = "(1014, 7201, 7202, 7203, 7204, 7205, 7206, 7207)";
@@ -170,6 +178,121 @@ class EvaluationTests extends RfqApiTest {
 
     private Reply save(long vendorId, Object body) {
         return save(run, EVAL, vendorId, body);
+    }
+
+    private void rerunCriteria(String criteria) {
+        jdbc.sql("UPDATE venfit.eval_run SET criteria = ?::jsonb WHERE eval_run_id = ?::uuid")
+                .params(criteria, EVAL)
+                .update();
+        run = start("RECOMMEND_RERUN", EVAL);
+    }
+
+    private String certSnapshot() {
+        return value(
+                """
+                SELECT jsonb_build_array(to_jsonb(j), to_jsonb(e))::text
+                FROM venfit.eval_candidate c
+                JOIN venfit.eval_judgment j USING (tenant_id, eval_candidate_id)
+                JOIN venfit.eval_evidence e ON e.eval_candidate_id = c.eval_candidate_id AND e.evidence_ref = ANY (j.evidence_ids)
+                WHERE c.vendor_id = 1014 AND j.criterion_key = 'cert' AND j.is_final
+                """);
+    }
+
+    @Test
+    void rerunReplacesAllRoundsOfOnlyTheSubmittedCondition() {
+        saved(1014, body(1));
+        String before = certSnapshot();
+        rerunCriteria(
+                """
+                [{"criterionKey":"cert","isRequired":true},{"criterionKey":"size","isRequired":false}]
+                """);
+        bundle(102);
+        var first = judgment("size", "MET", false);
+        var rejudge = judgment("size", "MET", false);
+        rejudge.put("round", "REJUDGE");
+        assertThat(saved(1014, with("judgments", List.of(first, rejudge))))
+                .startsWith("RECOMMENDABLE");
+        assertThat(count("eval_judgment WHERE criterion_key = 'size'")).isEqualTo(2);
+        assertThat(certSnapshot()).isEqualTo(before);
+
+        var unproven = judgment("size", "UNMET", false);
+        unproven.put("evidenceIds", List.of());
+        assertThat(save(1014, with("judgments", List.of(unproven))).code())
+                .isEqualTo("EVIDENCE_REQUIRED");
+        assertThat(count("eval_judgment WHERE criterion_key = 'size'")).isEqualTo(2);
+
+        saved(1014, with("judgments", List.of(judgment("size", "UNKNOWN", false))));
+        assertThat(
+                        value(
+                                "SELECT concat_ws('/', round, verdict, is_final) FROM venfit.eval_judgment WHERE criterion_key = 'size'"))
+                .isEqualTo("FIRST/UNKNOWN/t");
+        assertThat(certSnapshot()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UNMET", "UNKNOWN"})
+    void rerunUsesRetainedRequiredVerdictToValidateExcludedStatus(String verdict) {
+        saved(1014, with("judgments", List.of(judgment("cert", verdict, true))));
+        rerunCriteria(
+                """
+                [{"criterionKey":"cert","isRequired":true},{"criterionKey":"size","isRequired":true}]
+                """);
+        var body = with("judgments", List.of(judgment("size", "MET", true)));
+        body.put("status", "EXCLUDED");
+        assertThat(saved(1014, body)).startsWith("EXCLUDED/REQUIRED_" + verdict);
+    }
+
+    @Test
+    void rerunWithNoNewJudgmentsKeepsTheRemainingCondition() {
+        saved(1014, body(1));
+        String before = certSnapshot();
+        rerunCriteria(
+                """
+                [{"criterionKey":"cert","isRequired":true}]
+                """);
+        assertThat(saved(1014, with("judgments", List.of()))).startsWith("RECOMMENDABLE");
+        assertThat(certSnapshot()).isEqualTo(before);
+
+        assertThat(saved(7201, with("judgments", List.of())))
+                .startsWith("EXCLUDED/REQUIRED_UNKNOWN");
+        assertThat(saved(7201, body(1))).startsWith("RECOMMENDABLE");
+    }
+
+    @Test
+    void rerunStillExcludesWhenANewRequiredConditionHasNoVerdict() {
+        saved(1014, body(1));
+        rerunCriteria(
+                """
+                [{"criterionKey":"cert","isRequired":true},{"criterionKey":"size","isRequired":true}]
+                """);
+        assertThat(saved(1014, with("judgments", List.of())))
+                .startsWith("EXCLUDED/REQUIRED_UNKNOWN");
+    }
+
+    @Test
+    void vendorRecommendStillReplacesJudgmentsOutsideTheSubmittedConditions() {
+        saved(1014, body(1));
+        saved(1014, with("judgments", List.of(judgment("size", "MET", true))));
+        assertThat(value("SELECT criterion_key FROM venfit.eval_judgment")).isEqualTo("size");
+        assertThat(saved(1014, with("judgments", List.of()))).startsWith("RECOMMENDABLE");
+        assertThat(count("eval_judgment")).isZero();
+    }
+
+    @Test
+    void rerunRestoresJudgmentsAndEvidenceWhenSavingFailsAfterReplacement() {
+        saved(1014, body(6));
+        for (int rank = 1; rank <= 5; rank++) {
+            saved(7200 + rank, body(rank));
+        }
+        String before = certSnapshot();
+        rerunCriteria(
+                """
+                [{"criterionKey":"cert","isRequired":true}]
+                """);
+        bundle(102);
+        assertThat(save(1014, body(1)).code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(certSnapshot()).isEqualTo(before);
+        assertThat(count("eval_evidence WHERE evidence_ref LIKE '%@102'")).isZero();
     }
 
     private Reply finish() {
@@ -1657,6 +1780,105 @@ class EvaluationTests extends RfqApiTest {
     }
 
     @Test
+    void rerunRecommendationReturnsEvidenceIdsThatCanBeSavedAgain() {
+        assertThat(local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, null))
+                .isEqualTo(200);
+        String localId = value("SELECT evidence_id FROM venfit.vendor_meta");
+        var matches = List.of(Map.of("itemId", 7200, "rawName", "시험 상품"));
+        var body = with("reasonEvidenceIds", List.of(localId, "7200"));
+        body.put(
+                "itemMatch",
+                Map.of("matchedSpecCount", 2, "totalSpecCount", 3, "matches", matches));
+        saved(1014, body);
+        jdbc.sql("UPDATE venfit.vendor_meta SET value = '\"새 값\"'").update();
+        saved(1014, body);
+        assertThat(savedRefs())
+                .startsWith("CUSTOMER:" + localId + "@1#")
+                .contains(",BASE:7200@101/");
+
+        String line = "/purchase-request-lines/" + LINE;
+        String recommendation = line + "/recommendation";
+        assertThat(toolRecommendation(recommendation, run, null))
+                .isEqualTo(read("/api/v1" + recommendation + "?evalRunId=" + EVAL).data());
+        assertThat(finish().status()).isEqualTo(200);
+        var started =
+                write(
+                        "/api/v1" + recommendation + "/rerun",
+                        key(),
+                        Map.of(
+                                "conditions",
+                                List.of(Map.of("text", "추가 조건", "isRequired", false))));
+        assertThat(started.status()).isEqualTo(202);
+        String eval = started.data().path("evalRunId").asString();
+        UUID task = UUID.fromString(started.data().path("taskRunId").asString());
+        var rerun = new ToolRun(task, "RECOMMEND_RERUN", "P20101");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET status = 'RUNNING', started_at = now() WHERE task_run_id = ?")
+                .param(task)
+                .update();
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.eval_candidate (tenant_id, eval_run_id, vendor_id, status, spec_match, is_existing_supplier)
+                        SELECT tenant_id, eval_run_id, 7201, 'ELIGIBLE', 'PENDING', false FROM venfit.eval_run WHERE eval_run_id = ?::uuid
+                        """)
+                .param(eval)
+                .update();
+
+        var copied =
+                toolRecommendation(recommendation, rerun, null).path("runs").get(0).path("vendors");
+        assertThat(copied).hasSize(1);
+        assertThat(copied.get(0).path("status").asString()).isEqualTo("ELIGIBLE");
+        assertThat(copied.get(0).path("bizStatus").asString()).isEqualTo("계속사업자");
+        assertThat(copied.get(0).path("itemMatch").path("matches"))
+                .isEqualTo(json.readTree(json.writeValueAsString(matches)));
+        var ids = copied.get(0).path("reasonEvidenceIds");
+        assertThat(ids.valueStream().map(JsonNode::asString)).containsExactly(localId, "7200");
+        body.put("reasonEvidenceIds", ids);
+        body.put("judgments", List.of());
+        var saved = save(rerun, eval, 1014, body);
+        assertThat(saved.status()).as(saved.body().toString()).isEqualTo(200);
+        assertThat(saved.data().path("evalCandidateId"))
+                .isEqualTo(copied.get(0).path("evalCandidateId"));
+
+        var shown =
+                toolRecommendation(recommendation, rerun, eval).path("runs").get(0).path("vendors");
+        assertThat(shown).hasSize(1);
+        assertThat(shown.get(0).path("rank").asInt()).isEqualTo(1);
+        assertThat(shown.get(0).path("reasonEvidenceIds")).isEqualTo(ids);
+        var screen = read("/api/v1" + recommendation + "?evalRunId=" + eval).data();
+        assertThat(toolRecommendation(recommendation, new ToolRun(task, "CHAT", "P20101"), eval))
+                .isEqualTo(screen);
+        assertThat(read("/api/v1" + line).data().path("recommendation")).isEqualTo(screen);
+        var ordinaryVendor = screen.path("runs").get(0).path("vendors").get(0);
+        for (String field :
+                List.of("businessRegNo", "bizStatus", "itemMatch", "reasonEvidenceIds")) {
+            assertThat(ordinaryVendor.has(field)).as(field).isFalse();
+        }
+
+        // 순위 없이 저장한 업체는 재개한 뒤에도 다시 받는다
+        body.remove("rank");
+        for (var status : List.of("ELIGIBLE", "CANDIDATE")) {
+            body.put("status", status);
+            assertThat(save(rerun, eval, 1014, body).status()).isEqualTo(200);
+            var unranked =
+                    toolRecommendation(recommendation, rerun, eval)
+                            .path("runs")
+                            .get(0)
+                            .path("vendors");
+            assertThat(unranked.findValuesAsString("vendorId")).containsExactly("1014");
+        }
+    }
+
+    private JsonNode toolRecommendation(String path, ToolRun by, String evalRunId) {
+        var request =
+                get("/tools/v1" + path).header("X-Pr-Line-Id", LINE).requestAttr(ToolRun.NAME, by);
+        var response =
+                call(evalRunId == null ? request : request.queryParam("evalRunId", evalRunId));
+        assertThat(response.status()).as(response.body().toString()).isEqualTo(200);
+        return response.data();
+    }
+
+    @Test
     void anotherCustomersEvidenceIsNeitherUsedNorSaved() {
         assertThat(local(UUID.randomUUID().toString(), 1014, null)).isEqualTo(422);
         String other = value("SELECT evidence_id FROM venfit.vendor_meta");
@@ -1779,6 +2001,220 @@ class EvaluationTests extends RfqApiTest {
         assertThat(count("eval_candidate")).isZero();
     }
 
+    /** 7201~7207과 1014를 1~8위로 저장하고 평가를 끝낸다. 1~5위는 첫 회차로 보인다. */
+    private void finishWithEightVendors() {
+        for (int rank = 1; rank <= 7; rank++) {
+            saved(7200 + rank, body(rank));
+        }
+        saved(1014, body(8));
+        assertThat(finish().status()).isEqualTo(200);
+    }
+
+    /** U-043 */
+    private Reply next(String key, String evalRunId) {
+        return write(NEXT, key, Map.of("evalRunId", evalRunId));
+    }
+
+    private Reply next() {
+        return next(key(), EVAL);
+    }
+
+    private Reply endNext(Reply started, String body) {
+        run =
+                new ToolRun(
+                        UUID.fromString(started.data().path("taskRunId").asString()),
+                        "RECOMMEND_MORE",
+                        "P20101");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET status = 'RUNNING', started_at = now() WHERE task_run_id = ?")
+                .param(run.taskRunId())
+                .update();
+        return finish(body);
+    }
+
+    private void businessStatus(int id, String regNo, String status) {
+        jdbc.sql("INSERT INTO common_mirror.business_status VALUES (?, 900000001, ?, ?, now())")
+                .params(id, regNo, status)
+                .update();
+    }
+
+    private String rounds() {
+        return value(
+                "SELECT string_agg(vendor_id || ':' || shown_round, ',' ORDER BY shown_round, rank, vendor_id) FROM venfit.eval_candidate WHERE shown_round IS NOT NULL");
+    }
+
+    private JsonNode shownRun() {
+        return read(NEXT.replace("/next-page", "")).data().path("runs").get(0);
+    }
+
+    private void assertNoMore(Reply reply) {
+        assertThat(reply.status()).isEqualTo(422);
+        assertThat(reply.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(reply.body().path("error").path("details"))
+                .isEqualTo(json.readTree("[{\"field\":\"evalRunId\"}]"));
+    }
+
+    @Test
+    void nextPageShowsTheNextFiveAndKeepsEarlierRoundsAndChoices() {
+        finishWithEightVendors();
+        jdbc.sql("UPDATE venfit.eval_candidate SET shown_round = NULL WHERE rank > 1").update();
+        jdbc.sql("UPDATE venfit.eval_run SET fallback_ack_by = 'P20101', fallback_ack_at = now()")
+                .update();
+        select(7201);
+        String earlier =
+                "SELECT to_jsonb(c)::text || (SELECT jsonb_agg(to_jsonb(t))::text FROM venfit.rfq_vendor t) FROM venfit.eval_candidate c WHERE vendor_id = 7201";
+        String before = value(earlier);
+
+        var second = next();
+        assertThat(second.status()).as(second.body().toString()).isEqualTo(202);
+        assertThat(second.data().path("shownRound").asInt()).isEqualTo(2);
+        assertThat(rounds()).isEqualTo("7201:1,7202:2,7203:2,7204:2,7205:2,7206:2");
+        assertThat(value(earlier)).isEqualTo(before);
+        assertAcked(true);
+        assertThat(count("eval_run")).isEqualTo(1);
+        assertThat(
+                        value(
+                                "SELECT concat_ws('/', start_kind, status, actor, payload) FROM venfit.task_run WHERE task = 'RECOMMEND_MORE'"))
+                .isEqualTo(
+                        "USER_ACTION/PENDING/P20101/{\"evalRunId\": \"%s\", \"shownRound\": 2}"
+                                .formatted(EVAL));
+        assertThat(shownRun().path("shownRounds").asInt()).isEqualTo(2);
+        assertThat(shownRun().path("hasMore").asBoolean()).isTrue();
+
+        assertThat(endNext(second, "{\"status\":\"DONE\"}").status()).isEqualTo(200);
+        var third = next();
+        assertThat(third.data().path("shownRound").asInt()).isEqualTo(3);
+        assertThat(rounds()).endsWith("7206:2,7207:3,1014:3");
+        assertThat(shownRun().path("hasMore").asBoolean()).isFalse();
+        String last =
+                value("SELECT eval_candidate_id FROM venfit.eval_candidate WHERE vendor_id = 1014");
+        assertThat(choose(last).status()).isEqualTo(200);
+
+        assertThat(endNext(third, "{\"status\":\"DONE\"}").status()).isEqualTo(200);
+        assertNoMore(next());
+        assertThat(shownRun().path("shownRounds").asInt()).isEqualTo(3);
+        assertThat(count("task_run WHERE task = 'RECOMMEND_MORE'")).isEqualTo(2);
+    }
+
+    @Test
+    void theSameKeyShowsOneNextPage() {
+        finishWithEightVendors();
+        String key = key();
+        var both =
+                Stream.of(1, 2)
+                        .map(i -> CompletableFuture.supplyAsync(() -> next(key, EVAL)))
+                        .toList();
+        var first = both.getFirst().join();
+        assertThat(first.status()).isEqualTo(202);
+        assertThat(both.getLast().join().data()).isEqualTo(first.data());
+        // 끝나고 품목행이 닫힌 뒤에 다시 보내도 처음 결과를 준다
+        endNext(first, "{\"status\":\"DONE\"}");
+        jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = now()").update();
+        assertThat(next(key, EVAL).data()).isEqualTo(first.data());
+        assertThat(next(key, UUID.randomUUID().toString()).code())
+                .isEqualTo("IDEMPOTENCY_CONFLICT");
+        assertThat(next().code()).isEqualTo("LINE_CLOSED");
+        assertThat(value("SELECT shown_rounds FROM venfit.eval_run")).isEqualTo("2");
+        assertThat(count("task_run WHERE task = 'RECOMMEND_MORE'")).isEqualTo(1);
+    }
+
+    /** 에이전트에 넘기지 않아 앞선 작업이 대기나 보류로 남아도 다음 업체를 볼 수 있다. 동시에 눌러도 회차가 겹치지 않는다. */
+    @Test
+    void waitingNextPageTasksDoNotBlockTheNextRound() {
+        finishWithEightVendors();
+        jdbc.sql("UPDATE venfit.eval_candidate SET shown_round = NULL WHERE rank > 1").update();
+        assertThat(next().status()).isEqualTo(202);
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET status = 'STOPPED', stop_reason = 'BUYER_HOLD' WHERE task = 'RECOMMEND_MORE'")
+                .update();
+        assertThat(next().data().path("shownRound").asInt()).isEqualTo(3);
+        assertThat(rounds()).isEqualTo("7201:1,7202:2,7203:2,7204:2,7205:2,7206:2,7207:3,1014:3");
+
+        jdbc.sql("UPDATE venfit.eval_candidate SET shown_round = NULL WHERE rank > 1").update();
+        jdbc.sql("UPDATE venfit.eval_run SET shown_rounds = 1").update();
+        var both = Stream.of(1, 2).map(i -> CompletableFuture.supplyAsync(() -> next())).toList();
+        assertThat(both.stream().map(f -> f.join().data().path("shownRound").asInt()).toList())
+                .containsExactlyInAnyOrder(2, 3);
+        assertThat(rounds()).isEqualTo("7201:1,7202:2,7203:2,7204:2,7205:2,7206:2,7207:3,1014:3");
+    }
+
+    @Test
+    void nextPageSkipsVendorsWhoseBusinessStatusGotWorse() {
+        finishWithEightVendors();
+        businessStatus(9014, "0000072066", "폐업자");
+        businessStatus(9015, "0000072014", "폐업자"); // 이미 보여 준 업체는 그대로 둔다
+        jdbc.sql(
+                        "DELETE FROM common_mirror.business_status WHERE registration_no = '0000072071'; DELETE FROM common_mirror.business_registration WHERE vendor_id = 7207")
+                .update();
+        assertThat(next().status()).isEqualTo(202);
+        assertThat(rounds()).isEqualTo("7201:1,7202:1,7203:1,7204:1,7205:1,1014:2");
+        assertThat(
+                        value(
+                                "SELECT string_agg(concat_ws('/', vendor_id, status, exclusion_reason, biz_status, rank), ',' ORDER BY vendor_id) FROM venfit.eval_candidate WHERE vendor_id IN (7206, 7207)"))
+                .isEqualTo("7206/EXCLUDED/CLOSED/폐업자,7207/EXCLUDED/STATUS_UNKNOWN");
+    }
+
+    /** 거절해도 제외한 결과는 남아 더 볼 업체가 있다고 계속 안내하지 않는다. */
+    @Test
+    void nextPageIsRefusedWhenOnlyWorseVendorsAreLeft() {
+        finishWithEightVendors();
+        businessStatus(9014, "0000072066", "폐업자");
+        businessStatus(9015, "0000072071", "휴업자");
+        businessStatus(9016, "0000001014", "폐업자");
+        assertThat(shownRun().path("hasMore").asBoolean()).isTrue();
+        assertNoMore(next());
+        assertThat(shownRun().path("hasMore").asBoolean()).isFalse();
+        assertThat(shownRun().path("shownRounds").asInt()).isEqualTo(1);
+        assertThat(shownRun().path("vendors")).hasSize(5);
+        assertThat(count("task_run WHERE task = 'RECOMMEND_MORE'")).isZero();
+    }
+
+    /** 에이전트가 작업을 못 끝내도 보여 준 업체와 끝난 평가는 그대로고, 추천 실패로 알리지 않는다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"FAILED", "STOPPED"})
+    void unfinishedNextPageTaskKeepsTheShownVendors(String status) {
+        finishWithEightVendors();
+        var started = next();
+        String evaluation = value("SELECT to_jsonb(e)::text FROM venfit.eval_run e");
+        String shown = rounds();
+        int notified = count("notification");
+        int recorded = count("work_record WHERE kind = 'RECOMMEND_DONE'");
+        var ended =
+                endNext(
+                        started,
+                        "{\"status\":\"%s\",\"reason\":\"%s\"}"
+                                .formatted(status, "STOPPED".equals(status) ? "TIME_LIMIT" : "오류"));
+        assertThat(ended.status()).as(ended.body().toString()).isEqualTo(200);
+        assertThat(value("SELECT status FROM venfit.task_run WHERE task = 'RECOMMEND_MORE'"))
+                .isEqualTo(status);
+        assertThat(value("SELECT to_jsonb(e)::text FROM venfit.eval_run e")).isEqualTo(evaluation);
+        assertThat(rounds()).isEqualTo(shown).endsWith("7206:2,7207:2,1014:2");
+        assertThat(count("notification")).isEqualTo(notified);
+        assertThat(count("work_record WHERE kind = 'RECOMMEND_DONE'")).isEqualTo(recorded);
+    }
+
+    @Test
+    void nextPageIsOnlyForTheBuyersOwnFinishedRecommendation() {
+        finishWithEightVendors();
+        assertThat(next(key(), UUID.randomUUID().toString()).status()).isEqualTo(404);
+        assertThat(write(NEXT, key(), Map.of()).code()).isEqualTo("VALIDATION_FAILED");
+        login("P99999", Role.BUYER);
+        assertThat(next().status()).isEqualTo(404);
+        login("P20101", Role.BUYER);
+        assertThat(shownRun().path("hasMore").asBoolean()).isTrue();
+        jdbc.sql("UPDATE venfit.eval_run SET status = 'RANKING'").update();
+        assertThat(next().code()).isEqualTo("RECOMMENDATION_IN_PROGRESS");
+        for (String status : List.of("FAILED", "STOPPED")) {
+            jdbc.sql("UPDATE venfit.eval_run SET status = ?").param(status).update();
+            assertNoMore(next());
+            assertThat(shownRun().path("hasMore").asBoolean()).isFalse();
+        }
+        assertThat(count("eval_candidate WHERE shown_round = 1")).isEqualTo(5);
+        assertThat(count("eval_candidate WHERE shown_round IS NULL AND status = 'RECOMMENDABLE'"))
+                .isEqualTo(3);
+        assertThat(count("task_run WHERE task = 'RECOMMEND_MORE'")).isZero();
+    }
+
     /** 지금 트랜잭션이 잡은 잠금을 기다릴 때까지 다른 연결에서 저장한다. */
     private CompletableFuture<Reply> saveUntilBlocked(Object body) {
         var saving = CompletableFuture.supplyAsync(() -> save(1014, body));
@@ -1793,5 +2229,313 @@ class EvaluationTests extends RfqApiTest {
             Thread.onSpinWait();
         }
         return saving;
+    }
+
+    private static final String DETAIL =
+            "/api/v1/purchase-request-lines/" + LINE + "/recommendation/vendors/";
+
+    /** U-041 */
+    private JsonNode detail() {
+        var reply = read(DETAIL + 1014);
+        assertThat(reply.status()).as(reply.body().toString()).isEqualTo(200);
+        return reply.data();
+    }
+
+    @Test
+    void savedEvaluationIsReadBackAfterItsSourcesChange() {
+        prepareScopes(7200);
+        jdbc.sql(
+                        "INSERT INTO common_mirror.product_spec VALUES (900000001, 7200, 900000001, '호칭', '8 mm', '범주', '{}', 7208)")
+                .update();
+        criteria(
+                """
+                [{"key": "SPEC_1", "source": "PR_EXTRA", "meta_code": "product_spec", "importance": "REQUIRED", "value": {"specName": "호칭", "value": 8, "unit": "mm"}},
+                 {"key": "SPEC_2", "source": "PR_EXTRA", "metaCode": "", "meta_code": "product_spec", "importance": "REFERENCE", "value": {"specName": "재질", "categorical": "황동"}},
+                 {"key": "CAPABILITY", "source": "BASE", "importance": "REFERENCE"},
+                 {"key": "ZERO", "source": "BASE", "metaCode": "", "meta_code": "", "importance": "REFERENCE"}]
+                """);
+        var spec = judgment("SPEC_1", "MET", true);
+        spec.put("evidenceIds", List.of("7208"));
+        spec.put("appliesTo", Map.of("productModelRef", "listing_item:7200"));
+        var body = with("judgments", List.of(spec, judgment("CAPABILITY", "UNKNOWN", false)));
+        var match =
+                json.readTree(
+                        """
+                        {"matchedSpecCount": 2, "totalSpecCount": 3, "matches": [
+                          {"itemId": 7200, "rawName": " 핀 <A> & \\"B\\" ", "termId": "10000000-0000-4000-8000-000000000123"}
+                        ]}
+                        """);
+        body.put("itemMatch", match);
+        var reply = save(1014, body);
+        assertThat(reply.status()).as(reply.body().toString()).isEqualTo(200);
+        String candidate = reply.data().path("evalCandidateId").asString();
+        assertThat(json.readTree(value("SELECT item_match::text FROM venfit.eval_candidate")))
+                .isEqualTo(match);
+
+        var saved = detail();
+        assertThat(saved.path("evalCandidateId").asString()).isEqualTo(candidate);
+        assertThat(saved.path("vendorNameAtEvaluation").asString())
+                .isEqualTo(
+                        value(
+                                "SELECT vendor_name FROM common_mirror.vendor WHERE vendor_id = 1014"));
+        assertThat(saved.path("bizStatus").asString()).isEqualTo("계속사업자");
+        assertThat(saved.path("bizStatusAsOf").asString()).endsWith("Z");
+        assertThat(saved.path("erpTradingStatus").asString()).isEqualTo("TRADABLE");
+        assertThat(saved.path("isRefreshing").asBoolean()).isFalse();
+        assertThat(saved.path("itemMatch"))
+                .isEqualTo(
+                        json.readTree(
+                                """
+                                {"internalName": "글라스 리프트 핀", "vendorRaw": " 핀 <A> & \\"B\\" ",
+                                 "listingItemId": 7200, "termId": "10000000-0000-4000-8000-000000000123"}
+                                """));
+        assertThat(saved.path("specMatches"))
+                .isEqualTo(
+                        json.readTree(
+                                """
+                                [{"specName": "호칭", "requested": {"specName": "호칭", "value": 8, "unit": "mm"}, "vendorValue": {"rawValue": "8 mm"}, "result": "MATCH", "reviewRequired": false},
+                                 {"specName": "재질", "requested": {"specName": "재질", "categorical": "황동"}, "vendorValue": null, "result": "UNKNOWN", "reviewRequired": true}]
+                                """));
+        assertThat(saved.path("unknownItems"))
+                .isEqualTo(
+                        json.readTree(
+                                """
+                                [{"criterionKey": "CAPABILITY", "reason": "NO_RESULT"}, {"criterionKey": "SPEC_2", "reason": "NOT_TRIED", "needed": "product_spec"}, {"criterionKey": "ZERO", "reason": "NOT_TRIED"}]
+                                """));
+        var judged = saved.at("/judgments/1");
+        assertThat(judged.path("criterionKey").asString()).isEqualTo("SPEC_1");
+        assertThat(judged.path("criterionSource").asString()).isEqualTo("PR_EXTRA");
+        assertThat(judged.path("reason").asString()).isEqualTo("판정 사유");
+        assertThat(judged.at("/appliesTo/productModelRef").asString())
+                .isEqualTo("listing_item:7200");
+        assertThat(judged.at("/evidences/0/evidenceId").asString()).isEqualTo("BASE:7208@101");
+        assertThat(judged.at("/evidences/0/locator").asString()).isEqualTo("test");
+        assertThat(judged.at("/evidences/0/capturedAt").asString()).endsWith("Z");
+        assertThat(judged.at("/evidences/0").has("snippet")).isFalse();
+        assertThat(saved.path("pastVsRfq"))
+                .isEqualTo(
+                        json.readTree(
+                                "{\"past\": [], \"toConfirmByRfq\": [\"UNIT_PRICE\", \"DELIVERY_DATE\", \"AVAILABLE_QTY\"]}"));
+
+        jdbc.sql(
+                        """
+                        UPDATE common_mirror.product_spec SET raw_value = '9 mm' WHERE product_spec_id = 900000001;
+                        UPDATE common_mirror.evidence SET locator = '바뀐 위치', captured_at = now() + interval '1 day' WHERE evidence_id = 7208;
+                        UPDATE common_mirror.business_status SET status_name = '폐업자' WHERE registration_no = '0000001014' AND evidence_id = 900000001;
+                        UPDATE common_mirror.vendor SET vendor_name = '바뀐 업체명' WHERE vendor_id = 1014;
+                        UPDATE common_mirror.listing_item SET raw_item_name = '바뀐 품목명' WHERE listing_item_id = 7200;
+                        """)
+                .update();
+        bundle(102);
+        assertThat(detail()).isEqualTo(saved);
+    }
+
+    @Test
+    void savedItemWithoutATermOmitsTheTermId() {
+        var items =
+                Map.of(
+                        "matchedSpecCount", 2,
+                        "totalSpecCount", 3,
+                        "matches", List.of(Map.of("itemId", 7200, "rawName", "핀")));
+        saved(1014, with("itemMatch", items));
+        assertThat(json.readTree(value("SELECT item_match::text FROM venfit.eval_candidate")))
+                .isEqualTo(json.valueToTree(items));
+        assertThat(detail().path("itemMatch"))
+                .isEqualTo(
+                        json.readTree(
+                                "{\"internalName\": \"글라스 리프트 핀\", \"vendorRaw\": \"핀\", \"listingItemId\": 7200}"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{}",
+                "{\"matches\":[]}",
+                "{\"matches\":{\"0\":{\"itemId\":7200,\"rawName\":\"핀\"}}}",
+                "{\"matches\":[7200]}",
+                "{\"matches\":[{\"itemId\":7200}]}",
+                "{\"matches\":[{\"itemId\":7200,\"rawName\":\"\"}]}",
+                "{\"matches\":[{\"itemId\":7200,\"rawName\":\" \\t \"}]}"
+            })
+    void missingOrInvalidSavedItemIsOmitted(String snapshot) {
+        saved(1014, body(1));
+        jdbc.sql("UPDATE venfit.eval_candidate SET item_match = ?::jsonb").param(snapshot).update();
+        assertThat(detail().path("itemMatch"))
+                .isEqualTo(json.readTree("{\"internalName\": \"글라스 리프트 핀\"}"));
+    }
+
+    @Test
+    void customersSnippetIsShownUntilTheObservationIsRevoked() {
+        String until = LocalDate.now().plusDays(30).toString();
+        assertThat(local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, until))
+                .isEqualTo(200);
+        appliesTo = Map.of("siteRef", "7208");
+        assertThat(
+                        saveJudgment("MET", value("SELECT evidence_id FROM venfit.vendor_meta"))
+                                .status())
+                .isEqualTo(200);
+        var saved = detail();
+        assertThat(saved.at("/judgments/0/validUntil").asString()).isEqualTo(until);
+        var evidence = saved.at("/judgments/0/evidences/0");
+        assertThat(evidence.path("snippet").asString()).isEqualTo("발췌");
+        assertThat(evidence.path("checkedAt").asString()).endsWith("Z");
+
+        jdbc.sql(
+                        "UPDATE venfit.vendor_meta SET value = '\"새 값\"', valid_until = NULL; UPDATE venfit.local_evidence SET snippet = '새 발췌'")
+                .update();
+        assertThat(detail()).isEqualTo(saved);
+
+        jdbc.sql("UPDATE venfit.vendor_meta SET revoked_at = now()").update();
+        ((ObjectNode) evidence).remove("snippet");
+        assertThat(detail()).isEqualTo(saved);
+    }
+
+    /** metaCode가 없는 조건은 T-13이 근거로 인정한 자료의 유효기간을 보여 준다. 근거 하나에 30일 남은 cert와 10일 남은 other가 있다. */
+    @ParameterizedTest
+    @CsvSource({
+        // 조건 키가 항목 코드가 아니면 자료 전부, 근거에 있는 항목 코드면 그 항목만
+        "CAPABILITY, MET, 10",
+        "cert, MET, 30",
+        "cert, UNKNOWN, 30",
+        // 미확인 판정은 같은 항목이 없으면 자료를 전부 본다
+        "revenue, UNKNOWN, 10"
+    })
+    void validUntilFollowsTheItemsOfACriterionWithoutMetaCode(
+            String key, String verdict, int days) {
+        LocalDate today = LocalDate.now();
+        local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, today.plusDays(30).toString());
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.vendor_meta (tenant_id, vendor_id, meta_code, value, site_ref, valid_until, evidence_id, meta_version, collection_origin)
+                        SELECT tenant_id, vendor_id, 'other', value, site_ref, ?::date, evidence_id, meta_version, collection_origin FROM venfit.vendor_meta
+                        """)
+                .param(today.plusDays(10).toString())
+                .update();
+        appliesTo = Map.of("siteRef", "7208");
+        var reply =
+                saveJudgment(
+                        key, verdict, value("SELECT DISTINCT evidence_id FROM venfit.vendor_meta"));
+        assertThat(reply.status()).as(reply.body().toString()).isEqualTo(200);
+
+        assertThat(detail().at("/judgments/0/validUntil").asString())
+                .isEqualTo(today.plusDays(days).toString());
+    }
+
+    @Test
+    void vendorNameIsTheOneOfTheEvidenceTheCurrentEvaluationUses() {
+        String name = "SELECT vendor_name FROM common_mirror.vendor WHERE vendor_id = 1014";
+        String first = value(name);
+        saved(1014, body(1));
+        assertThat(detail().path("vendorNameAtEvaluation").asString()).isEqualTo(first);
+
+        String rename = "UPDATE common_mirror.vendor SET vendor_name = ? WHERE vendor_id = 1014";
+        jdbc.sql(rename).param("바뀐 업체명").update();
+        saved(1014, body(1));
+        assertThat(detail().path("vendorNameAtEvaluation").asString()).isEqualTo("바뀐 업체명");
+
+        // 처음 이름의 근거를 다시 쓰면, 더 나중에 저장했어도 지금 참조하지 않는 근거의 이름은 쓰지 않는다
+        jdbc.sql(rename).param(first).update();
+        saved(1014, body(1));
+        assertThat(detail().path("vendorNameAtEvaluation").asString()).isEqualTo(first);
+    }
+
+    /** 근거 내용과 조건을 저장하지 않던 때의 평가. */
+    @Test
+    void olderEvaluationIsShownWithoutFillingInCurrentValues() {
+        jdbc.sql(
+                        """
+                        WITH c AS (INSERT INTO venfit.eval_candidate (tenant_id, eval_run_id, vendor_id, is_existing_supplier, spec_match, status)
+                                   SELECT tenant_id, eval_run_id, 1014, true, 'PENDING', 'ELIGIBLE' FROM venfit.eval_run RETURNING tenant_id, eval_candidate_id)
+                        INSERT INTO venfit.eval_judgment (tenant_id, eval_candidate_id, criterion_key, round, verdict, judged_by, evidence_ids, is_final)
+                        SELECT tenant_id, eval_candidate_id, 'cert', 'FIRST', 'MET', 'LLM', '{900000001}', true FROM c
+                        """)
+                .update();
+        var old = detail();
+        assertThat(old.at("/judgments/0/evidences"))
+                .isEqualTo(json.readTree("[{\"evidenceId\": \"900000001\"}]"));
+        assertThat(old.at("/judgments/0").has("validUntil")).isFalse();
+        assertThat(old.path("bizStatus").isNull()).isTrue();
+        assertThat(old.path("bizStatusAsOf").isNull()).isTrue();
+        assertThat(old.path("specMatches").isEmpty()).isTrue();
+        assertThat(old.path("unknownItems").isEmpty()).isTrue();
+        assertThat(old.has("vendorNameAtEvaluation")).isFalse();
+    }
+
+    @Test
+    void detailUsesTheLatestRunOfTheLineUnlessOneIsGiven() {
+        saved(1014, body(1));
+        String first = "?evalRunId=" + EVAL;
+        assertThat(read(DETAIL + 1014 + first).data()).isEqualTo(detail());
+        assertThat(read(DETAIL + 7201).status()).isEqualTo(404);
+        assertThat(read(DETAIL + 1014 + "?evalRunId=" + UUID.randomUUID()).status()).isEqualTo(404);
+
+        // 더 늦은 실행에서 평가하지 않은 업체는 앞 실행을 지정해야 보인다
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, request_key, status, criteria, created_at)
+                        SELECT tenant_id, purchase_request_line_id, trigger, 'later', 'RANKING', '[]', created_at + interval '1 minute' FROM venfit.eval_run
+                        """)
+                .update();
+        assertThat(read(DETAIL + 1014).status()).isEqualTo(404);
+        assertThat(read(DETAIL + 1014 + first).status()).isEqualTo(200);
+
+        // 다른 품목행의 실행
+        jdbc.sql(
+                        """
+                        WITH o AS (INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, line_status)
+                                   SELECT tenant_id, purchase_request_id, 99, '다른 품목', 'REGISTERED' FROM venfit.purchase_request_line LIMIT 1 RETURNING purchase_request_line_id)
+                        UPDATE venfit.eval_run SET purchase_request_line_id = o.purchase_request_line_id FROM o WHERE eval_run_id = ?::uuid
+                        """)
+                .param(EVAL)
+                .update();
+        assertThat(read(DETAIL + 1014 + first).status()).isEqualTo(404);
+    }
+
+    @Test
+    void refreshingFollowsTheUnexpiredLockOfThisVendor() {
+        saved(1014, body(1));
+        try {
+            jdbc.sql(
+                            """
+                            INSERT INTO venfit.vendor_refresh_lock (vendor_id, tenant_id, is_updating, lease_until)
+                            SELECT 1014, tenant_id, true, now() + interval '5 minutes' FROM venfit.eval_run
+                            """)
+                    .update();
+            assertThat(detail().path("isRefreshing").asBoolean()).isTrue();
+            jdbc.sql(
+                            "UPDATE venfit.vendor_refresh_lock SET lease_until = now() - interval '1 second'")
+                    .update();
+            assertThat(detail().path("isRefreshing").asBoolean()).isFalse();
+        } finally {
+            jdbc.sql("DELETE FROM venfit.vendor_refresh_lock").update();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "{\"status\": \"FOUND\", \"records\": [%s]} | 1",
+                "[%s] | 1",
+                "{\"status\": \"NONE\", \"records\": []} | 0",
+                "{\"status\": \"LOOKUP_FAILED\"} | 0",
+                "[%s, {\"date\": \"DAY\"}] | 0",
+                "[%s, {\"other\": 1}] | 0",
+                "[null] | 0",
+                "\"text\" | 0"
+            })
+    void onlySavedTradesShapedLikeTheTradeHistoryAreShown(String snapshot, int expected) {
+        saved(1014, body(1));
+        String day = LocalDate.now().minusDays(30).toString();
+        String trade =
+                "{\"date\": \"DAY\", \"itemCode\": \"M1\", \"itemName\": \"핀\", \"qty\": \"2\", \"unitPrice\": \"10.00\", \"leadTimeDays\": 7, \"appliedAt\": \"DAY\"}";
+        jdbc.sql("UPDATE venfit.eval_candidate SET trade_snapshot = ?::jsonb")
+                .param(snapshot.replace("%s", trade).replace("DAY", day))
+                .update();
+        var past = detail().at("/pastVsRfq/past");
+        assertThat(past).hasSize(expected);
+        if (expected == 1) {
+            assertThat(past.path(0)).isEqualTo(json.readTree(trade.replace("DAY", day)));
+        }
     }
 }

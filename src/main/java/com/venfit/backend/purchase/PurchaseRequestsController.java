@@ -1,6 +1,8 @@
 package com.venfit.backend.purchase;
 
+import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.Data;
+import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Page;
 import com.venfit.backend.rfq.RfqLines;
 import jakarta.validation.Valid;
@@ -8,6 +10,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
@@ -33,6 +36,7 @@ class PurchaseRequestsController {
     private final PurchaseRequestDetails details;
     private final Briefings briefings;
     private final PrDrafts drafts;
+    private final ItemSelections selections;
 
     PurchaseRequestsController(
             PrSubmissions submissions,
@@ -40,13 +44,15 @@ class PurchaseRequestsController {
             Approvals approvals,
             PurchaseRequestDetails details,
             Briefings briefings,
-            PrDrafts drafts) {
+            PrDrafts drafts,
+            ItemSelections selections) {
         this.submissions = submissions;
         this.recommendations = recommendations;
         this.approvals = approvals;
         this.details = details;
         this.briefings = briefings;
         this.drafts = drafts;
+        this.selections = selections;
     }
 
     record Submit(@NotNull @Positive Integer confirmedVersionNo) {}
@@ -103,6 +109,23 @@ class PurchaseRequestsController {
                         purchaseRequestId, purchaseRequestLineId, drafts.requester(), ifMatch));
     }
 
+    /** U-014 */
+    @PostMapping(
+            "/purchase-requests/{purchaseRequestId}/lines/{purchaseRequestLineId}/item-selection")
+    Data<ItemSelections.Selected> selectItem(
+            @PathVariable UUID purchaseRequestId,
+            @PathVariable UUID purchaseRequestLineId,
+            @RequestHeader("If-Match") String ifMatch,
+            @RequestBody ItemSelections.Selection request) {
+        return new Data<>(
+                selections.select(
+                        purchaseRequestId,
+                        purchaseRequestLineId,
+                        drafts.requester(),
+                        ifMatch,
+                        request));
+    }
+
     /** U-016 */
     @PostMapping("/purchase-requests/{purchaseRequestId}/cancel")
     Data<PrSubmissions.Cancelled> cancel(
@@ -151,6 +174,33 @@ class PurchaseRequestsController {
             @PathVariable UUID purchaseRequestLineId,
             @RequestParam(required = false) UUID evalRunId) {
         return new Data<>(recommendations.read(purchaseRequestLineId, evalRunId));
+    }
+
+    /** U-044 */
+    @PostMapping("/purchase-request-lines/{purchaseRequestLineId}/recommendation/rerun")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    Data<Recommendations.RerunStarted> rerun(
+            @PathVariable UUID purchaseRequestLineId,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody Recommendations.Rerun request) {
+        return new Data<>(recommendations.rerun(purchaseRequestLineId, RfqLines.key(key), request));
+    }
+
+    /** U-043. 보여 줄 업체가 없다는 응답은 영업 상태를 다시 본 결과가 저장된 뒤에 준다. */
+    @PostMapping("/purchase-request-lines/{purchaseRequestLineId}/recommendation/next-page")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    Data<Recommendations.NextPageStarted> nextPage(
+            @PathVariable UUID purchaseRequestLineId,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody Recommendations.NextPage request) {
+        return new Data<>(
+                recommendations
+                        .nextPage(purchaseRequestLineId, RfqLines.key(key), request.evalRunId())
+                        .orElseThrow(() ->
+                                new ApiException(
+                                        ErrorCode.VALIDATION_FAILED,
+                                        "같은 조건으로 더 보여 줄 업체가 없습니다.",
+                                        List.of("evalRunId"))));
     }
 
     /** U-141 */

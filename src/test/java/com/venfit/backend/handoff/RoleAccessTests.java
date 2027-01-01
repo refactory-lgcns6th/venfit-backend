@@ -52,6 +52,9 @@ class RoleAccessTests extends TenantIsolationTests {
                             "DELETE /api/v1/purchase-requests/{purchaseRequestId}/lines/{purchaseRequestLineId}",
                             Set.of(Role.REQUESTER)),
                     entry(
+                            "POST /api/v1/purchase-requests/{purchaseRequestId}/lines/{purchaseRequestLineId}/item-selection",
+                            Set.of(Role.REQUESTER)),
+                    entry(
                             "POST /api/v1/purchase-requests/{purchaseRequestId}/cancel",
                             Set.of(Role.REQUESTER)),
                     entry(
@@ -124,6 +127,9 @@ class RoleAccessTests extends TenantIsolationTests {
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/negotiation-targets",
                     "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/post-handoff-quotes",
                     "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation",
+                    "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation/next-page",
+                    "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation/vendors/{vendorId}",
+                    "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation/rerun",
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/reinquiries",
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/rfq-target-choices",
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/rfqs",

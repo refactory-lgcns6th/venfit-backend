@@ -67,11 +67,7 @@ class RunFinishes {
         }
         if (status == Status.DONE) {
             // 아래에서 추천 완료를 품목행에 남긴다. 보류처럼 품목행, 실행 순서로 잠가야 서로 기다리지 않는다
-            jdbc.sql(
-                            "SELECT 1 FROM venfit.purchase_request_line l JOIN venfit.task_run t USING (purchase_request_line_id) WHERE t.tenant_id = ? AND t.task_run_id = ? FOR NO KEY UPDATE OF l")
-                    .params(access.tenantId(), taskRunId)
-                    .query(Integer.class)
-                    .list();
+            lockLine(jdbc, access.tenantId(), taskRunId);
         }
         int changed =
                 jdbc.sql(
@@ -144,11 +140,25 @@ class RunFinishes {
     }
 
     private Ended ended(UUID taskRunId) {
+        // 백엔드가 마감한 실행은 사유가 같은 종료 알림도 재전송으로 보지 않는다.
         return jdbc.sql(
-                        "SELECT status, CASE status WHEN 'STOPPED' THEN stop_reason WHEN 'FAILED' THEN result ->> 'reason' END AS reason FROM venfit.task_run WHERE tenant_id = ? AND task_run_id = ?")
+                        """
+                        SELECT status, CASE status WHEN 'STOPPED' THEN stop_reason WHEN 'FAILED' THEN result ->> 'reason' END AS reason
+                        FROM venfit.task_run WHERE tenant_id = ? AND task_run_id = ?
+                          AND (result -> 'timedOut') IS DISTINCT FROM 'true'::jsonb
+                        """)
                 .params(access.tenantId(), taskRunId)
                 .query(Ended.class)
-                .single();
+                .optional()
+                .orElseThrow(RunFinishes::notEnded);
+    }
+
+    static void lockLine(JdbcClient jdbc, UUID tenant, UUID taskRunId) {
+        jdbc.sql(
+                        "SELECT 1 FROM venfit.purchase_request_line l JOIN venfit.task_run t USING (tenant_id, purchase_request_line_id) WHERE t.tenant_id = ? AND t.task_run_id = ? FOR NO KEY UPDATE OF l")
+                .params(tenant, taskRunId)
+                .query(Integer.class)
+                .list();
     }
 
     /**
@@ -166,7 +176,7 @@ class RunFinishes {
                         FROM venfit.task_run t CROSS JOIN LATERAL (
                             SELECT count(*) AS total, COALESCE(bool_or(k.status = 'RECOMMENDABLE'), false) AS recommended
                             FROM venfit.eval_candidate k WHERE k.eval_run_id = (t.payload ->> 'evalRunId')::uuid) c
-                        WHERE t.task_run_id = ? AND t.task IN ('VENDOR_RECOMMEND', 'EVIDENCE_COLLECT')
+                        WHERE t.task_run_id = ? AND t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN', 'EVIDENCE_COLLECT')
                           AND e.tenant_id = t.tenant_id AND e.eval_run_id = (t.payload ->> 'evalRunId')::uuid
                           AND e.status NOT IN ('DONE', 'FAILED', 'STOPPED')
                         RETURNING e.tenant_id, e.eval_run_id, e.purchase_request_line_id, e.status, e.result, t.task_run_id),

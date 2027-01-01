@@ -27,7 +27,7 @@ import org.springframework.util.FileSystemUtils;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 중앙 업체 데이터를 고객사 DB에 반영한다(E-11의 ①~③). 실행 결과는 E-12와 같은 모양으로 task_run에 남긴다. */
+/** 중앙 업체 데이터 반영과 동의·입고 신호 전송(E-11의 ①~③, ⑥). 실행 결과는 task_run에 남긴다. */
 @Component
 class MirrorSync {
 
@@ -193,17 +193,20 @@ class MirrorSync {
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("signatureValid", false);
+        Map<String, Object> signals = upload(tenantId, result);
         Path directory = null;
         try {
             directory = Files.createTempDirectory("venfit-sync");
-            sync(tenantId, taskRunId, traceId, directory, result);
+            sync(tenantId, taskRunId, traceId, directory, result, signals);
             log.info("동기화 완료: {}", JSON.writeValueAsString(result));
-            return true;
+            return "DONE".equals(result.get("status"));
         } catch (IOException | RuntimeException e) {
             result.remove("applied");
             result.remove("tables");
             result.put("status", "FAILED");
-            result.put("stages", List.of(stage("FAILED", applied().bundleVersion(), reason(e))));
+            result.put(
+                    "stages",
+                    List.of(stage("FAILED", applied().bundleVersion(), reason(e)), signals));
             result.put("failedSide", side(e));
             result.put("error", reason(e));
             finish(taskRunId, traceId, "FAILED", result);
@@ -218,12 +221,37 @@ class MirrorSync {
         }
     }
 
+    private Map<String, Object> upload(UUID tenantId, Map<String, Object> result) {
+        var upload = new SignalUpload(central, jdbc, tenantId);
+        Map<String, Object> stage = new LinkedHashMap<>();
+        stage.put("stage", "SIGNAL_UPLOAD");
+        try {
+            upload.run(transaction);
+            stage.put("status", "DONE");
+        } catch (RuntimeException e) {
+            String error =
+                    e instanceof SyncException
+                            ? e.getMessage()
+                            : "신호 전송 실패: " + e.getClass().getSimpleName();
+            stage.put("status", "FAILED");
+            stage.put("error", error);
+            result.put("error", error);
+            result.put(
+                    "failedSide",
+                    e instanceof SyncException known ? known.side : SyncException.Side.LOCAL);
+        }
+        result.put("sentCount", upload.sent());
+        stage.put("finishedAt", Instant.now().toString());
+        return stage;
+    }
+
     private void sync(
             UUID tenantId,
             UUID taskRunId,
             String traceId,
             Path directory,
-            Map<String, Object> result)
+            Map<String, Object> result,
+            Map<String, Object> signals)
             throws IOException {
         PublicKey key = Manifest.publicKey(Files.readString(properties.publicKeyFile()));
         byte[] payload =
@@ -299,12 +327,13 @@ class MirrorSync {
                                 : tables.containsKey(VendorTables.FACTS);
                 saveApplied(tenantId, manifest, vendor, withFacts);
             }
-            result.put("status", "DONE");
-            result.put("stages", List.of(stage("DONE", manifest.bundleVersion(), null)));
+            String outcome = result.containsKey("error") ? "FAILED" : "DONE";
+            result.put("status", outcome);
+            result.put("stages", List.of(stage("DONE", manifest.bundleVersion(), null), signals));
             result.put(
                     "applied", tables.values().stream().reduce(new Counts(0, 0, 0), Counts::plus));
             result.put("tables", tables);
-            if (!finish(taskRunId, traceId, "DONE", result)) {
+            if (!finish(taskRunId, traceId, outcome, result)) {
                 throw new SyncException(SyncException.Side.LOCAL, "다른 실행이 이 작업을 정리하거나 이어받아 그만둔다");
             }
         });
@@ -361,17 +390,17 @@ class MirrorSync {
     private boolean finish(
             UUID taskRunId, String traceId, String status, Map<String, Object> result) {
         // now()는 트랜잭션을 시작한 시각이라 표를 바꾸는 데 걸린 시간이 빠진다
-        // 잠금 연결이 끊겨 FAILED로 정리된 실행은 실패 사유만 보완할 수 있다. DONE으로 바꾸면 안 된다.
+        // 잠금 연결이 끊겨 FAILED로 정리된 실행은 실패 사유만 보완한다. 신호 실패로 전체가 FAILED여도 표 반영은 막는다.
         return jdbc.update(
                         """
                         UPDATE venfit.task_run SET status = ?, result = ?::jsonb, ended_at = clock_timestamp(), updated_at = clock_timestamp()
-                        WHERE task_run_id = ? AND trace_id = ? AND status IN ('RUNNING', ?)
+                        WHERE task_run_id = ? AND trace_id = ? AND (status = 'RUNNING' OR (status = 'FAILED' AND ?))
                         """,
                         status,
                         JSON.writeValueAsString(result),
                         taskRunId,
                         traceId,
-                        status)
+                        !result.containsKey("applied"))
                 == 1;
     }
 

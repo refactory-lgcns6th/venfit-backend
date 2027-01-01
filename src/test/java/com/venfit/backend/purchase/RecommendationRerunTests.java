@@ -1,6 +1,7 @@
 package com.venfit.backend.purchase;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.venfit.backend.common.CurrentUser.Role;
@@ -24,6 +25,8 @@ class RecommendationRerunTests extends RfqApiTest {
     private static final String SEEDED = "10000000-0000-4000-8000-000000000021";
     private static final String PATH = "/api/v1/purchase-request-lines/" + LINE + "/recommendation";
     private static final String RERUN = PATH + "/rerun";
+    private static final String TOOL =
+            "/tools/v1/purchase-request-lines/" + LINE + "/recommendation";
 
     @BeforeEach
     void firstCriteria() {
@@ -81,6 +84,7 @@ class RecommendationRerunTests extends RfqApiTest {
                         """
                         UPDATE venfit.eval_run SET shown_rounds = 1, mirror_version = 42, mirror_synced_at = now();
                         UPDATE venfit.eval_candidate SET status = 'NOT_RECOMMENDED', rank = NULL, shown_round = NULL WHERE vendor_id = 1001;
+                        UPDATE venfit.eval_candidate SET business_reg_no = NULL, item_match = '{"matches":[{"oldItemId":11}]}' WHERE vendor_id = 1001;
                         UPDATE venfit.eval_candidate SET status = 'EXCLUDED', exclusion_reason = 'REQUIRED_UNMET',
                             rank = NULL, shown_round = NULL WHERE vendor_id = 1016;
                         INSERT INTO venfit.eval_candidate (tenant_id, eval_run_id, vendor_id, is_existing_supplier, spec_match, status, exclusion_reason)
@@ -97,7 +101,8 @@ class RecommendationRerunTests extends RfqApiTest {
                 .update();
         judge(SEEDED, 1014, "SPEC_1", "NO_RESULT");
         String original = candidateSnapshot(SEEDED);
-        String run = rerun(add("당일 출고", true));
+        var started = write(RERUN, key(), add("당일 출고", true)).data();
+        String run = started.path("evalRunId").asString();
 
         assertThat(candidateSnapshot(SEEDED)).isEqualTo(original);
         assertThat(judgmentKeys(SEEDED)).containsExactlyInAnyOrder("SPEC_1", "STABILITY");
@@ -142,6 +147,28 @@ class RecommendationRerunTests extends RfqApiTest {
         JsonNode current = response.data().path("runs").get(0);
         assertThat(current.path("shownRounds").asInt()).isZero();
         assertThat(current.path("vendors")).isEmpty();
+        var tool =
+                toolRead(
+                        TOOL,
+                        new ToolRun(
+                                UUID.fromString(started.path("taskRunId").asString()),
+                                "RECOMMEND_RERUN",
+                                "P20101"),
+                        LINE);
+        assertThat(tool.status()).isEqualTo(200);
+        assertThat(tool.data().path("runs").findValuesAsString("evalRunId")).containsExactly(run);
+        var vendors = tool.data().path("runs").get(0).path("vendors");
+        assertThat(vendors.findValuesAsString("vendorId"))
+                .containsExactly("1001", "1014", "1016", "2001");
+        assertThat(vendors.get(0).has("businessRegNo")).isFalse();
+        assertThat(vendors.get(0).path("itemMatch").path("matches")).isEqualTo(json.readTree("[]"));
+        var copied = vendors.get(1);
+        assertThat(copied.path("businessRegNo").asString()).isEqualTo("0000001014");
+        assertThat(copied.path("status").asString()).isEqualTo("ELIGIBLE");
+        assertThat(copied.path("rank").isNull()).isTrue();
+        assertThat(copied.path("judgments").findValuesAsString("criterionKey"))
+                .containsExactly("SPEC_1");
+        assertThat(copied.path("itemMatch").path("matches")).isEqualTo(json.readTree("[]"));
         assertThat(current.path("hasMore").asBoolean()).isFalse();
         assertThat(current.path("exclusions"))
                 .isEqualTo(
@@ -150,6 +177,40 @@ class RecommendationRerunTests extends RfqApiTest {
                                 [{"reason":"ITEM_NOT_HANDLED","count":1}]
                                 """));
         assertThat(criterion(run, "당일 출고").path("isAmbiguous").asBoolean()).isFalse();
+    }
+
+    @Test
+    void rerunToolCannotReadAnotherTenantsRun() {
+        var task = UUID.randomUUID();
+        String otherLine =
+                jdbc.sql(
+                                """
+                                WITH ids AS (SELECT gen_random_uuid() AS tenant),
+                                c AS (INSERT INTO venfit.conversation (tenant_id, emp_no, channel, status)
+                                    SELECT tenant, 'M20101', 'REQUESTER', 'OPEN' FROM ids RETURNING tenant_id, conversation_id),
+                                p AS (INSERT INTO venfit.purchase_request (tenant_id, conversation_id, requester_emp_no, buyer_emp_no, status, request_key)
+                                    SELECT tenant_id, conversation_id, 'M20101', 'P20101', 'REGISTERED', 'other-tenant' FROM c
+                                    RETURNING tenant_id, purchase_request_id),
+                                l AS (INSERT INTO venfit.purchase_request_line (tenant_id, purchase_request_id, line_no, raw_text, line_status)
+                                    SELECT tenant_id, purchase_request_id, 1, '다른 고객사', 'REGISTERED' FROM p
+                                    RETURNING tenant_id, purchase_request_line_id),
+                                r AS (INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, request_key, status, criteria)
+                                    SELECT tenant_id, purchase_request_line_id, 'ADDED_CONDITION', 'other-run', 'CANDIDATE_LOOKUP', '[]' FROM l
+                                    RETURNING tenant_id, purchase_request_line_id, eval_run_id)
+                                INSERT INTO venfit.task_run (task_run_id, tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor, payload)
+                                SELECT ?, tenant_id, 'USER_ACTION', 'other-task', 'RECOMMEND_RERUN', 'PENDING', purchase_request_line_id, 'P20101',
+                                    jsonb_build_object('evalRunId', eval_run_id) FROM r RETURNING purchase_request_line_id::text
+                                """)
+                        .param(task)
+                        .query(String.class)
+                        .single();
+        assertThat(
+                        toolRead(
+                                        TOOL.replace(LINE, otherLine),
+                                        new ToolRun(task, "RECOMMEND_RERUN", "P20101"),
+                                        otherLine)
+                                .status())
+                .isEqualTo(404);
     }
 
     @Test
@@ -409,6 +470,10 @@ class RecommendationRerunTests extends RfqApiTest {
                                 ToolRun.NAME, new ToolRun(UUID.fromString(run), task, "SYSTEM"))
                         .contentType("application/json")
                         .content(json.writeValueAsString(body)));
+    }
+
+    private Reply toolRead(String path, ToolRun run, String line) {
+        return call(get(path).header("X-Pr-Line-Id", line).requestAttr(ToolRun.NAME, run));
     }
 
     private String candidateSnapshot(String run) {

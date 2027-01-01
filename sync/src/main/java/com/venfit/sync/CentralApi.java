@@ -23,13 +23,20 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 중앙 배포 API(C-01, C-02). S3 서명 주소는 로그와 오류에 남기지 않는다. */
+/** 중앙 배포 API(C-01, C-02, C-04, C-07). 주소와 요청·응답 본문은 오류에 남기지 않는다. */
 @Component
 class CentralApi {
 
-    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final JsonMapper JSON =
+            JsonMapper.builder()
+                    .enable(
+                            DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                            DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                    .build();
 
     private final HttpClient http =
             HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
@@ -61,17 +68,17 @@ class CentralApi {
         }
     }
 
+    private HttpRequest.Builder api(String path) {
+        return HttpRequest.newBuilder(
+                        URI.create(properties.apiUrl().toString().replaceAll("/+$", "") + path))
+                .header("x-customer-id", properties.customerId())
+                .header("x-customer-key", properties.customerKey());
+    }
+
     private URI signedUrl(String path, String field) {
-        HttpRequest request =
-                HttpRequest.newBuilder(
-                                URI.create(
-                                        properties.apiUrl().toString().replaceAll("/+$", "")
-                                                + path))
-                        .header("x-customer-id", properties.customerId())
-                        .header("x-customer-key", properties.customerKey())
-                        .build();
+        HttpRequest request = api(path).build();
         String what = "중앙 배포 API " + path;
-        byte[] body = send(request, Duration.ofSeconds(30), BodyHandlers.ofByteArray(), what);
+        byte[] body = send(request, Duration.ofSeconds(30), BodyHandlers.ofByteArray(), what, 200);
         try {
             return URI.create(JSON.readTree(body).required(field).stringValue());
         } catch (JacksonException | IllegalArgumentException e) {
@@ -79,17 +86,37 @@ class CentralApi {
         }
     }
 
+    JsonNode post(String path, byte[] body) {
+        HttpRequest request =
+                api(path)
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(body))
+                        .build();
+        byte[] response =
+                send(request, Duration.ofSeconds(30), BodyHandlers.ofByteArray(), path, 202);
+        try {
+            return JSON.readTree(response);
+        } catch (JacksonException e) {
+            throw SyncException.central(path + " 응답 형식이 틀리다");
+        }
+    }
+
     /** S3에는 고객사 헤더를 보내지 않는다. */
     private <T> T get(URI url, Duration timeout, BodyHandler<T> handler, String what) {
-        return send(HttpRequest.newBuilder(url).build(), timeout, handler, what);
+        return send(HttpRequest.newBuilder(url).build(), timeout, handler, what, 200);
     }
 
     /** HttpRequest의 timeout은 응답 헤더까지만 잰다. 본문을 받다가 멈춰도 끝나게 전체 시간을 잰다. */
-    private <T> T send(HttpRequest request, Duration timeout, BodyHandler<T> handler, String what) {
+    private <T> T send(
+            HttpRequest request,
+            Duration timeout,
+            BodyHandler<T> handler,
+            String what,
+            int expected) {
         CompletableFuture<HttpResponse<T>> sending = http.sendAsync(request, handler);
         try {
             HttpResponse<T> response = sending.get(timeout.toSeconds(), TimeUnit.SECONDS);
-            if (response.statusCode() != 200) {
+            if (response.statusCode() != expected) {
                 throw SyncException.central(what + " 실패: HTTP " + response.statusCode());
             }
             return response.body();

@@ -170,21 +170,28 @@ class ModelUsage {
     }
 
     /**
-     * 한도 때문에 멈춘 채 남은 작업의 사유. 같은 품목행의 같은 작업을 나중에 끝마쳤으면 멈춘 것이 아니다. 추천은 재추천(RECOMMEND_RERUN)으로도 다시
+     * 한도 때문에 멈춘 채 남은 작업의 사유. 품목행과 대상이 같은 작업을 나중에 끝마쳤으면 멈춘 것이 아니다. 추천은 재추천(RECOMMEND_RERUN)으로도 다시
      * 끝낸다.
      */
     private String stopReason(UUID requestId) {
         return jdbc.sql(
                         """
-                        SELECT last.stop_reason FROM (
-                        SELECT DISTINCT ON (t.purchase_request_line_id, replace(t.task, 'RECOMMEND_RERUN', 'VENDOR_RECOMMEND')) t.status, t.stop_reason, t.ended_at
+                        WITH runs AS (
+                        SELECT t.purchase_request_line_id, replace(t.task, 'RECOMMEND_RERUN', 'VENDOR_RECOMMEND') AS task,
+                               CASE t.task
+                                   WHEN 'REMINDER_DRAFT' THEN t.payload -> 'rfqVendorIds'
+                                   WHEN 'QUOTE_EXTRACT' THEN jsonb_build_array(t.payload -> 'quoteId', t.payload -> 'rawDocId')
+                               END AS target, t.status, t.stop_reason, t.ended_at, t.task_run_id
                         FROM venfit.task_run t
                         WHERE t.tenant_id = :tenant AND t.ended_at IS NOT NULL
                           AND (t.purchase_request_id = :request
                                OR t.purchase_request_line_id IN (SELECT l.purchase_request_line_id FROM venfit.purchase_request_line l WHERE l.purchase_request_id = :request))
                           AND (t.status = 'STOPPED' AND t.stop_reason IN ('MODEL_CALL_LIMIT', 'TOKEN_LIMIT', 'COST_LIMIT', 'PR_BUDGET', 'TIME_LIMIT')
                                OR t.status = 'DONE')
-                        ORDER BY t.purchase_request_line_id, replace(t.task, 'RECOMMEND_RERUN', 'VENDOR_RECOMMEND'), t.ended_at DESC, t.task_run_id) last
+                        )
+                        SELECT last.stop_reason FROM (
+                            SELECT DISTINCT ON (purchase_request_line_id, task, target) status, stop_reason, ended_at
+                            FROM runs ORDER BY purchase_request_line_id, task, target, ended_at DESC, task_run_id) last
                         WHERE last.status = 'STOPPED' ORDER BY last.ended_at DESC LIMIT 1
                         """)
                 .param("tenant", access.tenantId())

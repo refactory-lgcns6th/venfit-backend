@@ -2,6 +2,7 @@ package com.venfit.backend.agentclient;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.util.UUID;
@@ -107,6 +108,63 @@ class UsageSummaryTests extends RfqApiTest {
         assertThat(read(path()).data().path("stopReason").asString()).isEqualTo("TOKEN_LIMIT");
         complete(run("RFQ_DRAFT"));
         assertThat(read(path()).data().path("stopped").asBoolean()).isFalse();
+    }
+
+    @Test
+    void stopsAreSpecificToTheVendorOrQuoteDocument() {
+        assertSeparateTargets(
+                "REMINDER_DRAFT",
+                """
+                {"rfqVendorIds":["A"]}\
+                """,
+                """
+                {"rfqVendorIds":["B"]}\
+                """);
+        assertSeparateTargets(
+                "QUOTE_EXTRACT",
+                """
+                {"quoteId":"Q","rawDocId":"A"}\
+                """,
+                """
+                {"quoteId":"Q","rawDocId":"B"}\
+                """);
+        assertSeparateTargets(
+                "QUOTE_EXTRACT",
+                """
+                {"quoteId":"Q","rawDocId":"A"}\
+                """,
+                """
+                {"quoteId":"R","rawDocId":"A"}\
+                """);
+    }
+
+    private void assertSeparateTargets(String task, String first, String other) {
+        var stopped = run(task);
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET payload=?::jsonb, status='STOPPED', stop_reason='TIME_LIMIT', ended_at=now() WHERE task_run_id=?")
+                .params(first, stopped.taskRunId())
+                .update();
+        for (String target : new String[] {other, first}) {
+            var done = run(task);
+            jdbc.sql("UPDATE venfit.task_run SET payload=?::jsonb WHERE task_run_id=?")
+                    .params(target, done.taskRunId())
+                    .update();
+            complete(done);
+            assertThat(read(path()).data().path("stopped").asBoolean())
+                    .isEqualTo(target.equals(other));
+        }
+    }
+
+    @Test
+    void hidesOtherBuyersAndOtherTenantsRequests() {
+        login("P20102", Role.BUYER);
+        assertThat(read(path()).status()).isEqualTo(404);
+        login("P20101", Role.BUYER);
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET tenant_id=gen_random_uuid() WHERE purchase_request_id=?")
+                .param(REQUEST)
+                .update();
+        assertThat(read(path()).status()).isEqualTo(404);
     }
 
     private void complete(ToolRun run) {

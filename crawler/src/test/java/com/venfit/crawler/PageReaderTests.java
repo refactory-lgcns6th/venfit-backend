@@ -38,6 +38,7 @@ import javax.net.ssl.TrustManagerFactory;
 import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
 import org.apache.hc.core5.concurrent.ComplexCancellable;
+import org.jsoup.Jsoup;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -128,6 +129,26 @@ class PageReaderTests {
                 """;
         assertThat(PageText.of(html.getBytes(StandardCharsets.UTF_8), true, null))
                 .isEqualTo("\t가 나 다 라 마 바\t\t사\t\n\t\n아\t");
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "<a href='/p'><div>재질</div>SUS304</a><span>10 mm</span> | 재질\\nSUS304 10 mm",
+                "<table><tr><td><a><div>호칭</div>DN25</a><span>10 MPa</span></td></tr></table> | 호칭 DN25 10 MPa",
+                "<span><section>A</section><div>B</div>C</span>D | A\\nB\\nC D",
+                "<x-spec><div>A</div>B</x-spec><em>C</em> | A\\nB C",
+                "<a><div>A</div>B</a><p>C</p> | A\\nB\\nC",
+                "<a><div>A</div>B</a><!-- note -->C | A\\nBC",
+                "<a><span><div>A</div>B</span></a>C | A\\nBC",
+                "<a>A<br>B</a><span>C</span> | A\\nBC",
+                "<a>A</a><span>B</span> | AB"
+            })
+    void keepsJsoupWordBoundariesAroundInlineElements(String html, String expected) {
+        String text = PageText.of(html.getBytes(StandardCharsets.UTF_8), true, null);
+        assertThat(text).isEqualTo(expected.replace("\\n", "\n"));
+        assertThat(text.replace('\n', ' ')).isEqualTo(Jsoup.parse(html).text());
     }
 
     @Test

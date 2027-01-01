@@ -119,7 +119,8 @@ class PageText {
                     cellDepth = -1;
                 } else if (element.nameIs("script")
                         || element.nameIs("style")
-                        || element.tag().is(Tag.TextBoundary)) {
+                        || element.tag().is(Tag.TextBoundary)
+                        || element.tag().isInline() && hasBlockChild(element)) {
                     Node next = element.nextSibling();
                     if (next instanceof TextNode
                             || next instanceof Element sibling && sibling.tag().isInline()) {
@@ -129,6 +130,15 @@ class PageText {
                     separate();
                 }
             }
+        }
+
+        private static boolean hasBlockChild(Element element) {
+            for (int i = 0; i < element.childNodeSize(); i++) {
+                if (element.childNode(i) instanceof Element child && child.isBlock()) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static boolean preservesWhitespace(TextNode node) {

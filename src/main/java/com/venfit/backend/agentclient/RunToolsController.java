@@ -72,6 +72,33 @@ class RunToolsController {
         return new Data<>(usage.budget(run, requestId, lineId));
     }
 
+    /** T-33 */
+    @ToolCallers(
+            value = {
+                Agent.REQUESTER,
+                Agent.BUYER,
+                Agent.INTAKE,
+                Agent.RECOMMENDATION,
+                Agent.METADATA,
+                Agent.QUOTATION,
+                Agent.NEGOTIATION,
+                Agent.HANDOFF,
+                Agent.EVENT
+            },
+            systemTasks = {"VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE", "QUOTE_EXTRACT"},
+            everyRun = true,
+            endedRuns = true) // 다른 예약이 한도에 걸려 실행이 멈춰도 진행 중이던 호출의 결과는 적는다
+    @PostMapping("/{taskRunId}/usage")
+    Data<ModelUsage.Recorded> usage(
+            @RequestAttribute(ToolRun.NAME) ToolRun run,
+            @PathVariable UUID taskRunId,
+            @RequestHeader(name = "X-Pr-Id", required = false) UUID requestId,
+            @RequestHeader(name = "X-Pr-Line-Id", required = false) UUID lineId,
+            @Valid @RequestBody ModelUsage.Entry request) {
+        requireOwn(run, taskRunId);
+        return new Data<>(usage.record(run, requestId, lineId, request));
+    }
+
     private static void requireOwn(ToolRun run, UUID taskRunId) {
         if (!run.taskRunId().equals(taskRunId)) {
             throw new ApiException(ErrorCode.NOT_FOUND, "대상을 찾을 수 없습니다.");

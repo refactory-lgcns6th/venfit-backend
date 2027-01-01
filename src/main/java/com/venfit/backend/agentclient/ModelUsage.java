@@ -6,27 +6,40 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.ToolRun;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.PositiveOrZero;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 구매요청별 모델 사용량과 한도. */
+/** 구매요청별 모델 사용량과 한도(T-24, T-33, U-112). 구매요청이 없는 일반 질문은 그 실행 안에서만 센다. */
 @Service
 class ModelUsage {
 
     /** 추천 누적 시간(recommendationTimeSec)에 넣는 작업. */
     private static final Set<String> RECOMMENDATIONS =
             Set.of("VENDOR_RECOMMEND", "RECOMMEND_MORE", "RECOMMEND_RERUN", "EVIDENCE_COLLECT");
+
+    private static final String TEXT = "[^\\x00]*";
 
     /** 한 호출의 누적 토큰. 캐시분은 input_tokens에 들어 있지 않다. */
     private static final String INPUT =
@@ -36,13 +49,59 @@ class ModelUsage {
 
     private final JdbcClient jdbc;
     private final Access access;
+    private final RunFinishes finishes;
     private final JsonMapper json;
+    private final TransactionTemplate tx;
 
-    ModelUsage(JdbcClient jdbc, Access access, JsonMapper json) {
+    ModelUsage(
+            JdbcClient jdbc,
+            Access access,
+            RunFinishes finishes,
+            JsonMapper json,
+            PlatformTransactionManager txManager) {
         this.jdbc = jdbc;
         this.access = access;
+        this.finishes = finishes;
         this.json = json;
+        this.tx = new TransactionTemplate(txManager);
     }
+
+    enum Status {
+        STARTED,
+        PASS,
+        FORMAT_ERROR,
+        CHECK_FAILED,
+        ERROR
+    }
+
+    /** STARTED면 예약이고, 나머지는 예약한 행의 결과다. */
+    record Entry(
+            Status status,
+            UUID llmUsageId,
+            @Pattern(regexp = TEXT) String agent,
+            @Pattern(regexp = TEXT) String judgmentName,
+            @Pattern(regexp = TEXT) String modelId,
+            @Pattern(regexp = "LOW|MID|HIGH") String modelTier,
+            Integer modelPolicyVersion,
+            @Pattern(regexp = TEXT) String region,
+            @Min(0) @Max(2) Integer failoverStage,
+            Boolean isFallbackModel,
+            @Pattern(regexp = TEXT) String promptVersion,
+            @Pattern(regexp = TEXT) String inputHash,
+            List<@NotNull @Pattern(regexp = TEXT) String> fieldsUsed,
+            @Min(0) @Max(2) Integer retryCount,
+            @PositiveOrZero @DecimalMax("9999") BigDecimal estimatedCostUsd,
+            @PositiveOrZero Integer estimatedInputTokens,
+            @PositiveOrZero Integer maxOutputTokens,
+            @PositiveOrZero Integer inputTokens,
+            @PositiveOrZero Integer outputTokens,
+            @PositiveOrZero Integer cacheReadTokens,
+            @PositiveOrZero Integer cacheWriteTokens,
+            @PositiveOrZero @DecimalMax("9999") BigDecimal costUsd,
+            @PositiveOrZero Integer latencyMs,
+            @Pattern(regexp = TEXT) String errorType) {}
+
+    record Recorded(UUID llmUsageId, Status status) {}
 
     record Budget(
             Remaining remaining, List<ModelRemaining> perModel, MetadataCalls metadataCalls) {}
@@ -79,11 +138,13 @@ class ModelUsage {
     private record Limits(
             Map<String, ModelLimit> perModel,
             BigDecimal totalCostUsd,
-            long recommendationTimeSec) {}
+            long recommendationTimeSec,
+            long concurrentCalls,
+            long maxInputTokensPerCall) {}
 
-    private record Used(String modelId, long calls, long tokens, BigDecimal costUsd) {
+    private record Used(String modelId, long calls, long tokens, BigDecimal costUsd, long running) {
 
-        static final Used NONE = new Used(null, 0, 0, BigDecimal.ZERO);
+        static final Used NONE = new Used(null, 0, 0, BigDecimal.ZERO, 0);
     }
 
     private record Call(
@@ -132,6 +193,246 @@ class ModelUsage {
                         Math.max(0, limits.recommendationTimeSec() - recommendationSeconds(scope))),
                 models,
                 metadata);
+    }
+
+    /** T-33 */
+    Recorded record(ToolRun run, UUID requestId, UUID lineId, Entry entry) {
+        if (entry.status() == null) {
+            throw invalid(List.of("status"));
+        }
+        return entry.status() == Status.STARTED
+                ? reserve(run, scope(run, requestId, lineId), entry)
+                : settle(run, entry);
+    }
+
+    private Recorded reserve(ToolRun run, Scope scope, Entry entry) {
+        if (!jdbc.sql(
+                        "SELECT status = 'RUNNING' FROM venfit.task_run WHERE task_run_id = ? AND tenant_id = ?")
+                .params(run.taskRunId(), access.tenantId())
+                .query(Boolean.class)
+                .single()) {
+            throw notRunning();
+        }
+        Map<String, Object> required = new LinkedHashMap<>();
+        required.put("agent", entry.agent());
+        required.put("judgmentName", entry.judgmentName());
+        required.put("modelId", entry.modelId());
+        required.put("modelTier", entry.modelTier());
+        required.put("modelPolicyVersion", entry.modelPolicyVersion());
+        required.put("region", entry.region());
+        required.put("promptVersion", entry.promptVersion());
+        required.put("inputHash", entry.inputHash());
+        required.put("estimatedCostUsd", entry.estimatedCostUsd());
+        required.put("estimatedInputTokens", entry.estimatedInputTokens());
+        required.put("maxOutputTokens", entry.maxOutputTokens());
+        List<String> missing =
+                required.entrySet().stream()
+                        .filter(e -> e.getValue() == null || e.getValue().toString().isBlank())
+                        .map(Map.Entry::getKey)
+                        .toList();
+        if (!missing.isEmpty()) {
+            throw invalid(missing);
+        }
+        BigDecimal estimate = entry.estimatedCostUsd().setScale(6, RoundingMode.UP);
+        var stopped = new ArrayList<String>();
+        // 한도에 걸리면 실행을 멈춘 기록은 남겨야 하므로 커밋한 뒤에 거절한다
+        UUID id =
+                tx.execute(s -> {
+                    // 같은 구매요청의 예약을 한 줄로 세운다. 동시에 와도 모두 같은 합계를 본다
+                    jdbc.sql(
+                                    scope.requestId() == null
+                                            ? "SELECT 1 FROM venfit.task_run WHERE task_run_id = ? AND tenant_id = ? FOR UPDATE"
+                                            : "SELECT 1 FROM venfit.purchase_request WHERE purchase_request_id = ? AND tenant_id = ? FOR NO KEY UPDATE")
+                            .params(
+                                    scope.requestId() == null ? run.taskRunId() : scope.requestId(),
+                                    access.tenantId())
+                            .query(Integer.class)
+                            .single();
+                    if ("CHAT".equals(run.task())) {
+                        String priorStop =
+                                jdbc.sql(
+                                                "SELECT payload ->> 'limitStopReason' FROM venfit.task_run WHERE task_run_id = ? AND tenant_id = ?")
+                                        .params(run.taskRunId(), access.tenantId())
+                                        .query(String.class)
+                                        .optional()
+                                        .orElse(null);
+                        if (priorStop != null) {
+                            stopped.add(priorStop);
+                            return null;
+                        }
+                    }
+                    Limits limits = limits();
+                    ModelLimit limit = limits.perModel().get(entry.modelId());
+                    if (limit == null) {
+                        throw unavailable();
+                    }
+                    Map<String, Used> used = used(run, scope);
+                    String reason =
+                            exceeded(
+                                    limit,
+                                    limits,
+                                    used.getOrDefault(entry.modelId(), Used.NONE),
+                                    total(used),
+                                    estimate,
+                                    entry,
+                                    RECOMMENDATIONS.contains(run.task())
+                                            ? recommendationSeconds(scope)
+                                            : -1);
+                    if (reason != null) {
+                        stopped.add(reason);
+                        // 채팅은 답변으로 끝난다. 실행은 RUNNING으로 두되 같은 실행의 후속 호출은 모두 막는다
+                        if ("CHAT".equals(run.task())) {
+                            jdbc.sql(
+                                            "UPDATE venfit.task_run SET payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object('limitStopReason', ?), updated_at = now() WHERE task_run_id = ? AND tenant_id = ?")
+                                    .params(reason, run.taskRunId(), access.tenantId())
+                                    .update();
+                        } else {
+                            finishes.finish(run.taskRunId(), RunFinishes.Status.STOPPED, reason);
+                        }
+                        return null;
+                    }
+                    if (used.values().stream().mapToLong(Used::running).sum()
+                            >= limits.concurrentCalls()) {
+                        return null; // 앞선 호출이 끝나면 다시 부를 수 있어 실행은 멈추지 않는다
+                    }
+                    return insert(run, scope, entry, estimate);
+                });
+        if (id == null) {
+            throw new ApiException(
+                    ErrorCode.USAGE_LIMIT_REACHED, "구매요청의 모델 사용 한도에 도달했습니다.", stopped);
+        }
+        return new Recorded(id, Status.STARTED);
+    }
+
+    /** 이 호출을 더하면 넘는 한도의 stop_reason. 없으면 null이다. 추천 작업이 아니면 seconds는 음수다. */
+    private static String exceeded(
+            ModelLimit limit,
+            Limits limits,
+            Used used,
+            BigDecimal total,
+            BigDecimal estimate,
+            Entry entry,
+            long seconds) {
+        if (used.calls() >= limit.calls()) {
+            return "MODEL_CALL_LIMIT";
+        }
+        long estimatedTokens = (long) entry.estimatedInputTokens() + entry.maxOutputTokens();
+        if (entry.estimatedInputTokens() > limits.maxInputTokensPerCall()
+                || used.tokens() >= limit.tokens()
+                || estimatedTokens > limit.tokens() - used.tokens()) {
+            return "TOKEN_LIMIT";
+        }
+        if (used.costUsd().compareTo(limit.costUsd()) >= 0
+                || used.costUsd().add(estimate).compareTo(limit.costUsd()) > 0) {
+            return "COST_LIMIT";
+        }
+        if (total.compareTo(limits.totalCostUsd()) >= 0
+                || total.add(estimate).compareTo(limits.totalCostUsd()) > 0) {
+            return "PR_BUDGET";
+        }
+        return seconds >= limits.recommendationTimeSec() ? "TIME_LIMIT" : null;
+    }
+
+    private UUID insert(ToolRun run, Scope scope, Entry entry, BigDecimal estimate) {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.llm_usage (tenant_id, task_run_id, purchase_request_id, purchase_request_line_id, judgment_name, agent, model_id, model_tier,
+                            model_policy_version, region, failover_stage, is_fallback_model, prompt_version, input_hash, fields_used, retry_count, estimated_cost_usd,
+                            input_tokens, output_tokens, status)
+                        SELECT t.tenant_id, t.task_run_id, :request::uuid, :line::uuid, :judgment, :agent, :model, :tier,
+                            :policy, :region, :failover, :fallback, :prompt, :hash, CAST(:fields AS text[]), :retry, :estimate,
+                            :estimatedInput, :maxOutput, 'STARTED'
+                        FROM venfit.task_run t WHERE t.task_run_id = :run AND t.tenant_id = :tenant AND t.status = 'RUNNING'
+                        RETURNING llm_usage_id
+                        """)
+                .param("request", scope.requestId())
+                .param("line", scope.lineId())
+                .param("judgment", entry.judgmentName())
+                .param("agent", entry.agent())
+                .param("model", entry.modelId())
+                .param("tier", entry.modelTier())
+                .param("policy", entry.modelPolicyVersion())
+                .param("region", entry.region())
+                .param("failover", Objects.requireNonNullElse(entry.failoverStage(), 0))
+                .param("fallback", Boolean.TRUE.equals(entry.isFallbackModel()))
+                .param("prompt", entry.promptVersion())
+                .param("hash", entry.inputHash())
+                .param(
+                        "fields",
+                        entry.fieldsUsed() == null
+                                ? null
+                                : entry.fieldsUsed().toArray(String[]::new))
+                .param("retry", Objects.requireNonNullElse(entry.retryCount(), 0))
+                .param("estimate", estimate)
+                .param("estimatedInput", entry.estimatedInputTokens())
+                .param("maxOutput", entry.maxOutputTokens())
+                .param("run", run.taskRunId())
+                .param("tenant", access.tenantId())
+                .query(UUID.class)
+                .optional()
+                .orElseThrow(ModelUsage::notRunning);
+    }
+
+    /** 결과는 한 번만 적는다. 같은 내용으로 다시 보내면 그대로 답한다. */
+    private Recorded settle(ToolRun run, Entry entry) {
+        if (entry.llmUsageId() == null) {
+            throw invalid(List.of("llmUsageId"));
+        }
+        String values =
+                "(:status, :input::int, :output::int, :read::int, :write::int, :cost::numeric, :latency::int, :error::text)";
+        String columns =
+                "(status, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, error_type)";
+        String mine =
+                " WHERE tenant_id = :tenant AND task_run_id = :run AND llm_usage_id = :id AND ";
+        if (settling(
+                                "UPDATE venfit.llm_usage SET updated_at = now(), "
+                                        + columns
+                                        + " = "
+                                        + values
+                                        + mine
+                                        + "status = 'STARTED'",
+                                run,
+                                entry)
+                        .update()
+                == 0) {
+            Boolean same =
+                    settling(
+                                    "SELECT "
+                                            + columns
+                                            + " IS NOT DISTINCT FROM "
+                                            + values
+                                            + " FROM venfit.llm_usage"
+                                            + mine
+                                            + "true",
+                                    run,
+                                    entry)
+                            .query(Boolean.class)
+                            .optional()
+                            .orElseThrow(ModelUsage::notFound);
+            if (!same) {
+                throw new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "이미 결과를 기록한 호출입니다.");
+            }
+        }
+        return new Recorded(entry.llmUsageId(), entry.status());
+    }
+
+    private JdbcClient.StatementSpec settling(String sql, ToolRun run, Entry entry) {
+        return jdbc.sql(sql)
+                .param("status", entry.status().name())
+                .param("input", entry.inputTokens())
+                .param("output", entry.outputTokens())
+                .param("read", entry.cacheReadTokens())
+                .param("write", entry.cacheWriteTokens())
+                .param(
+                        "cost",
+                        entry.costUsd() == null
+                                ? null
+                                : entry.costUsd().setScale(6, RoundingMode.HALF_UP))
+                .param("latency", entry.latencyMs())
+                .param("error", entry.errorType())
+                .param("tenant", access.tenantId())
+                .param("run", run.taskRunId())
+                .param("id", entry.llmUsageId());
     }
 
     /** U-112 */
@@ -282,8 +583,8 @@ class ModelUsage {
                                 + INPUT
                                 + " + COALESCE(u.output_tokens, 0))::bigint AS tokens, sum("
                                 + COST
-                                + ") AS cost_usd"
-                                + " FROM venfit.llm_usage u"
+                                + ") AS cost_usd, count(*) FILTER (WHERE u.status = 'STARTED' AND t.status = 'RUNNING') AS running"
+                                + " FROM venfit.llm_usage u JOIN venfit.task_run t ON t.task_run_id = u.task_run_id"
                                 + " WHERE u.tenant_id = :tenant AND u.status <> 'BLOCKED' AND "
                                 + (scope.requestId() == null
                                         ? "u.task_run_id = :id AND u.purchase_request_id IS NULL"
@@ -341,7 +642,7 @@ class ModelUsage {
                 || metadata == null) {
             throw unavailable();
         }
-        return new Limits(perModel, total, seconds);
+        return new Limits(perModel, total, seconds, concurrent, maxInput);
     }
 
     private JsonNode config() {
@@ -384,6 +685,14 @@ class ModelUsage {
 
     private static ApiException unavailable() {
         return new ApiException(ErrorCode.POLICY_UNAVAILABLE, "모델 사용 한도가 설정되지 않아 부를 수 없습니다.");
+    }
+
+    private static ApiException notRunning() {
+        return new ApiException(ErrorCode.ACTION_NOT_ALLOWED, "진행 중인 실행이 아닙니다.");
+    }
+
+    private static ApiException invalid(List<String> fields) {
+        return new ApiException(ErrorCode.VALIDATION_FAILED, "입력값을 확인해 주세요.", fields);
     }
 
     private static ApiException notFound() {

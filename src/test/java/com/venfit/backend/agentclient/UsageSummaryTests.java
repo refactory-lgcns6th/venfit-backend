@@ -1,0 +1,110 @@
+package com.venfit.backend.agentclient;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.venfit.backend.common.ToolRun;
+import com.venfit.backend.rfq.RfqApiTest;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class UsageSummaryTests extends RfqApiTest {
+    private static final UUID REQUEST = UUID.fromString("10000000-0000-4000-8000-000000000001");
+
+    private static final String LIMITS =
+            """
+            {"perModel": {"sonnet": {"calls": 10, "tokens": 1000, "costUsd": "1.00"}, "haiku": {"calls": 4, "tokens": 5000, "costUsd": "2.00"}},
+             "totalCostUsd": "1.50", "recommendationTimeSec": 900, "concurrentCalls": 3, "maxInputTokensPerCall": 16000, "metadataCalls": 3}\
+            """;
+
+    @BeforeEach
+    void ready() {
+        jdbc.sql("DELETE FROM venfit.llm_usage").update();
+        jdbc.sql("DELETE FROM venfit.task_run").update();
+        limits(LIMITS);
+    }
+
+    @AfterEach
+    void clear() {
+        jdbc.sql("DELETE FROM venfit.app_config WHERE config_key = 'limits'").update();
+    }
+
+    @Test
+    void separatesReservedAndActualUsage() {
+        ToolRun run = run("RFQ_DRAFT");
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.llm_usage (tenant_id, task_run_id, purchase_request_id, judgment_name, agent, model_id, model_tier, model_policy_version, region, prompt_version, input_hash, status,
+                        input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, estimated_cost_usd, cost_usd)
+                        SELECT tenant_id, task_run_id, purchase_request_id, 'comparison', 'quotation', 'sonnet', 'MID', 1, 'local', '1', 'x', x.status,
+                        x.input, x.cache_read, x.cache_write, x.output, 0.10, x.cost
+                        FROM venfit.task_run CROSS JOIN (VALUES
+                         ('PASS',10,20,30,40,0.05), ('STARTED',400,0,0,200,null), ('BLOCKED',5,0,0,1,null)
+                        ) x(status,input,cache_read,cache_write,output,cost) WHERE task_run_id = ?
+                        """)
+                .param(run.taskRunId())
+                .update();
+        var data = read(path()).data();
+        var model = data.path("perModel").get(0);
+        assertThat(model.path("callCount").asInt()).isEqualTo(2);
+        assertThat(model.path("inputTokens").asInt()).isEqualTo(60);
+        assertThat(model.path("outputTokens").asInt()).isEqualTo(40);
+        assertThat(model.get("costUsd").isNull()).isTrue();
+        assertThat(data.get("totalCostUsd").isNull()).isTrue();
+        assertThat(data.path("limits").path("perModel").path("sonnet").path("calls").asInt())
+                .isEqualTo(10);
+        assertThat(data.path("metadataCalls").get(0).path("limit").asInt()).isEqualTo(3);
+        jdbc.sql(
+                        "UPDATE venfit.llm_usage SET status='PASS', input_tokens=5, output_tokens=10, cost_usd=0.02 WHERE task_run_id=? AND status='STARTED'")
+                .param(run.taskRunId())
+                .update();
+        var settled = read(path()).data();
+        assertThat(settled.path("totalCostUsd").decimalValue()).isEqualByComparingTo("0.07");
+        assertThat(settled.path("perModel").get(0).path("inputTokens").asInt()).isEqualTo(65);
+    }
+
+    @Test
+    void onlyCompletionOfTheSameTaskClearsTheStop() {
+        var stopped = run("RFQ_DRAFT");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET status='STOPPED', stop_reason='TOKEN_LIMIT', ended_at=now() - interval '1 minute' WHERE task_run_id=?")
+                .param(stopped.taskRunId())
+                .update();
+        complete(run("VENDOR_RECOMMEND"));
+        assertThat(read(path()).data().path("stopReason").asString()).isEqualTo("TOKEN_LIMIT");
+        complete(run("RFQ_DRAFT"));
+        assertThat(read(path()).data().path("stopped").asBoolean()).isFalse();
+    }
+
+    private void complete(ToolRun run) {
+        jdbc.sql("UPDATE venfit.task_run SET status='DONE', ended_at=now() WHERE task_run_id=?")
+                .param(run.taskRunId())
+                .update();
+    }
+
+    private static String path() {
+        return "/api/v1/purchase-requests/" + REQUEST + "/usage";
+    }
+
+    private void limits(String value) {
+        jdbc.sql(
+                        "INSERT INTO venfit.app_config (config_key, tenant_id, value) VALUES ('limits', '00000000-0000-4000-8000-0000000000c1', ?::jsonb) ON CONFLICT (config_key) DO UPDATE SET value = EXCLUDED.value")
+                .param(value)
+                .update();
+    }
+
+    private ToolRun run(String task) {
+        UUID id =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, purchase_request_id, purchase_request_line_id, actor, started_at)
+                                SELECT tenant_id, CASE WHEN ? = 'CHAT' THEN 'CHAT_TURN' ELSE 'USER_ACTION' END, gen_random_uuid()::text, ?, 'RUNNING', purchase_request_id, purchase_request_line_id, 'P20101', now()
+                                FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid RETURNING task_run_id
+                                """)
+                        .params(task, task, LINE)
+                        .query(UUID.class)
+                        .single();
+        return new ToolRun(id, task, "P20101");
+    }
+}

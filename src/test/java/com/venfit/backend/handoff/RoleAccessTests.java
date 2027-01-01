@@ -67,6 +67,9 @@ class RoleAccessTests extends TenantIsolationTests {
                             "GET /api/v1/purchase-requests/{purchaseRequestId}/audit-trail",
                             Set.of(Role.BUYER, Role.ADMIN, Role.OPERATOR)),
                     entry(
+                            "GET /api/v1/purchase-requests/{purchaseRequestId}/usage",
+                            Set.of(Role.BUYER, Role.ADMIN, Role.OPERATOR)),
+                    entry(
                             "POST /api/v1/mail-sends/{executionId}/reconcile",
                             Set.of(Role.BUYER, Role.ADMIN, Role.OPERATOR)),
                     entry(

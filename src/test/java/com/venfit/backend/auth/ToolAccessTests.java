@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.jayway.jsonpath.JsonPath;
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpServer;
+import com.venfit.backend.agentclient.StaleRecommendationRuns;
 import com.venfit.backend.common.ToolCallers;
 import com.venfit.backend.common.ToolRun;
 import jakarta.servlet.http.Cookie;
@@ -29,6 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.apache.catalina.connector.Connector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -102,6 +105,8 @@ class ToolAccessTests {
     @Autowired MockMvc mvc;
 
     @Autowired JdbcClient jdbc;
+
+    @Autowired StaleRecommendationRuns staleRuns;
 
     @Autowired LoginSessions sessions;
 
@@ -602,6 +607,82 @@ class ToolAccessTests {
                 .isEqualTo("STOPPEDTIME_LIMIT");
         // 끝난 실행으로 다른 도구는 쓸 수 없다
         refused(call(run), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void refusesCallbacksAndToolsAfterRecommendationTimeout() throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        jdbc.sql(
+                        """
+                        UPDATE venfit.task_run SET started_at = now() - interval '31 minutes'
+                        WHERE task_run_id = ?
+                        """)
+                .param(run)
+                .update();
+        staleRuns.expire();
+
+        rejected(
+                finish(run, run, "{\"status\":\"DONE\"}", "recommendation"),
+                403,
+                "ACTION_NOT_ALLOWED");
+        rejected(
+                finish(
+                        run,
+                        run,
+                        "{\"status\":\"FAILED\",\"reason\":\"FINISH_TIMEOUT\"}",
+                        "recommendation"),
+                403,
+                "ACTION_NOT_ALLOWED");
+        rejected(
+                mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/vendors/candidates")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", "recommendation")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .contentType("application/json")
+                                        .content("{}"))),
+                403,
+                "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void timeoutAndFinishAgreeOnOneOutcome() throws Exception {
+        jdbc.sql("DELETE FROM venfit.notification").update();
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P20101'").update();
+        jdbc.sql("UPDATE venfit.eval_run SET status = 'RANKING', completed_at = NULL").update();
+        UUID run = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        jdbc.sql(
+                        """
+                        UPDATE venfit.task_run SET started_at = now() - interval '31 minutes',
+                            payload = jsonb_build_object('evalRunId', (SELECT eval_run_id FROM venfit.eval_run))
+                        WHERE task_run_id = ?
+                        """)
+                .param(run)
+                .update();
+
+        var timeout = CompletableFuture.runAsync(staleRuns::expire);
+        var callback = finish(run, run, "{\"status\":\"DONE\"}", "recommendation");
+        timeout.get(10, TimeUnit.SECONDS);
+
+        int status = callback.andReturn().getResponse().getStatus();
+        assertThat(status).isIn(200, 403);
+        String expected = status == 200 ? "DONE" : "FAILED";
+        assertThat(
+                        jdbc.sql("SELECT status FROM venfit.task_run WHERE task_run_id = ?")
+                                .param(run)
+                                .query(String.class)
+                                .single())
+                .isEqualTo(expected);
+        assertThat(jdbc.sql("SELECT status FROM venfit.eval_run").query(String.class).single())
+                .isEqualTo(expected);
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT count(*) FROM venfit.notification WHERE kind = 'RECOMMEND_DONE'")
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(1);
     }
 
     /** 후보가 없어 T-13을 한 번도 부르지 않은 추천도 끝난다. */

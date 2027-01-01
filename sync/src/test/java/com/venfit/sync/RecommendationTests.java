@@ -47,6 +47,28 @@ class RecommendationTests {
     }
 
     @Test
+    void rejectsBadSchemaPathsAndDuplicateTypesWhenReadingTheManifest() {
+        String digest = "b".repeat(64);
+        String versioned = "schema/sample/" + digest + ".json";
+        for (String bad :
+                List.of(
+                        PAYLOAD.replace(
+                                "schema/sample.json", "schema/sample/" + "a".repeat(64) + ".json"),
+                        PAYLOAD.replace("schema/sample.json", "schema/other/" + digest + ".json"),
+                        PAYLOAD.replace("\"sample\"", "\"..\"")
+                                .replace("schema/sample.json", "schema/../" + digest + ".json"),
+                        PAYLOAD.replace(
+                                "\"schemas\":[",
+                                "\"schemas\":[{\"spec_type\":\"sample\",\"key\":\""
+                                        + versioned
+                                        + "\",\"sha256\":\""
+                                        + digest
+                                        + "\"},"))) {
+            assertThatThrownBy(() -> parse(bad)).hasMessageContaining("규격 파일 키");
+        }
+    }
+
+    @Test
     void waitsForAurora() {
         assertThat(
                         RecommendationPlan.next(parse(PAYLOAD), EMPTY, EMPTY, EMPTY, "fixture", 2)

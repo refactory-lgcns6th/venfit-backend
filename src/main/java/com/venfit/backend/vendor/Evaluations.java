@@ -30,7 +30,7 @@ class Evaluations {
     private static final int SHOWN_PER_ROUND = 5;
 
     /** evidence()가 공통 자료에 붙이는 항목 코드. 관측의 코드는 정해진 목록이 없어 보낸 근거에서 찾는다. */
-    private static final Set<String> ITEM_CODES =
+    static final Set<String> ITEM_CODES =
             Set.of(
                     "company_name",
                     "business_no",

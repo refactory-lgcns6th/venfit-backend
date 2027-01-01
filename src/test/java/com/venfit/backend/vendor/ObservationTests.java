@@ -126,72 +126,13 @@ class ObservationTests extends RfqApiTest {
                                 .single())
                 .isEqualTo("2026-12-01");
 
-        jdbc.sql(
-                        """
-                        INSERT INTO common_mirror.business_status
-                            (business_status_id, evidence_id, registration_no, status_name, checked_at)
-                        VALUES (373, 900000001, '0000001014', '계속사업자', now())
-                        """)
-                .update();
-        try {
-            var evaluation =
-                    Map.of(
-                            "status",
-                            "RECOMMENDABLE",
-                            "erpTradingStatus",
-                            "TRADABLE",
-                            "rank",
-                            1,
-                            "reason",
-                            "공정 가능",
-                            "reasonEvidenceIds",
-                            List.of(evidence),
-                            "specMatch",
-                            "VERIFIED",
-                            "itemMatch",
-                            Map.of(
-                                    "matchedSpecCount",
-                                    1,
-                                    "totalSpecCount",
-                                    1,
-                                    "matches",
-                                    List.of()),
-                            "judgments",
-                            List.of(
-                                    Map.of(
-                                            "criterionKey",
-                                            "capability",
-                                            "round",
-                                            "FIRST",
-                                            "isRequired",
-                                            true,
-                                            "verdict",
-                                            "MET",
-                                            "judgedBy",
-                                            "LLM",
-                                            "reason",
-                                            "공정 가능",
-                                            "appliesTo",
-                                            Map.of("siteRef", "42"),
-                                            "evidenceIds",
-                                            List.of(evidence))));
-            var request =
-                    put("/tools/v1/eval-runs/" + EVAL + "/vendors/1014")
-                            .header("X-Pr-Line-Id", LINE)
-                            .requestAttr(ToolRun.NAME, run)
-                            .contentType("application/json")
-                            .content(json.writeValueAsString(evaluation));
-            assertThat(call(request).status()).isEqualTo(200);
-            assertThat(
-                            jdbc.sql(
-                                            "SELECT evidence_ref FROM venfit.eval_evidence WHERE source_kind = 'CUSTOMER'")
-                                    .query(String.class)
-                                    .single())
-                    .isEqualTo("CUSTOMER:" + evidence + "@7");
-        } finally {
-            jdbc.sql("DELETE FROM common_mirror.business_status WHERE business_status_id = 373")
-                    .update();
-        }
+        evaluate("capability", evidence);
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT evidence_ref FROM venfit.eval_evidence WHERE source_kind = 'CUSTOMER'")
+                                .query(String.class)
+                                .single())
+                .isEqualTo("CUSTOMER:" + evidence + "@7");
     }
 
     @Test
@@ -214,14 +155,18 @@ class ObservationTests extends RfqApiTest {
     }
 
     @Test
-    void savesAndReadsProductSpecNameValueListAtVersionThree() {
+    void savedProductSpecListIsReadBackInMetaAndEvaluationDetails() {
         jdbc.sql("UPDATE venfit.eval_collect_item SET meta_code = 'product_spec'").update();
         var request = foundBody();
-        var specs = List.of(Map.of("name", "규격", "value", "25 mm"));
+        var specs =
+                List.of(
+                        Map.of("name", "소재", "value", "황동"),
+                        Map.of("name", "규격", "value", "25 mm"));
         request.put("metaCode", "product_spec");
         request.put("metaVersion", 3);
         request.put("value", specs);
-        assertThat(save(1014, key(), request).status()).isEqualTo(200);
+        Reply found = save(1014, key(), request);
+        assertThat(found.status()).isEqualTo(200);
         assertThat(count("vendor_meta WHERE meta_code = 'product_spec' AND meta_version = 3"))
                 .isEqualTo(1);
         var values =
@@ -231,6 +176,18 @@ class ObservationTests extends RfqApiTest {
         assertThat(values.size()).isEqualTo(1);
         assertThat(values.path(0).path("metaVersion").asInt()).isEqualTo(3);
         assertThat(values.path(0).path("value")).isEqualTo(json.valueToTree(specs));
+
+        jdbc.sql(
+                        """
+                        UPDATE venfit.eval_run SET criteria = '[{"key": "SPEC_1", "source": "PR_EXTRA", "meta_code": "product_spec",
+                            "importance": "REQUIRED", "value": {"specName": "규격", "value": 25, "unit": "mm"}}]'
+                        """)
+                .update();
+        evaluate("SPEC_1", found.data().path("evidenceId").asString());
+        var detail =
+                read("/api/v1/purchase-request-lines/" + LINE + "/recommendation/vendors/1014")
+                        .data();
+        assertThat(detail.at("/specMatches/0/vendorValue/rawValue").asString()).isEqualTo("25 mm");
     }
 
     @Test
@@ -538,6 +495,70 @@ class ObservationTests extends RfqApiTest {
         request.put("metaVersion", 7);
         request.put("value", "다른 값");
         assertThat(save(1014, key, request).code()).isEqualTo("IDEMPOTENCY_CONFLICT");
+    }
+
+    /** T-13: 저장한 근거로 조건 하나를 충족으로 판정한다 */
+    private void evaluate(String criterion, String evidence) {
+        jdbc.sql(
+                        """
+                        INSERT INTO common_mirror.business_status
+                            (business_status_id, evidence_id, registration_no, status_name, checked_at)
+                        VALUES (373, 900000001, '0000001014', '계속사업자', now())
+                        """)
+                .update();
+        try {
+            var evaluation =
+                    Map.of(
+                            "status",
+                            "RECOMMENDABLE",
+                            "erpTradingStatus",
+                            "TRADABLE",
+                            "rank",
+                            1,
+                            "reason",
+                            "공정 가능",
+                            "reasonEvidenceIds",
+                            List.of(evidence),
+                            "specMatch",
+                            "VERIFIED",
+                            "itemMatch",
+                            Map.of(
+                                    "matchedSpecCount",
+                                    1,
+                                    "totalSpecCount",
+                                    1,
+                                    "matches",
+                                    List.of()),
+                            "judgments",
+                            List.of(
+                                    Map.of(
+                                            "criterionKey",
+                                            criterion,
+                                            "round",
+                                            "FIRST",
+                                            "isRequired",
+                                            true,
+                                            "verdict",
+                                            "MET",
+                                            "judgedBy",
+                                            "LLM",
+                                            "reason",
+                                            "공정 가능",
+                                            "appliesTo",
+                                            Map.of("siteRef", "42"),
+                                            "evidenceIds",
+                                            List.of(evidence))));
+            var request =
+                    put("/tools/v1/eval-runs/" + EVAL + "/vendors/1014")
+                            .header("X-Pr-Line-Id", LINE)
+                            .requestAttr(ToolRun.NAME, run)
+                            .contentType("application/json")
+                            .content(json.writeValueAsString(evaluation));
+            assertThat(call(request).status()).isEqualTo(200);
+        } finally {
+            jdbc.sql("DELETE FROM common_mirror.business_status WHERE business_status_id = 373")
+                    .update();
+        }
     }
 
     private Map<String, Object> foundBody() {

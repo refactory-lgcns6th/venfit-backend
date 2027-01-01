@@ -97,9 +97,11 @@ class EvaluationDetails {
                             'specMatches', COALESCE((SELECT jsonb_agg(jsonb_build_object(
                                 'specName', s.name, 'requested', s.value,
                                 -- 같은 규격의 값이 여럿이면 무엇으로 판정했는지 알 수 없어 고르지 않는다
-                                'vendorValue', (SELECT jsonb_build_object('rawValue', min(u.item #>> '{value,value}')) FROM used_items u
-                                                WHERE u.eval_judgment_id = j.eval_judgment_id AND u.item #>> '{value,name}' = s.name
-                                                HAVING count(DISTINCT u.item #>> '{value,value}') = 1),
+                                'vendorValue', (SELECT jsonb_build_object('rawValue', min(v.spec ->> 'value')) FROM used_items u
+                                                -- 공용 자료의 규격은 객체 하나, 조사로 저장한 규격(T-30)은 목록이다
+                                                CROSS JOIN LATERAL jsonb_path_query(u.item, '$.value[*]') v (spec)
+                                                WHERE u.eval_judgment_id = j.eval_judgment_id AND v.spec ->> 'name' = s.name
+                                                HAVING count(DISTINCT v.spec ->> 'value') = 1),
                                 'result', CASE j.verdict WHEN 'MET' THEN 'MATCH' WHEN 'UNMET' THEN 'MISMATCH' ELSE 'UNKNOWN' END,
                                 'reviewRequired', COALESCE(j.verdict, 'UNKNOWN') = 'UNKNOWN'
                             ) ORDER BY s.n) FROM (SELECT *, COALESCE(value ->> 'specName', value ->> 'name') AS name FROM criteria

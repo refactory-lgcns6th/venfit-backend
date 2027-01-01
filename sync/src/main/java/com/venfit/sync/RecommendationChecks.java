@@ -19,20 +19,31 @@ final class RecommendationChecks {
         }
     }
 
-    static void graph(Manifest.Dataset graph, List<Manifest.Schema> schemas) {
-        Set<String> keys = new HashSet<>();
+    static void schemas(List<Manifest.Schema> schemas) {
+        Set<String> types = new HashSet<>();
         for (Manifest.Schema schema : schemas) {
             if (schema == null || schema.specType() == null || schema.specType().isBlank()) {
                 throw SyncException.central("규격 종류가 없다");
             }
             file(schema.key(), schema.sha256());
-            if (!schema.key().equals("schema/" + schema.specType() + ".json")
-                    || schema.specType().contains("/")
-                    || schema.specType().contains("\\")
-                    || !keys.add(schema.key())) {
+            String type = schema.specType();
+            String prefix = "schema/" + type;
+            boolean legacy = schema.key().equals(prefix + ".json");
+            boolean versioned =
+                    !type.equals(".")
+                            && !type.equals("..")
+                            && schema.key().equals(prefix + "/" + schema.sha256() + ".json");
+            if (type.contains("/")
+                    || type.contains("\\")
+                    || (!legacy && !versioned)
+                    || !types.add(type)) {
                 throw SyncException.central("규격 파일 키가 잘못됐거나 중복됐다");
             }
         }
+    }
+
+    static void graph(Manifest.Dataset graph) {
+        Set<String> keys = new HashSet<>();
         Manifest.Entry full = graph.full();
         if (full.labels() == null || full.relationshipTypes() == null) {
             throw SyncException.central("그래프 라벨 또는 관계 종류 목록이 없다");

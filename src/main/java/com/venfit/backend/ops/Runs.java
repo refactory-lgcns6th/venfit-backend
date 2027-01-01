@@ -164,9 +164,9 @@ class Runs {
                 jdbc.sql(
                                 """
                                 SELECT agent, judgment_name, model_id, region, is_fallback_model, failover_stage, count(*) AS call_count,
-                                       CASE WHEN count(*) = count(input_tokens) THEN sum(input_tokens) END AS input_tokens,
-                                       CASE WHEN count(*) = count(output_tokens) THEN sum(output_tokens) END AS output_tokens,
-                                       CASE WHEN count(*) = count(cost_usd) THEN sum(cost_usd) END AS cost_usd
+                                       CASE WHEN count(*) = count(input_tokens) FILTER (WHERE status <> 'STARTED') THEN sum(input_tokens) END AS input_tokens,
+                                       CASE WHEN count(*) = count(output_tokens) FILTER (WHERE status <> 'STARTED') THEN sum(output_tokens) END AS output_tokens,
+                                       CASE WHEN count(*) = count(cost_usd) FILTER (WHERE status <> 'STARTED') THEN sum(cost_usd) END AS cost_usd
                                 FROM venfit.llm_usage WHERE tenant_id = ? AND task_run_id = ? AND status <> 'BLOCKED'
                                 GROUP BY agent, judgment_name, model_id, region, is_fallback_model, failover_stage
                                 ORDER BY min(created_at), agent, judgment_name, model_id, region, is_fallback_model, failover_stage

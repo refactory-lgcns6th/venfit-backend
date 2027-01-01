@@ -1901,21 +1901,24 @@ class EvaluationTests extends RfqApiTest {
         assertThat(count("task_run WHERE task = 'RECOMMEND_MORE'")).isEqualTo(1);
     }
 
-    /** 남은 업체가 한 회차보다 많아도 키가 다른 두 번 누르기는 한 회차만 늘린다. */
+    /** 에이전트에 넘기지 않아 앞선 작업이 대기나 보류로 남아도 다음 업체를 볼 수 있다. 동시에 눌러도 회차가 겹치지 않는다. */
     @Test
-    void differentKeysAtTheSameTimeShowOneNextPage() {
+    void waitingNextPageTasksDoNotBlockTheNextRound() {
         finishWithEightVendors();
         jdbc.sql("UPDATE venfit.eval_candidate SET shown_round = NULL WHERE rank > 1").update();
-        var both = Stream.of(1, 2).map(i -> CompletableFuture.supplyAsync(() -> next())).toList();
-        var replies = both.stream().map(CompletableFuture::join).toList();
-        assertThat(replies).extracting(Reply::status).containsExactlyInAnyOrder(202, 409);
-        assertThat(replies).extracting(Reply::code).contains("RECOMMENDATION_IN_PROGRESS");
-        assertThat(rounds()).isEqualTo("7201:1,7202:2,7203:2,7204:2,7205:2,7206:2");
-        // 보류로 멈춘 작업은 이어서 할 것이라 아직 진행 중이다
+        assertThat(next().status()).isEqualTo(202);
         jdbc.sql(
                         "UPDATE venfit.task_run SET status = 'STOPPED', stop_reason = 'BUYER_HOLD' WHERE task = 'RECOMMEND_MORE'")
                 .update();
-        assertThat(next().code()).isEqualTo("RECOMMENDATION_IN_PROGRESS");
+        assertThat(next().data().path("shownRound").asInt()).isEqualTo(3);
+        assertThat(rounds()).isEqualTo("7201:1,7202:2,7203:2,7204:2,7205:2,7206:2,7207:3,1014:3");
+
+        jdbc.sql("UPDATE venfit.eval_candidate SET shown_round = NULL WHERE rank > 1").update();
+        jdbc.sql("UPDATE venfit.eval_run SET shown_rounds = 1").update();
+        var both = Stream.of(1, 2).map(i -> CompletableFuture.supplyAsync(() -> next())).toList();
+        assertThat(both.stream().map(f -> f.join().data().path("shownRound").asInt()).toList())
+                .containsExactlyInAnyOrder(2, 3);
+        assertThat(rounds()).isEqualTo("7201:1,7202:2,7203:2,7204:2,7205:2,7206:2,7207:3,1014:3");
     }
 
     @Test
@@ -1981,10 +1984,14 @@ class EvaluationTests extends RfqApiTest {
         login("P99999", Role.BUYER);
         assertThat(next().status()).isEqualTo(404);
         login("P20101", Role.BUYER);
+        assertThat(shownRun().path("hasMore").asBoolean()).isTrue();
         jdbc.sql("UPDATE venfit.eval_run SET status = 'RANKING'").update();
         assertThat(next().code()).isEqualTo("RECOMMENDATION_IN_PROGRESS");
-        jdbc.sql("UPDATE venfit.eval_run SET status = 'FAILED'").update();
-        assertNoMore(next());
+        for (String status : List.of("FAILED", "STOPPED")) {
+            jdbc.sql("UPDATE venfit.eval_run SET status = ?").param(status).update();
+            assertNoMore(next());
+            assertThat(shownRun().path("hasMore").asBoolean()).isFalse();
+        }
         assertThat(count("eval_candidate WHERE shown_round = 1")).isEqualTo(5);
         assertThat(count("eval_candidate WHERE shown_round IS NULL AND status = 'RECOMMENDABLE'"))
                 .isEqualTo(3);

@@ -221,7 +221,8 @@ class Recommendations {
                         SELECT r.mirror_version, jsonb_build_object(
                             'evalRunId', r.eval_run_id, 'trigger', r.trigger, 'status', r.status, 'result', r.result,
                             'noneReason', r.none_reason, 'shownRounds', r.shown_rounds, 'fallbackAckAt', to_char(r.fallback_ack_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-                            'hasMore', EXISTS (SELECT 1 FROM candidates c WHERE c.status = 'RECOMMENDABLE' AND c.shown_round IS NULL),
+                            'hasMore', (r.status NOT IN ('DONE', 'FAILED', 'STOPPED') OR r.status = 'DONE' AND r.result IS NOT DISTINCT FROM 'RECOMMENDED')
+                                AND EXISTS (SELECT 1 FROM candidates c WHERE c.status = 'RECOMMENDABLE' AND c.shown_round IS NULL),
                             'isFallbackModel', %s,
                             'criteria', COALESCE((SELECT jsonb_agg(jsonb_build_object(
                                 'criterionKey', key, 'criterionSource', source, 'isRequired', required, 'value', value, 'text', text,
@@ -418,8 +419,8 @@ class Recommendations {
     }
 
     /**
-     * U-043. 끝난 평가에서 아직 보여 주지 않은 다음 업체를 보여 주고 에이전트에 알린다. 새 평가는 만들지 않는다. 비어 있으면 더 보여 줄 업체가 없다. 그때도
-     * 영업 상태로 제외한 결과는 저장돼야 해서 예외로 되돌리지 않는다.
+     * U-043. 끝난 평가에서 아직 보여 주지 않은 다음 업체를 보여 주고 에이전트에 알린다. 새 평가는 만들지 않는다. 회차는 여기서 정해지므로 앞선
+     * RECOMMEND_MORE가 남아 있어도 받는다. 비어 있으면 더 보여 줄 업체가 없다. 그때도 영업 상태로 제외한 결과는 저장돼야 해서 예외로 되돌리지 않는다.
      */
     @Transactional
     Optional<NextPageStarted> nextPage(UUID lineId, String key, UUID evalRunId) {
@@ -441,7 +442,7 @@ class Recommendations {
                         .query(Boolean.class)
                         .optional()
                         .orElseThrow(RfqLines::notFound);
-        if (inProgress(lineId) || nextPageInProgress(evalRunId)) {
+        if (inProgress(lineId)) {
             throw stillInProgress();
         }
         if (!recommended) {
@@ -463,19 +464,6 @@ class Recommendations {
                                                         "shownRound",
                                                         round))),
                                 round));
-    }
-
-    /** 앞선 추가 후보 작업이 남아 있는지. 평가는 이미 끝나 있어 작업으로 본다. 키가 다른 두 번 누르기에 회차가 두 번 늘지 않게 한다. */
-    private boolean nextPageInProgress(UUID evalRunId) {
-        return jdbc.sql(
-                        """
-                        SELECT EXISTS (SELECT 1 FROM venfit.task_run
-                                       WHERE tenant_id = ? AND task = 'RECOMMEND_MORE' AND payload ->> 'evalRunId' = ?
-                                         AND (status IN ('PENDING', 'RUNNING') OR (status = 'STOPPED' AND stop_reason = 'BUYER_HOLD')))\
-                        """)
-                .params(access.tenantId(), evalRunId.toString())
-                .query(Boolean.class)
-                .single();
     }
 
     private Optional<NextPageStarted> nextPageStarted(UUID lineId, String key, UUID evalRunId) {

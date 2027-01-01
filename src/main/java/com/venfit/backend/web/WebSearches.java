@@ -5,11 +5,9 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.rfq.Replies;
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.util.List;
-import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -24,6 +22,12 @@ import tools.jackson.databind.json.JsonMapper;
 class WebSearches {
 
     private static final Logger log = LoggerFactory.getLogger(WebSearches.class);
+
+    /** http(s) 절대 주소와 그 호스트. java.net.URI는 공백이나 한글 도메인이 든 정상 주소를 읽지 못한다. */
+    private static final Pattern ADDRESS =
+            Pattern.compile(
+                    "https?://(?:[^/?#]*@)?([\\p{L}\\p{M}\\p{N}._-]+|\\[[0-9a-f:.]+])(?::\\d*)?(?:[/?#].*)?",
+                    Pattern.CASE_INSENSITIVE);
 
     record Found(List<Hit> results) {}
 
@@ -58,11 +62,7 @@ class WebSearches {
                     "웹 검색: task_run_id={}, result=OK, count={}, hosts={}",
                     taskRunId,
                     found.results().size(),
-                    found.results().stream()
-                            .map(hit -> host(hit.url()))
-                            .filter(Objects::nonNull)
-                            .distinct()
-                            .toList());
+                    found.results().stream().map(hit -> host(hit.url())).distinct().toList());
             return found;
         } catch (ApiException e) {
             log.warn("웹 검색: task_run_id={}, result={}", taskRunId, e.code());
@@ -98,7 +98,7 @@ class WebSearches {
                 throw unavailable();
             }
             return answer.data().results().stream()
-                    .filter(hit -> hit == null || !blank(hit.url()))
+                    .filter(hit -> hit == null || host(hit.url()) != null)
                     .map(WebSearches::hit)
                     .toList();
         } catch (RestClientResponseException e) {
@@ -127,11 +127,8 @@ class WebSearches {
     }
 
     private static String host(String url) {
-        try {
-            return new URI(url).getHost();
-        } catch (URISyntaxException e) {
-            return null;
-        }
+        var address = ADDRESS.matcher(url == null ? "" : url);
+        return address.matches() ? address.group(1) : null;
     }
 
     private static ApiException unavailable() {

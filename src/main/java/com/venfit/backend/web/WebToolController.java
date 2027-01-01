@@ -6,6 +6,8 @@ import com.venfit.backend.common.ToolCallers.Agent;
 import com.venfit.backend.common.ToolRun;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.UUID;
@@ -29,7 +31,16 @@ class WebToolController {
         this.pages = pages;
     }
 
-    record Search(@NotBlank @Size(max = 200) String query, List<@NotBlank String> domainHints) {}
+    /** domainHints는 도메인만 받는다. 한글 도메인도 된다. */
+    record Search(
+            @NotBlank @Size(max = 200) String query,
+            List<
+                            @NotNull
+                            @Pattern(
+                                    regexp =
+                                            "([\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}-]*+\\.)++\\p{L}[\\p{L}\\p{M}\\p{N}-]*+")
+                            String>
+                    domainHints) {}
 
     /** T-11 */
     @ToolCallers(value = Agent.METADATA, systemTasks = "VENDOR_RECOMMEND")

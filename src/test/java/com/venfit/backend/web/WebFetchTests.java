@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +26,8 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -263,6 +266,81 @@ class WebFetchTests extends RfqApiTest {
                 .contains(run.toString(), "maker.example", "shop.example")
                 .doesNotContain("secretq", "비밀");
         assertThat(count("search_log")).isZero();
+    }
+
+    /** 쓸 수 없는 주소는 그 결과만 뺀다. 공백이나 한글이 든 주소는 남긴다. */
+    @Test
+    void onlyAbsoluteWebAddressesAreGiven(CapturedOutput output) {
+        var usable =
+                List.of(
+                        "https://maker.example/제품 소개?q=베어링 6204|a",
+                        "HTTP://한글회사.한국:8080",
+                        "https://id:secretpw@shop.example#top",
+                        "http://[2001:db8::1]/a");
+        var unusable =
+                List.of(
+                        "/about",
+                        "maker.example/about",
+                        "//maker.example/about",
+                        "https:///about",
+                        "https://",
+                        "https://?q=1",
+                        "https://a b.example/",
+                        "ftp://maker.example/a",
+                        "javascript:alert(1)",
+                        "mailto:a@maker.example");
+        found(
+                Stream.concat(unusable.stream(), usable.stream())
+                        .map(url -> json.writeValueAsString(Map.of("url", url, "snippet", "요약")))
+                        .collect(Collectors.joining(",")));
+        Reply reply = search(run, Map.of("query", "베어링"));
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(reply.data().path("results").findValuesAsString("url")).isEqualTo(usable);
+        assertThat(output)
+                .contains("maker.example, 한글회사.한국, shop.example, [2001:db8::1]")
+                .doesNotContain("secretpw");
+    }
+
+    @Test
+    void domainHintsAreDomainsOnly() {
+        found("");
+        for (String hint :
+                List.of(
+                        "",
+                        "https://maker.example",
+                        "maker.example/about",
+                        "maker.example:443",
+                        "maker .example",
+                        "maker.example ",
+                        "maker..example",
+                        "maker",
+                        "127.0.0.1",
+                        "a.".repeat(50_000))) {
+            Reply reply = search(run, Map.of("query", "베어링", "domainHints", List.of(hint)));
+            assertThat(reply.code()).as(hint).isEqualTo("VALIDATION_FAILED");
+        }
+        assertThat(
+                        search(
+                                        run,
+                                        Map.of(
+                                                "query",
+                                                "베어링",
+                                                "domainHints",
+                                                Arrays.asList((String) null)))
+                                .code())
+                .isEqualTo("VALIDATION_FAILED");
+        assertThat(SEARCHED).hasValue(0);
+        assertThat(searches(run)).isNull();
+
+        var hints =
+                List.of(
+                        "maker.example",
+                        "www.my-shop.co.kr",
+                        "한글회사.한국",
+                        "xn--3e0b707e.xn--3e0b707e");
+        assertThat(search(run, Map.of("query", "베어링", "domainHints", hints)).status())
+                .isEqualTo(200);
+        assertThat(json.readTree(asked).path("domainHints")).isEqualTo(json.valueToTree(hints));
     }
 
     @Test

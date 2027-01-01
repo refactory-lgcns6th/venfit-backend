@@ -9,6 +9,8 @@ import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class UsageSummaryTests extends RfqApiTest {
     private static final UUID REQUEST = UUID.fromString("10000000-0000-4000-8000-000000000001");
@@ -110,35 +112,22 @@ class UsageSummaryTests extends RfqApiTest {
         assertThat(read(path()).data().path("stopped").asBoolean()).isFalse();
     }
 
-    @Test
-    void stopsAreSpecificToTheVendorOrQuoteDocument() {
-        assertSeparateTargets(
-                "REMINDER_DRAFT",
-                """
-                {"rfqVendorIds":["A"]}\
-                """,
-                """
-                {"rfqVendorIds":["B"]}\
-                """);
-        assertSeparateTargets(
-                "QUOTE_EXTRACT",
-                """
-                {"quoteId":"Q","rawDocId":"A"}\
-                """,
-                """
-                {"quoteId":"Q","rawDocId":"B"}\
-                """);
-        assertSeparateTargets(
-                "QUOTE_EXTRACT",
-                """
-                {"quoteId":"Q","rawDocId":"A"}\
-                """,
-                """
-                {"quoteId":"R","rawDocId":"A"}\
-                """);
-    }
-
-    private void assertSeparateTargets(String task, String first, String other) {
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "REMINDER_DRAFT | {\"rfqVendorIds\":[\"A\"]} | {\"rfqVendorIds\":[\"B\"]}",
+                "NOTICE_DRAFT | {\"rfqVendorIds\":[\"A\",\"B\"]} | {\"rfqVendorIds\":[\"B\"]}",
+                "REINQUIRY_DRAFT | {\"rfqVendorId\":\"A\"} | {\"rfqVendorId\":\"B\"}",
+                "RFQ_DRAFT | {\"rfqVendorIds\":[\"A\"]} | {\"rfqVendorIds\":[\"B\"]}",
+                "NEGO_TARGET | {\"rfqVendorIds\":[\"A\"]} | {\"rfqVendorIds\":[\"B\"]}",
+                "NEGOTIATION_DRAFT | {\"draftId\":\"A\"} | {\"draftId\":\"B\"}",
+                "LEGAL_REVIEW | {\"draftId\":\"A\",\"versionNo\":1} | {\"draftId\":\"A\",\"versionNo\":2}",
+                "QUOTE_COMPARE | {\"quoteId\":\"A\"} | {\"quoteId\":\"B\"}",
+                "QUOTE_EXTRACT | {\"quoteId\":\"Q\",\"rawDocId\":\"A\"} | {\"quoteId\":\"Q\",\"rawDocId\":\"B\"}",
+                "QUOTE_EXTRACT | {\"quoteId\":\"Q\",\"rawDocId\":\"A\"} | {\"quoteId\":\"R\",\"rawDocId\":\"A\"}"
+            })
+    void onlyCompletingTheSameTargetClearsTheStop(String task, String first, String other) {
         var stopped = run(task);
         jdbc.sql(
                         "UPDATE venfit.task_run SET payload=?::jsonb, status='STOPPED', stop_reason='TIME_LIMIT', ended_at=now() WHERE task_run_id=?")

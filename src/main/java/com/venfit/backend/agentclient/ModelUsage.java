@@ -179,10 +179,18 @@ class ModelUsage {
                         WITH runs AS (
                         SELECT t.purchase_request_line_id, replace(t.task, 'RECOMMEND_RERUN', 'VENDOR_RECOMMEND') AS task,
                                CASE t.task
-                                   WHEN 'REMINDER_DRAFT' THEN t.payload -> 'rfqVendorIds'
+                                   WHEN 'REINQUIRY_DRAFT' THEN t.payload -> 'rfqVendorId'
+                                   WHEN 'NEGOTIATION_DRAFT' THEN t.payload -> 'draftId'
+                                   WHEN 'LEGAL_REVIEW' THEN jsonb_build_array(t.payload -> 'draftId', t.payload -> 'versionNo')
+                                   WHEN 'QUOTE_COMPARE' THEN t.payload -> 'quoteId'
                                    WHEN 'QUOTE_EXTRACT' THEN jsonb_build_array(t.payload -> 'quoteId', t.payload -> 'rawDocId')
+                                   ELSE vendor.id
                                END AS target, t.status, t.stop_reason, t.ended_at, t.task_run_id
                         FROM venfit.task_run t
+                        -- 여러 업체를 한 번에 요청해도 중단 해제는 완료한 업체에만 적용한다.
+                        LEFT JOIN LATERAL jsonb_array_elements(
+                            CASE WHEN t.task IN ('REMINDER_DRAFT', 'NOTICE_DRAFT', 'RFQ_DRAFT', 'NEGO_TARGET')
+                                THEN t.payload -> 'rfqVendorIds' END) vendor(id) ON true
                         WHERE t.tenant_id = :tenant AND t.ended_at IS NOT NULL
                           AND (t.purchase_request_id = :request
                                OR t.purchase_request_line_id IN (SELECT l.purchase_request_line_id FROM venfit.purchase_request_line l WHERE l.purchase_request_id = :request))

@@ -118,6 +118,9 @@ record Manifest(
         if (!ok) {
             throw SyncException.central("배포 목록의 버전이 이어지지 않는다");
         }
+        if (schemas != null) {
+            RecommendationChecks.schemas(schemas);
+        }
     }
 
     static PublicKey publicKey(String pem) {

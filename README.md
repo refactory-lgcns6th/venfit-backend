@@ -177,6 +177,7 @@ docker stop venfit-neo4j-test
 | `AGENT_API_URL` | 에이전트 주소(`/agent/v1` 없이). 없으면 앱은 뜨고 채팅만 503이다. `AGENT_RUNS_ENABLED=true`면 없을 때 앱이 뜨지 않는다 |
 | `AGENT_API_TOKEN_FILE` | 마운트된 서비스 계정 토큰 경로. 부를 때마다 다시 읽는다 |
 | `AGENT_RUN_TASKS` | `AGENT_RUNS_ENABLED=true`일 때 넘길 작업 이름(쉼표 구분, 예: `QUOTE_COMPARE`). 비우면 `RECOMMEND_MORE`를 뺀 모든 작업을 넘기고, 모르는 이름이 있으면 앱이 뜨지 않는다 |
+| `AGENT_RECOMMENDATION_TIMEOUT_MINUTES` | 추천·재추천·근거 보강이 시작된 뒤 종료 알림을 기다리는 시간(분). 기본값은 30이며 양의 정수만 받는다. 에이전트 작업 전달을 꺼도 마감은 계속한다 |
 
 - `bootTestRun`에서는 `AGENT_API_URL`이 없으면 시험 코드의 `MockAgent`가 답한다. 운영 이미지에는 들어가지 않는다.
 - 같은 `clientMessageId`를 다시 받으면 저장한 답변을 보낸다. 실패한 실행만 같은 `taskRunId`로 다시 시작한다.

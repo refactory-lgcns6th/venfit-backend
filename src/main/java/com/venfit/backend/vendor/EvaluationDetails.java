@@ -53,7 +53,9 @@ class EvaluationDetails {
                                 CASE WHEN jsonb_typeof(r.criteria) = 'array' THEN r.criteria ELSE '[]'::jsonb END
                             ) WITH ORDINALITY x (c, n)
                         ), candidate AS (
-                            SELECT c.* FROM run r JOIN venfit.eval_candidate c USING (tenant_id, eval_run_id) WHERE c.vendor_id = :vendor
+                            SELECT c.*, CASE WHEN jsonb_typeof(c.item_match -> 'matches') = 'array'
+                                            THEN c.item_match #> '{matches,0}' END AS matched_item
+                            FROM run r JOIN venfit.eval_candidate c USING (tenant_id, eval_run_id) WHERE c.vendor_id = :vendor
                         ), judgments AS (
                             SELECT j.*, t.source, t.meta_code
                             FROM venfit.eval_judgment j JOIN candidate c USING (tenant_id, eval_candidate_id)
@@ -84,8 +86,14 @@ class EvaluationDetails {
                             'erpTradingStatus', c.erp_trading_status,
                             'isRefreshing', EXISTS (SELECT 1 FROM venfit.vendor_refresh_lock k
                                                     WHERE k.tenant_id = :tenant AND k.vendor_id = :vendor AND k.is_updating AND k.lease_until > now()),
-                            -- shortcut: 업체의 원문 표현과 품목 연결은 T-13의 matches 형식이 정해지지 않아 넣지 않는다. 정해지면 저장된 matches에서 읽는다
-                            'itemMatch', (SELECT jsonb_build_object('internalName', item_name) FROM venfit.purchase_request_line WHERE purchase_request_line_id = :line),
+                            'itemMatch', (SELECT jsonb_build_object('internalName', item_name) FROM venfit.purchase_request_line WHERE purchase_request_line_id = :line)
+                                || CASE WHEN jsonb_typeof(c.matched_item -> 'rawName') = 'string'
+                                             AND c.matched_item ->> 'rawName' ~ '[^[:space:]]'
+                                        THEN jsonb_strip_nulls(jsonb_build_object(
+                                            'vendorRaw', c.matched_item -> 'rawName',
+                                            'listingItemId', CASE WHEN jsonb_typeof(c.matched_item -> 'itemId') = 'number' THEN c.matched_item -> 'itemId' END,
+                                            'termId', CASE WHEN jsonb_typeof(c.matched_item -> 'termId') = 'string' THEN c.matched_item -> 'termId' END))
+                                        ELSE '{}'::jsonb END,
                             'specMatches', COALESCE((SELECT jsonb_agg(jsonb_build_object(
                                 'specName', s.name, 'requested', s.value,
                                 -- 같은 규격의 값이 여럿이면 무엇으로 판정했는지 알 수 없어 고르지 않는다

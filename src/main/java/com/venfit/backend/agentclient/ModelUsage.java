@@ -321,10 +321,12 @@ class ModelUsage {
                 || estimatedTokens > limit.tokens() - used.tokens()) {
             return "TOKEN_LIMIT";
         }
-        if (used.costUsd().add(estimate).compareTo(limit.costUsd()) > 0) {
+        if (used.costUsd().compareTo(limit.costUsd()) >= 0
+                || used.costUsd().add(estimate).compareTo(limit.costUsd()) > 0) {
             return "COST_LIMIT";
         }
-        if (total.add(estimate).compareTo(limits.totalCostUsd()) > 0) {
+        if (total.compareTo(limits.totalCostUsd()) >= 0
+                || total.add(estimate).compareTo(limits.totalCostUsd()) > 0) {
             return "PR_BUDGET";
         }
         return seconds >= limits.recommendationTimeSec() ? "TIME_LIMIT" : null;

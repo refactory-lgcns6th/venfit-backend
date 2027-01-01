@@ -88,6 +88,16 @@ class ModelUsageTests extends RfqApiTest {
         assertThat(summary.path("stopReason").asString()).isEqualTo(reason);
     }
 
+    @ParameterizedTest
+    @CsvSource({"sonnet, 1.00, COST_LIMIT", "haiku, 1.50, PR_BUDGET"})
+    void blocksZeroEstimateAfterSpendingTheExactBudget(String model, String cost, String reason) {
+        reserve(run("RFQ_DRAFT"), model, cost);
+        ToolRun next = run("VENDOR_RECOMMEND");
+        assertThat(refused(next, "sonnet", "0")).isEqualTo(ErrorCode.USAGE_LIMIT_REACHED);
+        assertThat(state(next)).isEqualTo("STOPPED/" + reason);
+        assertThat(rows()).isEqualTo(1);
+    }
+
     /** 추천 시간은 추천 작업에만 적용한다. */
     @Test
     void recommendationTimeDoesNotStopOtherTasks() {

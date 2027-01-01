@@ -2,6 +2,7 @@ package com.venfit.backend.vendor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
@@ -1776,6 +1777,105 @@ class EvaluationTests extends RfqApiTest {
         saved(1014, with("reasonEvidenceIds", List.of(id)));
         assertThat(savedRefs()).startsWith("CUSTOMER:" + id + "@1#");
         assertThat(count("eval_evidence WHERE source_kind = 'CUSTOMER'")).isEqualTo(2);
+    }
+
+    @Test
+    void rerunRecommendationReturnsEvidenceIdsThatCanBeSavedAgain() {
+        assertThat(local(value("SELECT tenant_id FROM venfit.eval_run"), 1014, null))
+                .isEqualTo(200);
+        String localId = value("SELECT evidence_id FROM venfit.vendor_meta");
+        var matches = List.of(Map.of("itemId", 7200, "rawName", "시험 상품"));
+        var body = with("reasonEvidenceIds", List.of(localId, "7200"));
+        body.put(
+                "itemMatch",
+                Map.of("matchedSpecCount", 2, "totalSpecCount", 3, "matches", matches));
+        saved(1014, body);
+        jdbc.sql("UPDATE venfit.vendor_meta SET value = '\"새 값\"'").update();
+        saved(1014, body);
+        assertThat(savedRefs())
+                .startsWith("CUSTOMER:" + localId + "@1#")
+                .contains(",BASE:7200@101/");
+
+        String line = "/purchase-request-lines/" + LINE;
+        String recommendation = line + "/recommendation";
+        assertThat(toolRecommendation(recommendation, run, null))
+                .isEqualTo(read("/api/v1" + recommendation + "?evalRunId=" + EVAL).data());
+        assertThat(finish().status()).isEqualTo(200);
+        var started =
+                write(
+                        "/api/v1" + recommendation + "/rerun",
+                        key(),
+                        Map.of(
+                                "conditions",
+                                List.of(Map.of("text", "추가 조건", "isRequired", false))));
+        assertThat(started.status()).isEqualTo(202);
+        String eval = started.data().path("evalRunId").asString();
+        UUID task = UUID.fromString(started.data().path("taskRunId").asString());
+        var rerun = new ToolRun(task, "RECOMMEND_RERUN", "P20101");
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET status = 'RUNNING', started_at = now() WHERE task_run_id = ?")
+                .param(task)
+                .update();
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.eval_candidate (tenant_id, eval_run_id, vendor_id, status, spec_match, is_existing_supplier)
+                        SELECT tenant_id, eval_run_id, 7201, 'ELIGIBLE', 'PENDING', false FROM venfit.eval_run WHERE eval_run_id = ?::uuid
+                        """)
+                .param(eval)
+                .update();
+
+        var copied =
+                toolRecommendation(recommendation, rerun, null).path("runs").get(0).path("vendors");
+        assertThat(copied).hasSize(1);
+        assertThat(copied.get(0).path("status").asString()).isEqualTo("ELIGIBLE");
+        assertThat(copied.get(0).path("bizStatus").asString()).isEqualTo("계속사업자");
+        assertThat(copied.get(0).path("itemMatch").path("matches"))
+                .isEqualTo(json.readTree(json.writeValueAsString(matches)));
+        var ids = copied.get(0).path("reasonEvidenceIds");
+        assertThat(ids.valueStream().map(JsonNode::asString)).containsExactly(localId, "7200");
+        body.put("reasonEvidenceIds", ids);
+        body.put("judgments", List.of());
+        var saved = save(rerun, eval, 1014, body);
+        assertThat(saved.status()).as(saved.body().toString()).isEqualTo(200);
+        assertThat(saved.data().path("evalCandidateId"))
+                .isEqualTo(copied.get(0).path("evalCandidateId"));
+
+        var shown =
+                toolRecommendation(recommendation, rerun, eval).path("runs").get(0).path("vendors");
+        assertThat(shown).hasSize(1);
+        assertThat(shown.get(0).path("rank").asInt()).isEqualTo(1);
+        assertThat(shown.get(0).path("reasonEvidenceIds")).isEqualTo(ids);
+        var screen = read("/api/v1" + recommendation + "?evalRunId=" + eval).data();
+        assertThat(toolRecommendation(recommendation, new ToolRun(task, "CHAT", "P20101"), eval))
+                .isEqualTo(screen);
+        assertThat(read("/api/v1" + line).data().path("recommendation")).isEqualTo(screen);
+        var ordinaryVendor = screen.path("runs").get(0).path("vendors").get(0);
+        for (String field :
+                List.of("businessRegNo", "bizStatus", "itemMatch", "reasonEvidenceIds")) {
+            assertThat(ordinaryVendor.has(field)).as(field).isFalse();
+        }
+
+        // 순위 없이 저장한 업체는 재개한 뒤에도 다시 받는다
+        body.remove("rank");
+        for (var status : List.of("ELIGIBLE", "CANDIDATE")) {
+            body.put("status", status);
+            assertThat(save(rerun, eval, 1014, body).status()).isEqualTo(200);
+            var unranked =
+                    toolRecommendation(recommendation, rerun, eval)
+                            .path("runs")
+                            .get(0)
+                            .path("vendors");
+            assertThat(unranked.findValuesAsString("vendorId")).containsExactly("1014");
+        }
+    }
+
+    private JsonNode toolRecommendation(String path, ToolRun by, String evalRunId) {
+        var request =
+                get("/tools/v1" + path).header("X-Pr-Line-Id", LINE).requestAttr(ToolRun.NAME, by);
+        var response =
+                call(evalRunId == null ? request : request.queryParam("evalRunId", evalRunId));
+        assertThat(response.status()).as(response.body().toString()).isEqualTo(200);
+        return response.data();
     }
 
     @Test

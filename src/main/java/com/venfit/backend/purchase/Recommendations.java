@@ -96,14 +96,14 @@ class Recommendations {
     @Transactional
     Recommendation read(UUID lineId, UUID evalRunId) {
         lines.owned(lineId);
-        return find(lineId, evalRunId, true);
+        return find(lineId, evalRunId, true, false);
     }
 
     /** U-022는 앞선 실행 없이 최신 실행만 보여 준다. */
     @Transactional
     Recommendation latest(UUID lineId) {
         lines.owned(lineId);
-        return find(lineId, null, false);
+        return find(lineId, null, false, false);
     }
 
     /** T-28. 추천과 재추천 작업은 누가 시작했든 작업에 연결된 평가만 읽는다. */
@@ -133,13 +133,14 @@ class Recommendations {
                             .optional()
                             .orElseThrow(RfqLines::notFound);
         }
-        return find(lineId, evalRunId, true);
+        return find(lineId, evalRunId, true, "RECOMMEND_RERUN".equals(run.task()));
     }
 
-    private Recommendation find(UUID lineId, UUID evalRunId, boolean withPrevious) {
+    private Recommendation find(
+            UUID lineId, UUID evalRunId, boolean withPrevious, boolean rerunTool) {
         var runs =
                 runIds(lineId, evalRunId, withPrevious && evalRunId == null).stream()
-                        .map(this::run)
+                        .map(id -> run(id, rerunTool))
                         .toList();
         if (evalRunId != null && runs.isEmpty()) {
             throw RfqLines.notFound();
@@ -177,7 +178,7 @@ class Recommendations {
                 .list();
     }
 
-    private Run run(UUID evalRunId) {
+    private Run run(UUID evalRunId, boolean rerunTool) {
         return jdbc.sql(
                         """
                         WITH run AS (
@@ -213,10 +214,13 @@ class Recommendations {
                             FROM candidates c WHERE c.exclusion_reason IS NOT NULL
                         ), counts AS (
                             SELECT reason, count(*) AS count FROM exclusions GROUP BY reason
-                        ), shown AS (
+                        ), visible AS (
                             SELECT c.*, v.vendor_name
                             FROM candidates c LEFT JOIN common_mirror.vendor v USING (vendor_id)
                             WHERE c.status = 'RECOMMENDABLE' AND c.shown_round IS NOT NULL
+                               -- 복사는 실행을 만드는 트랜잭션에서 하므로 생성 시각이 같다. T-13이 새로 더한 업체는 다르다
+                               OR (:rerun AND c.status IN ('CANDIDATE', 'ELIGIBLE') AND c.rank IS NULL
+                                   AND c.created_at = (SELECT created_at FROM run))
                         )
                         SELECT r.mirror_version, jsonb_build_object(
                             'evalRunId', r.eval_run_id, 'trigger', r.trigger, 'status', r.status, 'result', r.result,
@@ -241,12 +245,27 @@ class Recommendations {
                                     'criterionKey', j.criterion_key, 'criterionSource', j.source, 'isRequired', j.required,
                                     'verdict', j.verdict, 'reason', j.reason, 'unknownReason', j.unknown_reason, 'appliesTo', j.applies_to
                                 ) ORDER BY j.criterion_key) FROM judgments j WHERE j.eval_candidate_id = c.eval_candidate_id), '[]'::jsonb)
-                            ) ORDER BY c.shown_round, c.rank, c.vendor_id) FROM shown c), '[]'::jsonb)
+                            ) || CASE WHEN :rerun THEN
+                                jsonb_strip_nulls(jsonb_build_object('businessRegNo', c.business_reg_no)) ||
+                                jsonb_build_object('bizStatus', c.biz_status, 'itemMatch', jsonb_build_object('matches',
+                                    CASE WHEN jsonb_typeof(c.item_match -> 'matches') = 'array' THEN
+                                        jsonb_path_query_array(c.item_match -> 'matches',
+                                            '$[*] ? (@.itemId.type() == "number" && @.rawName.type() == "string")')
+                                    ELSE '[]'::jsonb END),
+                                    'reasonEvidenceIds', COALESCE((
+                                        SELECT jsonb_agg(m.parts[1] ORDER BY x.n)
+                                        FROM unnest(c.reason_evidence_ids) WITH ORDINALITY x(ref, n)
+                                        JOIN venfit.eval_evidence e ON e.tenant_id = c.tenant_id
+                                            AND e.eval_candidate_id = c.eval_candidate_id AND e.evidence_ref = x.ref
+                                        CROSS JOIN LATERAL regexp_matches(e.evidence_ref, '^(?:BASE|CUSTOMER):([^@]+)@') m(parts)
+                                    ), '[]'::jsonb))
+                            ELSE '{}'::jsonb END ORDER BY c.shown_round, c.rank, c.vendor_id) FROM visible c), '[]'::jsonb)
                         )::text AS result FROM run r
                         """
                                 .formatted(RfqTargets.FALLBACK_RANKED))
                 .param("tenant", access.tenantId())
                 .param("run", evalRunId)
+                .param("rerun", rerunTool)
                 .query((rs, i) ->
                         new Run(
                                 json.readTree(rs.getString("result")),

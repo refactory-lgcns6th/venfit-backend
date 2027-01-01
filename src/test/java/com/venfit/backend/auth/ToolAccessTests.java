@@ -502,6 +502,9 @@ class ToolAccessTests {
                                         "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
                                         List.of("REMINDER_DRAFT")),
                                 Map.entry(
+                                        "[POST] [/tools/v1/web/search]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
                                         "[POST] [/tools/v1/web/fetch]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
@@ -515,7 +518,7 @@ class ToolAccessTests {
                                         List.of("QUOTE_COMPARE"))));
     }
 
-    /** T-12. 권한을 통과하면 빈 본문이라 422, 아니면 본문을 보기 전에 403이다. */
+    /** T-11, T-12. 권한을 통과하면 빈 본문이라 422, 아니면 본문을 보기 전에 403이다. */
     @ParameterizedTest
     @CsvSource({
         "ERP_EVENT, VENDOR_RECOMMEND, metadata, 422",
@@ -526,16 +529,18 @@ class ToolAccessTests {
     void onlyTheMetadataAgentReadsTheWeb(String kind, String task, String agent, int status)
             throws Exception {
         UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
-        mvc.perform(
-                        onToolPort(
-                                post("/tools/v1/web/fetch")
-                                        .header("Authorization", "Bearer agent-token")
-                                        .header("X-Run-Id", run)
-                                        .header("X-Agent-Id", agent)
-                                        .header("X-Pr-Line-Id", LINE)
-                                        .contentType("application/json")
-                                        .content("{}")))
-                .andExpect(status().is(status));
+        for (String path : List.of("/tools/v1/web/search", "/tools/v1/web/fetch")) {
+            mvc.perform(
+                            onToolPort(
+                                    post(path)
+                                            .header("Authorization", "Bearer agent-token")
+                                            .header("X-Run-Id", run)
+                                            .header("X-Agent-Id", agent)
+                                            .header("X-Pr-Line-Id", LINE)
+                                            .contentType("application/json")
+                                            .content("{}")))
+                    .andExpect(status().is(status));
+        }
     }
 
     /** T-07. 업체 추천만 부른다. 통과하면 빈 본문이라 422다. */

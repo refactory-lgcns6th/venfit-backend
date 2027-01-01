@@ -86,6 +86,7 @@ class GraphQueries {
         workers.shutdownNow();
     }
 
+    /** 쿼리와 파라미터에는 요청 규격이 들어 있어 로그에 남기지 않는다. */
     Found read(UUID taskRunId, String query, Map<String, Object> parameters) {
         try {
             String reason = rejection(query);
@@ -94,20 +95,13 @@ class GraphQueries {
             }
             Found found = run(query, values(parameters));
             log.info(
-                    "그래프 조회 task_run_id={} verification={} rows={} query={} parameters={}",
+                    "그래프 조회 task_run_id={} verification={} rows={}",
                     taskRunId,
                     found.verification(),
-                    found.rowCount(),
-                    query,
-                    parameters);
+                    found.rowCount());
             return found;
         } catch (ApiException e) {
-            log.warn(
-                    "그래프 조회 거절 task_run_id={} reason={} query={} parameters={}",
-                    taskRunId,
-                    e.getMessage(),
-                    query,
-                    parameters);
+            log.warn("그래프 조회 거절 task_run_id={} reason={}", taskRunId, e.getMessage());
             throw e;
         }
     }

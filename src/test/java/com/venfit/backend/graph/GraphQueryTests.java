@@ -11,6 +11,7 @@ import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.graph.GraphQueries.Found;
 import com.venfit.backend.graph.GraphQueries.Verification;
+import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.time.Duration;
@@ -20,11 +21,14 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.neo4j.driver.Config;
 import org.neo4j.driver.Driver;
 import org.neo4j.driver.GraphDatabase;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -129,6 +133,35 @@ class GraphQueryTests {
         }
     }
 
+    /** 쿼리 글자, 파라미터 이름과 값 어느 것도 로그에 남지 않는다. */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void queriesAndParametersStayOutOfTheLog(CapturedOutput output) throws Exception {
+        UUID run = UUID.randomUUID();
+        String query = "MATCH (n) WHERE n.x = '비공개규격' AND n.y = $secretName ";
+        Map<String, Object> parameters = Map.of("secretName", "비공개값");
+        try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+                Driver driver = driver(silent.getLocalPort())) {
+            GraphQueries queries = new GraphQueries(driver, Duration.ofMillis(300));
+            queries.read(run, query + "RETURN n", parameters);
+            assertThat(output)
+                    .contains("그래프 조회 task_run_id=" + run + " verification=PENDING rows=0");
+
+            assertThatThrownBy(() -> queries.read(run, query + "DELETE n RETURN 1", parameters))
+                    .isInstanceOf(ApiException.class);
+            assertThat(output)
+                    .contains("그래프 조회 거절 task_run_id=" + run + " reason=읽기 쿼리에 쓸 수 없는 절이 있습니다.");
+
+            Map<String, Object> unsupported =
+                    Map.of("secretName", List.of("비공개값", new BigInteger("98765432109876543210")));
+            assertThatThrownBy(() -> queries.read(run, query + "RETURN n", unsupported))
+                    .isInstanceOf(ApiException.class);
+            assertThat(output).contains("reason=Neo4j가 받을 수 없는 파라미터가 있습니다.");
+        }
+        assertThat(output)
+                .doesNotContain("MATCH", "비공개규격", "secretName", "비공개값", "98765432109876543210");
+    }
+
     private static Driver driver(int port) {
         return GraphDatabase.driver(
                 "bolt://127.0.0.1:" + port,
@@ -144,7 +177,8 @@ class GraphQueryTests {
 
     @Test
     @EnabledIfEnvironmentVariable(named = "TEST_NEO4J_URI", matches = ".+")
-    void readsTheRealGraph() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void readsTheRealGraph(CapturedOutput output) {
         try (Driver driver = GraphDatabase.driver(System.getenv("TEST_NEO4J_URI"))) {
             GraphQueries queries = new GraphQueries(driver);
             driver.executableQuery("MATCH (n:T25) DETACH DELETE n").execute();
@@ -196,6 +230,8 @@ class GraphQueryTests {
                     .isLessThan(Duration.ofSeconds(13));
             driver.executableQuery("MATCH (n:T25) DETACH DELETE n").execute();
         }
+        // Neo4j의 오류 문구에는 쿼리가 들어 있다
+        assertThat(output).contains("verification=DONE rows=100").doesNotContain("T25", "missing");
     }
 
     private static Found read(GraphQueries queries, String query, Map<String, Object> parameters) {

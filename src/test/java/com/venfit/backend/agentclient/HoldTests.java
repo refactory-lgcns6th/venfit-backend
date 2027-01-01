@@ -140,9 +140,22 @@ class HoldTests extends RfqApiTest {
                         value("SELECT trace_id FROM venfit.task_run"));
 
         // 재개한 뒤에 멈췄다는 알림이 늦게 와도 다시 이어 간다
+        String elapsed = "SELECT payload ->> 'elapsedSeconds' FROM venfit.task_run";
+        double before = Double.parseDouble(value(elapsed));
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET started_at = now() - interval '60 seconds' WHERE task_run_id = ?")
+                .param(run)
+                .update();
+        String first = null;
         for (int i = 0; i < 2; i++) { // 응답을 잃고 다시 알려도 같다
             finishes.finish(run, RunFinishes.Status.STOPPED, "BUYER_HOLD");
             assertThat(state()).isEqualTo("PENDING/null");
+            if (i == 0) {
+                first = value(elapsed);
+                assertThat(Double.parseDouble(first)).isGreaterThanOrEqualTo(before + 60);
+            } else {
+                assertThat(value(elapsed)).isEqualTo(first);
+            }
         }
         tasks.startNext();
         verify(agent, times(3))

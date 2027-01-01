@@ -102,9 +102,10 @@ class RunFinishes {
                                 """
                                 UPDATE venfit.task_run t SET status = CASE WHEN h.held THEN 'STOPPED' ELSE 'PENDING' END, stop_reason = CASE WHEN h.held THEN 'BUYER_HOLD' END,
                                     ended_at = CASE WHEN h.held THEN now() END, started_at = CASE WHEN h.held THEN COALESCE(t.started_at, now()) END,
-                                    payload = CASE WHEN h.held THEN t.payload ELSE t.payload || '{"resume": true}' END, updated_at = now()
+                                    payload = CASE WHEN h.held THEN t.payload ELSE %s END, updated_at = now()
                                 FROM (SELECT l.purchase_request_line_id, \
                                 """
+                                                .formatted(AgentHeldRuns.RESUME_PAYLOAD)
                                         + AgentTasks.HELD
                                         + """
                                          AS held FROM venfit.purchase_request_line l JOIN venfit.purchase_request p USING (purchase_request_id)) h

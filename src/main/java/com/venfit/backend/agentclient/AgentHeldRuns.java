@@ -12,6 +12,16 @@ import org.springframework.stereotype.Component;
 @Component
 class AgentHeldRuns implements HeldRuns {
 
+    // 보류 해제와 뒤늦은 보류 알림 모두 시작 시각을 지우기 전에 실행 시간을 합산한다.
+    static final String RESUME_PAYLOAD =
+            """
+            COALESCE(t.payload, '{}'::jsonb) || '{"resume": true}' ||
+                CASE WHEN t.started_at IS NOT NULL THEN jsonb_build_object(
+                    'elapsedSeconds', COALESCE((t.payload ->> 'elapsedSeconds')::double precision, 0) +
+                        GREATEST(0, extract(epoch FROM COALESCE(t.ended_at, now()) - t.started_at)))
+                ELSE '{}'::jsonb END
+            """;
+
     private final JdbcClient jdbc;
     private final Access access;
     private final ObjectProvider<AgentTasks> agent;
@@ -54,16 +64,13 @@ class AgentHeldRuns implements HeldRuns {
     public void resume(UUID purchaseRequestId, UUID purchaseRequestLineId) {
         jdbc.sql(
                         """
-                        UPDATE venfit.task_run SET status = 'PENDING',
-                            payload = COALESCE(payload, '{}'::jsonb) || '{"resume": true}' ||
-                                CASE WHEN started_at IS NOT NULL THEN jsonb_build_object(
-                                    'elapsedSeconds', COALESCE((payload ->> 'elapsedSeconds')::double precision, 0) +
-                                        GREATEST(0, extract(epoch FROM COALESCE(ended_at, now()) - started_at)))
-                                ELSE '{}'::jsonb END,
+                        UPDATE venfit.task_run t SET status = 'PENDING',
+                            payload = %s,
                             attempt_count = 0,
                             stop_reason = NULL, started_at = NULL, ended_at = NULL, updated_at = now()
                         WHERE task_run_id IN (SELECT t.task_run_id \
                         """
+                                        .formatted(RESUME_PAYLOAD)
                                 + inScope("'STOPPED'")
                                 + " AND t.stop_reason = 'BUYER_HOLD' AND l.closed_at IS NULL AND NOT "
                                 + AgentTasks.HELD

@@ -143,6 +143,27 @@ class UsageSummaryTests extends RfqApiTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void lateCompletionExcludesTimeOnHold(boolean resumed) {
+        ToolRun run = run("VENDOR_RECOMMEND");
+        String path = "/api/v1/purchase-request-lines/" + LINE;
+        assertThat(write(path + "/hold", key(), Map.of("reason", "규격 확인")).status()).isEqualTo(200);
+        jdbc.sql(
+                        """
+                        UPDATE venfit.task_run SET started_at = now() - interval '180 seconds',
+                            ended_at = now() - interval '60 seconds' WHERE task_run_id = ?
+                        """)
+                .param(run.taskRunId())
+                .update();
+        if (resumed) {
+            assertThat(write(path + "/resume", key(), Map.of("reason", "확인함")).status())
+                    .isEqualTo(200);
+        }
+        new RunFinishes(jdbc, access).finish(run.taskRunId(), RunFinishes.Status.DONE, null);
+        assertThat(usage.budget(run, null, null).remaining().timeSec()).isEqualTo(780);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void keepsRecommendationTimeAcrossResume(boolean restart) {
         ToolRun original = run("VENDOR_RECOMMEND");
         var agent = mock(AgentRuns.class);

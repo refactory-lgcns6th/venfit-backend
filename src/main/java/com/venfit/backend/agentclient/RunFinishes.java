@@ -75,7 +75,8 @@ class RunFinishes {
                                 UPDATE venfit.task_run t SET status = :status,
                                     stop_reason = CASE WHEN :status = 'STOPPED' THEN :reason::text END,
                                     result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END,
-                                    started_at = COALESCE(started_at, now()), ended_at = now(), updated_at = now()
+                                    -- 보류 중 늦게 도착한 완료 알림은 보류 시각까지만 추천 시간을 차감한다.
+                                    started_at = COALESCE(started_at, now()), ended_at = COALESCE(ended_at, now()), updated_at = now()
                                 WHERE t.tenant_id = :tenant AND t.task_run_id = :id AND t.start_kind <> 'CHAT_TURN' -- 채팅은 R-01의 응답으로 끝난다
                                   -- 보류와 엇갈려 완료한 실행은 여기서 끝낸다. 실패는 보류로 도구가 막혀 난 것일 수 있어 받지 않고 재개를 기다린다
                                   AND (t.status = 'RUNNING' OR (:status = 'DONE' AND ((t.status = 'STOPPED' AND t.stop_reason = 'BUYER_HOLD') OR (t.status = 'PENDING' AND t.payload -> 'resume' = 'true'))))

@@ -114,6 +114,65 @@ class FinalReviewTests {
                 .andExpect(jsonPath("$.data.rows[0].vendorName").value("유니진공"));
     }
 
+    /** 기준 단위 EA와 견적 단위 개는 같고, 수량이 다르면 비교표와 최종 검토에서 빠진다. */
+    @Test
+    void countUnitMatchesBasisEaAndDifferentQtyIsExcluded() throws Exception {
+        var setup =
+                QuoteFixtures.insertRfqAndThreeVendors(
+                        jdbc, OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(30));
+        extractBody(
+                setup.v14(),
+                """
+                견적번호: V14-EA
+                품목: 글라스 리프트 핀 (알루미나 세라믹, φ6 x 120mm)
+                수량: 2 개
+                합계: 196,000원
+                납기: 발주 후 10일 이내 입고 (달력일 기준)
+                """,
+                OffsetDateTime.now(ZoneOffset.UTC).minusHours(2));
+        extractBody(
+                setup.v01(),
+                """
+                견적번호: V01-QTY
+                품목: 글라스 리프트 핀 (알루미나 세라믹, φ6 x 120mm)
+                수량: 3 개
+                합계: 180,000원
+                납기: 발주 후 10일 이내 입고 (달력일 기준)
+                """,
+                OffsetDateTime.now(ZoneOffset.UTC).minusHours(1));
+
+        var comp =
+                comparisons.compareForBuyer(
+                        QuoteFixtures.LINE,
+                        new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null));
+        assertThat(comp.rows())
+                .filteredOn(r -> r.rfqVendorId().equals(setup.v14()))
+                .extracting(QuoteComparisons.ComparisonRowResponse::inclusion)
+                .containsExactly("INCLUDED");
+        assertThat(comp.rows())
+                .filteredOn(r -> r.rfqVendorId().equals(setup.v01()))
+                .extracting(QuoteComparisons.ComparisonRowResponse::inclusion)
+                .doesNotContain("INCLUDED");
+
+        mvc.perform(
+                        post(
+                                        "/api/v1/purchase-request-lines/{id}/final-reviews",
+                                        QuoteFixtures.LINE)
+                                .header("Idempotency-Key", "00000000000000000000000000000322")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"basisQuoteComparisonId\":\""
+                                                + comp.quoteComparisonId()
+                                                + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rows[0].vendorId").value(1014))
+                .andExpect(jsonPath("$.data.rows[0].meetsRequired").value(true))
+                .andExpect(jsonPath("$.data.rows[0].rank").value(1))
+                .andExpect(jsonPath("$.data.rows[1].vendorId").value(1001))
+                .andExpect(jsonPath("$.data.rows[1].meetsRequired").value(false))
+                .andExpect(jsonPath("$.data.rows[1].rank").doesNotExist());
+    }
+
     /** 선정이 끝난 품목행에는 새 검토판을 만들지 않는다. */
     @Test
     void selectedLineGetsNoNewReview() throws Exception {
@@ -979,6 +1038,23 @@ class FinalReviewTests {
                 .params(QuoteFixtures.TENANT, rfqVendorId, mailId, amount, days)
                 .query(UUID.class)
                 .single();
+    }
+
+    private void extractBody(UUID rfqVendorId, String body, OffsetDateTime receivedAt) {
+        UUID mailId =
+                QuoteFixtures.insertReply(
+                        jdbc,
+                        rfqVendorId,
+                        "<" + UUID.randomUUID() + "@test>",
+                        "sales@v14.example",
+                        "RE",
+                        body,
+                        "QUOTE",
+                        receivedAt,
+                        false,
+                        null);
+        quotes.extract(
+                quotes.open(mailId), new Quotes.ExtractRequest(null, mailId), QuoteFixtures.LINE);
     }
 
     private UUID extractFromResource(UUID rfqVendorId, String resource, OffsetDateTime receivedAt)

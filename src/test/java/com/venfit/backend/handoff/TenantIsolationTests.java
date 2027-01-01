@@ -43,7 +43,8 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  *
  * <p>새 API에서 실패하면 고객사 조건을 확인하고, 본문이 필요하면 BODIES에, 새 ID는 seed에, 새 목록은 listed에 더한다.
  */
-@TestPropertySource(properties = "AGENT_API_URL=") // .env의 실제 에이전트를 부르지 않는다
+// .env의 실제 에이전트와 임베딩 모델을 쓰지 않는다
+@TestPropertySource(properties = {"AGENT_API_URL=", "TERM_EMBEDDING_MODEL_ID="})
 abstract class TenantIsolationTests extends RfqApiTest {
 
     private static final String UOM_PREVIEW =
@@ -57,6 +58,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     "POST /api/v1/admin/signal-permission",
                     "POST /api/v1/auth/logout",
                     "POST /tools/v1/legal/search", // 모든 고객사가 함께 쓰는 조문
+                    "POST /tools/v1/graph/query", // 고객사 자료가 없는 스펙 그래프
+                    "POST /tools/v1/web/search", // 공개 웹
                     "POST /tools/v1/web/fetch"); // 공개 웹 페이지
 
     static final String NOTIFICATION_STREAM = "GET /api/v1/notifications/stream";
@@ -65,12 +68,13 @@ abstract class TenantIsolationTests extends RfqApiTest {
     static final Set<String> NO_ROLE =
             Set.of("GET /api/v1/auth/login", "POST /api/v1/auth/logout", "GET /api/v1/me");
 
-    /** 시험에 없는 ERP와 에이전트를 부르는 곳까지 가서 503이 나는 API. 다른 API의 503은 실패다. */
+    /** 시험에 없는 ERP와 에이전트, 임베딩 모델이 필요한 곳까지 가서 503이 나는 API. 다른 API의 503은 실패다. */
     private static final Set<String> NEEDS_SERVER =
             Set.of(
                     "POST /api/v1/chat/sessions/{conversationId}/messages",
                     "POST /api/v1/erp-transfers/{draftId}/receipts/{handoffReceiptId}/resolve",
-                    "POST /tools/v1/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-drafts");
+                    "POST /tools/v1/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-drafts",
+                    "POST /tools/v1/vendors/candidates");
 
     /** T-13. 진행 중인 평가와 그 평가를 맡은 추천 실행으로 부른다. */
     private static final String SAVE_EVALUATION =
@@ -155,6 +159,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 toolLine + "/final-reviews",
                 "{'basisQuoteComparisonId':'{quoteComparisonId}','explanations':[]}");
         BODIES.put(
+                line + "/recommendation/next-page",
+                "{'evalRunId':'10000000-0000-4000-8000-000000000021'}");
+        BODIES.put(
                 line + "/recommendation/rerun", "{'conditions':[{'text':'시험','isRequired':true}]}");
         BODIES.put(
                 line + "/rfq-target-choices",
@@ -182,6 +189,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 "/tools/v1/metadata/collect",
                 "{'purchaseRequestLineId':'{purchaseRequestLineId}','targets':[{'vendorId':1014,'metaCodes':['product_spec']}],'triggerKind':'AUTO'}");
+        BODIES.put(
+                "/tools/v1/vendors/candidates",
+                "{'purchaseRequestLineId':'{purchaseRequestLineId}','specs':{'category':[],'specList':[]},'terms':[{'text':'시험','embedding':[]}],'embeddingModelId':'m'}");
         BODIES.put(
                 "/tools/v1/mail-drafts",
                 "{'kind':'RFQ_MAIL','rfqVendorId':'{rfqVendorId}','subject':'제목','body':'본문'}");

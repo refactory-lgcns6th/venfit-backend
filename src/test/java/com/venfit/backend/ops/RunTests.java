@@ -85,7 +85,7 @@ class RunTests extends RfqApiTest {
         assertThat(found.body().toString()).doesNotContain("비밀본문");
     }
 
-    /** 비용을 모르는 호출이 섞이면 0이 아니라 null이고, 부르지 않은 기록은 세지 않는다. */
+    /** 비용을 모르거나 예약(STARTED)만 남은 호출이 섞이면 0이나 예약값이 아니라 null이고, 부르지 않은 기록은 세지 않는다. */
     @Test
     void addsUpModelCalls() {
         String run = run("USER_ACTION", "STOPPED", "2026-12-28T00:00:00Z");
@@ -102,9 +102,11 @@ class RunTests extends RfqApiTest {
             assertThat(usage.path("callCount").asInt()).isEqualTo(2);
             assertThat(usage.path("costUsd").isNull()).isEqualTo(!known);
             assertThat(usage.path("inputTokens").isNull()).isEqualTo(!known);
+            assertThat(usage.path("outputTokens").isNull()).isEqualTo(!known);
             if (known) {
                 assertThat(usage.path("costUsd").decimalValue()).isEqualByComparingTo("0.03");
                 assertThat(usage.path("inputTokens").asInt()).isEqualTo(20);
+                assertThat(usage.path("outputTokens").asInt()).isEqualTo(10);
             }
         }
     }
@@ -150,15 +152,15 @@ class RunTests extends RfqApiTest {
                         """
                         INSERT INTO venfit.llm_usage (tenant_id, task_run_id, judgment_name, agent, model_id, model_tier, model_policy_version, region, prompt_version, input_hash, status,
                                                       input_tokens, output_tokens, estimated_cost_usd, cost_usd)
-                        SELECT tenant_id, task_run_id, 'comparison', 'quotation', ?, 'MID', 1, 'local', '1', 'x', ?, CASE WHEN ?::text IS NOT NULL THEN 10 END,
-                               CASE WHEN ?::text IS NOT NULL THEN 5 END, 0.05, ?::numeric FROM venfit.task_run WHERE task_run_id = ?::uuid
+                        SELECT tenant_id, task_run_id, 'comparison', 'quotation', :model, 'MID', 1, 'local', '1', 'x', :status,
+                               CASE WHEN :cost::text IS NOT NULL THEN 10 WHEN :status = 'STARTED' THEN 400 END,
+                               CASE WHEN :cost::text IS NOT NULL THEN 5 WHEN :status = 'STARTED' THEN 200 END,
+                               0.05, :cost::numeric FROM venfit.task_run WHERE task_run_id = :run::uuid
                         """)
-                .param(1, model)
-                .param(2, status)
-                .param(3, cost)
-                .param(4, cost)
-                .param(5, cost)
-                .param(6, run)
+                .param("model", model)
+                .param("status", status)
+                .param("cost", cost)
+                .param("run", run)
                 .update();
     }
 }

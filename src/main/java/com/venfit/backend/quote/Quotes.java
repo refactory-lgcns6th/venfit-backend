@@ -55,13 +55,13 @@ public class Quotes {
     // shortcut: 원화(KRW)와 기존 외화(USD·EUR·JPY·CNY)에 파운드(GBP)·달러 표기만 추가함, 기타 외화가 필요할 때 확장
     private static final Pattern FOREIGN_CURRENCY =
             Pattern.compile(
-                    "(?i)(?<![A-Z_-])(?:USD|EUR|JPY|CNY|GBP)(?![A-Z_-])"
+                    "(?i)(?<![A-Z-])(?:USD|EUR|JPY|CNY|GBP)(?![A-Z-])"
                             + "|[$€¥£￡]"
                             + "|\\b(?:pounds?\\h++sterling|british\\h++pounds?|us\\h++dollars?)\\b"
-                            + "|(?<![가-힣])(?:파운드(?!리|\\h*+\\(?\\h*+lbs?\\b)|달러)"
+                            + "|(?<![가-힣])(?:영국|미국|미)?(?:파운드(?!리|\\h*+\\(?\\h*+lbs?\\b)|달러)"
                             + "|\\d\\h*+(?:유로|엔|위안)");
     private static final Pattern WON_MARK =
-            Pattern.compile("(?i)[₩￦]|(?<![A-Z])KRW(?![A-Z])|원(?![가-힣])");
+            Pattern.compile("(?i)[₩￦]|(?<![A-Z])KRW(?![A-Z])|\\d\\h*+원(?!산지)|(?<![가-힣])원(?![가-힣])");
     private static final Pattern WON_UNIT =
             Pattern.compile("(?:단위\\s*[:：]?|\\()\\s*(?:천|만|백만|억)\\s*원");
     private static final Pattern SCALED = Pattern.compile("\\s*(?:[천백만억]|[KkMm](?![A-Za-z]))");

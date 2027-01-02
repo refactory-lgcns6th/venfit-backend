@@ -147,12 +147,17 @@ class VdfErpConnector implements ErpConnector {
                         .filter(row -> code == null || code.equals(row.get("Product")))
                         .map(row -> {
                             String itemCode = text(row, "Product");
+                            String baseUnit = text(row, "BaseUnit");
+                            String orderUnit = orderUnits.getOrDefault(itemCode, baseUnit);
+                            // A_ProductUnitsOfMeasure 환산은 BaseUnit 기준이라 구매 단위가 다르면 생략한다.
+                            PackageRule packageRule =
+                                    baseUnit.equals(orderUnit) ? packages.get(itemCode) : null;
                             return new Item(
                                     itemCode,
                                     names.get(itemCode),
                                     specs.get(itemCode),
-                                    orderUnits.getOrDefault(itemCode, text(row, "BaseUnit")),
-                                    packages.get(itemCode));
+                                    orderUnit,
+                                    packageRule);
                         })
                         .filter(item ->
                                 name == null

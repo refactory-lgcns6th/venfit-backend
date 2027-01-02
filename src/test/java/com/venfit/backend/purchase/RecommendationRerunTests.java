@@ -23,6 +23,15 @@ import tools.jackson.databind.JsonNode;
 class RecommendationRerunTests extends RfqApiTest {
 
     private static final String SEEDED = "10000000-0000-4000-8000-000000000021";
+    private static final UUID REQUEST = UUID.fromString("10000000-0000-4000-8000-000000000001");
+    private static final String LIMITS =
+            """
+            {"perModel": {"sonnet": {"calls": 1, "tokens": 1000, "costUsd": "5.00"},
+                          "haiku": {"calls": 10, "tokens": 50, "costUsd": "5.00"},
+                          "opus": {"calls": 10, "tokens": 1000, "costUsd": "0.50"}},
+             "totalCostUsd": "1.50", "recommendationTimeSec": 60,
+             "concurrentCalls": 3, "maxInputTokensPerCall": 16000, "metadataCalls": 3}
+            """;
     private static final String PATH = "/api/v1/purchase-request-lines/" + LINE + "/recommendation";
     private static final String RERUN = PATH + "/rerun";
     private static final String TOOL =
@@ -38,6 +47,89 @@ class RecommendationRerunTests extends RfqApiTest {
                          {"key": "STABILITY", "source": "BASE", "text": "기업 안정성", "importance": "REFERENCE"}]
                         """)
                 .update();
+    }
+
+    @Test
+    void refusesRerunWhenTotalCostIsExhausted() {
+        limits(LIMITS);
+        recordUsage(REQUEST, "sonnet", 1, "0.75", 0);
+        recordUsage(REQUEST, "haiku", 1, "0.75", 0);
+        assertUsageLimit(write(RERUN, key(), add("당일 출고", true)), 1, 0);
+    }
+
+    @Test
+    void refusesRerunWhenRecommendationTimeIsExhausted() {
+        limits(LIMITS);
+        recordUsage(REQUEST, "haiku", 1, "0.10", 60);
+        assertUsageLimit(write(RERUN, key(), add("당일 출고", true)), 1, 0);
+    }
+
+    @Test
+    void refusesRerunWhenEveryConfiguredModelIsExhausted() {
+        limits(LIMITS);
+        recordUsage(REQUEST, "sonnet", 1, "0.10", 0);
+        recordUsage(REQUEST, "haiku", 50, "0.10", 0);
+        recordUsage(REQUEST, "opus", 1, "0.50", 0);
+        assertUsageLimit(write(RERUN, key(), add("당일 출고", true)), 1, 0);
+    }
+
+    @Test
+    void acceptsRerunWhenOnlyOneModelIsExhausted() {
+        limits(LIMITS);
+        recordUsage(REQUEST, "sonnet", 1, "0.10", 0);
+        assertThat(write(RERUN, key(), add("당일 출고", true)).status()).isEqualTo(202);
+    }
+
+    @Test
+    void acceptsRerunWithoutLimits() {
+        recordUsage(REQUEST, "sonnet", 1000, "5.00", 60);
+        assertThat(write(RERUN, key(), add("당일 출고", true)).status()).isEqualTo(202);
+    }
+
+    @Test
+    void acceptsRerunWithMalformedLimits() {
+        limits(LIMITS.replace("\"1.50\"", "1.50"));
+        recordUsage(REQUEST, "sonnet", 1000, "5.00", 60);
+        assertThat(write(RERUN, key(), add("당일 출고", true)).status()).isEqualTo(202);
+    }
+
+    @Test
+    void replaysAcceptedKeyAfterExhaustionButRefusesNewKey() {
+        limits(LIMITS);
+        String key = key();
+        var body = add("당일 출고", true);
+        var first = write(RERUN, key, body);
+        assertThat(first.status()).isEqualTo(202);
+        finish(first.data().path("evalRunId").asString(), "DONE", "NONE");
+        recordUsage(REQUEST, "haiku", 1, "1.50", 0);
+
+        var replay = write(RERUN, key, body);
+        assertThat(replay.status()).isEqualTo(202);
+        assertThat(replay.data()).isEqualTo(first.data());
+        assertUsageLimit(write(RERUN, key(), body), 2, 1);
+    }
+
+    @Test
+    void ignoresUsageFromAnotherPurchaseRequest() {
+        limits(LIMITS);
+        var other =
+                jdbc.sql(
+                                """
+                                WITH c AS (
+                                    INSERT INTO venfit.conversation (tenant_id, emp_no, channel, status)
+                                    SELECT tenant_id, 'M20101', 'REQUESTER', 'OPEN' FROM venfit.purchase_request
+                                    WHERE purchase_request_id = ? RETURNING tenant_id, conversation_id
+                                )
+                                INSERT INTO venfit.purchase_request
+                                    (tenant_id, conversation_id, requester_emp_no, buyer_emp_no, status, request_key)
+                                SELECT tenant_id, conversation_id, 'M20101', 'P20101', 'REGISTERED', 'other-request'
+                                FROM c RETURNING purchase_request_id
+                                """)
+                        .param(REQUEST)
+                        .query(UUID.class)
+                        .single();
+        recordUsage(other, "haiku", 50, "1.50", 60);
+        assertThat(write(RERUN, key(), add("당일 출고", true)).status()).isEqualTo(202);
     }
 
     @Test
@@ -437,6 +529,41 @@ class RecommendationRerunTests extends RfqApiTest {
                 .param(value)
                 .update();
         assertThat(texts(SEEDED)).containsExactly(text);
+    }
+
+    private void assertUsageLimit(Reply refused, int evaluations, int reruns) {
+        assertThat(refused.status()).isEqualTo(429);
+        assertThat(refused.code()).isEqualTo("USAGE_LIMIT_REACHED");
+        assertThat(count("eval_run")).isEqualTo(evaluations);
+        assertThat(count("task_run WHERE task = 'RECOMMEND_RERUN'")).isEqualTo(reruns);
+    }
+
+    private void limits(String value) {
+        jdbc.sql(
+                        "INSERT INTO venfit.app_config (config_key, tenant_id, value) SELECT 'limits', tenant_id, ?::jsonb FROM venfit.purchase_request WHERE purchase_request_id = ?")
+                .params(value, REQUEST)
+                .update();
+    }
+
+    private void recordUsage(UUID request, String model, int tokens, String cost, int seconds) {
+        jdbc.sql(
+                        """
+                        WITH t AS (
+                            INSERT INTO venfit.task_run
+                                (tenant_id, start_kind, event_id, task, status, purchase_request_id, payload, started_at, ended_at)
+                            SELECT tenant_id, 'USER_ACTION', gen_random_uuid()::text, 'VENDOR_RECOMMEND', 'DONE',
+                                   purchase_request_id, jsonb_build_object('elapsedSeconds', ?::int), now(), now()
+                            FROM venfit.purchase_request WHERE purchase_request_id = ?
+                            RETURNING tenant_id, task_run_id, purchase_request_id
+                        )
+                        INSERT INTO venfit.llm_usage
+                            (tenant_id, task_run_id, purchase_request_id, judgment_name, agent, model_id, model_tier,
+                             model_policy_version, region, prompt_version, input_hash, status, estimated_cost_usd, input_tokens, cost_usd)
+                        SELECT tenant_id, task_run_id, purchase_request_id, 'comparison', 'buyer', ?, 'MID', 1,
+                               'local', '1', 'x', 'PASS', ?::numeric, ?, ?::numeric FROM t
+                        """)
+                .params(seconds, request, model, cost, tokens, cost)
+                .update();
     }
 
     private static void assertInProgress(Reply refused) {

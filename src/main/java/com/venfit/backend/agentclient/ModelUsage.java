@@ -22,7 +22,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /** 구매요청별 모델 사용량과 한도. */
 @Service
-class ModelUsage {
+public class ModelUsage {
 
     /** 추천 누적 시간(recommendationTimeSec)에 넣는 작업. */
     private static final Set<String> RECOMMENDATIONS =
@@ -74,7 +74,12 @@ class ModelUsage {
 
     private record Scope(UUID requestId, UUID lineId) {}
 
-    private record ModelLimit(long calls, long tokens, BigDecimal costUsd) {}
+    private record ModelLimit(long calls, long tokens, BigDecimal costUsd) {
+
+        boolean reached(long usedCalls, long usedTokens, BigDecimal usedCost) {
+            return usedCalls >= calls || usedTokens >= tokens || usedCost.compareTo(costUsd) >= 0;
+        }
+    }
 
     private record Limits(
             Map<String, ModelLimit> perModel,
@@ -101,7 +106,7 @@ class ModelUsage {
     Budget budget(ToolRun run, UUID requestId, UUID lineId) {
         Scope scope = scope(run, requestId, lineId);
         Limits limits = limits();
-        Map<String, Used> used = used(run, scope);
+        Map<String, Used> used = used(scope.requestId(), run.taskRunId());
         List<ModelRemaining> models =
                 limits.perModel().entrySet().stream()
                         .map(e -> {
@@ -129,9 +134,35 @@ class ModelUsage {
                         models.stream().mapToLong(ModelRemaining::calls).min().orElse(0),
                         models.stream().mapToLong(ModelRemaining::tokens).min().orElse(0),
                         limits.totalCostUsd().subtract(total(used)).max(BigDecimal.ZERO),
-                        Math.max(0, limits.recommendationTimeSec() - recommendationSeconds(scope))),
+                        Math.max(
+                                0,
+                                limits.recommendationTimeSec()
+                                        - recommendationSeconds(scope.requestId()))),
                 models,
                 metadata);
+    }
+
+    /** U-044. 한도 설정을 읽을 수 없는 경우에는 재추천을 접수한다. */
+    public void requireRerunBudget(UUID requestId) {
+        Limits limits;
+        try {
+            limits = limits();
+        } catch (ApiException e) {
+            if (e.code() == ErrorCode.POLICY_UNAVAILABLE) {
+                return;
+            }
+            throw e;
+        }
+        Map<String, Used> used = used(requestId, null);
+        if (total(used).compareTo(limits.totalCostUsd()) >= 0
+                || recommendationSeconds(requestId) >= limits.recommendationTimeSec()
+                || limits.perModel().entrySet().stream()
+                        .allMatch(e -> {
+                            Used now = used.getOrDefault(e.getKey(), Used.NONE);
+                            return e.getValue().reached(now.calls(), now.tokens(), now.costUsd());
+                        })) {
+            throw new ApiException(ErrorCode.USAGE_LIMIT_REACHED, "모델 사용 한도를 다 썼습니다.");
+        }
     }
 
     /** U-112 */
@@ -223,11 +254,7 @@ class ModelUsage {
         BigDecimal cost = sum == null ? call.costUsd() : sum.costUsd().add(call.costUsd());
         OffsetDateTime reached = sum == null ? null : sum.limitReachedAt();
         ModelLimit limit = perModel.get(call.modelId());
-        if (reached == null
-                && limit != null
-                && (calls >= limit.calls()
-                        || input + output >= limit.tokens()
-                        || cost.compareTo(limit.costUsd()) >= 0)) {
+        if (reached == null && limit != null && limit.reached(calls, input + output, cost)) {
             reached = call.at();
         }
         return new ModelTotal(call.modelId(), calls, input, output, cost, reached);
@@ -289,7 +316,7 @@ class ModelUsage {
                 .single();
     }
 
-    private Map<String, Used> used(ToolRun run, Scope scope) {
+    private Map<String, Used> used(UUID requestId, UUID taskRunId) {
         return jdbc
                 .sql(
                         "SELECT u.model_id, count(*) AS calls, sum("
@@ -299,12 +326,12 @@ class ModelUsage {
                                 + ") AS cost_usd"
                                 + " FROM venfit.llm_usage u"
                                 + " WHERE u.tenant_id = :tenant AND u.status <> 'BLOCKED' AND "
-                                + (scope.requestId() == null
+                                + (requestId == null
                                         ? "u.task_run_id = :id AND u.purchase_request_id IS NULL"
                                         : "u.purchase_request_id = :id")
                                 + " GROUP BY u.model_id")
                 .param("tenant", access.tenantId())
-                .param("id", scope.requestId() == null ? run.taskRunId() : scope.requestId())
+                .param("id", requestId == null ? taskRunId : requestId)
                 .query(Used.class)
                 .list()
                 .stream()
@@ -315,8 +342,8 @@ class ModelUsage {
         return used.values().stream().map(Used::costUsd).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
-    private long recommendationSeconds(Scope scope) {
-        if (scope.requestId() == null) {
+    private long recommendationSeconds(UUID requestId) {
+        if (requestId == null) {
             return 0;
         }
         return jdbc.sql(
@@ -333,7 +360,7 @@ class ModelUsage {
                         """)
                 .param("tenant", access.tenantId())
                 .param("tasks", RECOMMENDATIONS)
-                .param("request", scope.requestId())
+                .param("request", requestId)
                 .query(Long.class)
                 .single();
     }

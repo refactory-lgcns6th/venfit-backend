@@ -70,7 +70,7 @@ class ChatTurns {
     /** 보존 기간은 마지막 메시지부터 센다. expiresAt은 메시지를 보내지 않았을 때의 만료 시각이고, 보낼 때마다 늦춰진다. */
     record Session(UUID conversationId, Channel channel, Instant expiresAt) {}
 
-    /** attempt가 0이면 이 요청이 시작한 실행이 아니다. draft는 요청자 채팅에만 있다. */
+    /** attempt가 0이면 이 요청이 시작한 실행이 아니다. draft는 요청자 채팅에만, 뒤의 둘은 담당자의 품목별 채팅에만 있다. */
     record Turn(
             UUID turnId,
             UUID taskRunId,
@@ -129,7 +129,7 @@ class ChatTurns {
                                 SELECT c.channel, c.status, l.purchase_request_id, l.purchase_request_line_id,
                                        c.purchase_request_line_id IS NULL AND COALESCE(c.last_turn_at, c.created_at) <= now() - make_interval(days => ?) AS expired
                                 FROM venfit.conversation c LEFT JOIN venfit.purchase_request_line l
-                                  ON c.channel = 'BUYER' AND l.tenant_id = c.tenant_id AND l.purchase_request_line_id = c.purchase_request_line_id
+                                  ON l.tenant_id = c.tenant_id AND l.purchase_request_line_id = c.purchase_request_line_id
                                 WHERE c.conversation_id = ? AND c.tenant_id = ? AND c.emp_no = ? FOR UPDATE OF c\
                                 """)
                         .params(RETENTION_DAYS, conversationId, access.tenantId(), user.empNo())

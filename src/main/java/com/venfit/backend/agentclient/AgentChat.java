@@ -43,6 +43,9 @@ public class AgentChat {
         this.tokenFile = tokenFile;
     }
 
+    /**
+     * 없는 값은 본문에서 빠진다. purchaseRequestLineId는 담당자의 품목별 채팅에만, draftVersionNo는 초안이 연결된 요청자 채팅에만 있다.
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Turn(
             UUID taskRunId,

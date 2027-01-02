@@ -205,6 +205,7 @@ class ModelUsageTests extends RfqApiTest {
                 run,
                 REQUEST,
                 UUID.fromString(LINE),
+                null,
                 result(reserve(run, "sonnet", "0.10"), Status.ERROR, null, null, null, null, null));
         settle(run, reserve(run, "haiku", "0.20"), 5, 0, 0, 5, "0.30");
         UUID blocked = reserve(run, "sonnet", "0.40");
@@ -283,8 +284,112 @@ class ModelUsageTests extends RfqApiTest {
                 .isEqualByComparingTo("0.01");
         assertThat(code(() -> settle(run, id, 2, 0, 0, 1, "0.01")))
                 .isEqualTo(ErrorCode.ACTION_NOT_ALLOWED);
-        assertThat(code(() -> usage.record(run, null, null, entry("sonnet", null))))
+        assertThat(code(() -> usage.record(run, null, null, key(), entry("sonnet", null))))
                 .isEqualTo(ErrorCode.VALIDATION_FAILED);
+    }
+
+    /** 같은 키의 예약은 정산·한도 도달·실행 종료 뒤에도 최초 응답을 돌려주고, 정산 결과는 건드리지 않는다. */
+    @Test
+    void replaysSameKeyBeforeAndAfterSettlementWithoutChangingUsage() {
+        limits(
+                LIMITS.replace("\"calls\": 10", "\"calls\": 1")
+                        .replace("\"concurrentCalls\": 3", "\"concurrentCalls\": 1"));
+        ToolRun run = run("RFQ_DRAFT");
+        String requestKey = key();
+        Entry initial = entry("sonnet", "0.10", 400, 200);
+        var first = usage.record(run, null, null, requestKey, initial);
+        assertThat(first.status()).isEqualTo(Status.STARTED);
+        assertThat(rows()).isEqualTo(1);
+
+        // 한도와 동시 호출 자리가 모두 찬 뒤에도 같은 키·같은 내용(표기 정규화 포함)은 최초 응답을 돌려준다
+        var replay =
+                usage.record(
+                        run,
+                        null,
+                        null,
+                        requestKey.replace("-", ""),
+                        entry("sonnet", "0.1", 400, 200));
+        assertThat(replay).isEqualTo(first);
+        assertThat(rows()).isEqualTo(1);
+        assertThat(
+                        code(() ->
+                                usage.record(
+                                        run,
+                                        null,
+                                        null,
+                                        requestKey,
+                                        entry("sonnet", "0.10", 401, 200))))
+                .isEqualTo(ErrorCode.IDEMPOTENCY_CONFLICT);
+
+        // 정산 후 실행이 멈춰도 최초 예약 요청 해시와 비교해 정산 상태와 사용량을 유지한다
+        settle(run, first.llmUsageId(), 40, 30, 20, 10, "0.05");
+        done(run);
+        var afterSettle = usage.record(run, null, null, requestKey, initial);
+        assertThat(afterSettle).isEqualTo(first);
+        assertThat(rows()).isEqualTo(1);
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT status || '/' || input_tokens || '/' || output_tokens || '/' || cost_usd FROM venfit.llm_usage WHERE llm_usage_id = ?")
+                                .param(first.llmUsageId())
+                                .query(String.class)
+                                .single())
+                .isEqualTo("PASS/40/10/0.050000");
+        assertThat(
+                        code(() ->
+                                usage.record(
+                                        run,
+                                        null,
+                                        null,
+                                        requestKey,
+                                        entry("haiku", "0.10", 400, 200))))
+                .isEqualTo(ErrorCode.IDEMPOTENCY_CONFLICT);
+    }
+
+    @Test
+    void simultaneousReservationsWithSameKeyCreateOneRow() throws Exception {
+        ToolRun run = run("RFQ_DRAFT");
+        String requestKey = key();
+        Entry initial = entry("sonnet", "0.10", 100, 50);
+        List<Callable<UUID>> calls =
+                IntStream.range(0, 8)
+                        .<Callable<UUID>>mapToObj(i ->
+                                () ->
+                                        usage.record(run, null, null, requestKey, initial)
+                                                .llmUsageId())
+                        .toList();
+        List<UUID> ids;
+        try (var pool = Executors.newFixedThreadPool(8)) {
+            ids =
+                    pool.invokeAll(calls).stream()
+                            .map(f -> {
+                                try {
+                                    return f.get();
+                                } catch (Exception e) {
+                                    throw new RuntimeException(e);
+                                }
+                            })
+                            .toList();
+        }
+        assertThat(ids).hasSize(8).containsOnly(ids.getFirst());
+        assertThat(rows()).isEqualTo(1);
+    }
+
+    @Test
+    void requiresValidIdempotencyKeyOnlyForReservationAndAllowsSameKeyInAnotherRun() {
+        ToolRun first = run("RFQ_DRAFT");
+        Entry initial = entry("sonnet", "0.10");
+        assertThat(code(() -> usage.record(first, null, null, null, initial)))
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(code(() -> usage.record(first, null, null, "   ", initial)))
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(code(() -> usage.record(first, null, null, "not-a-uuid", initial)))
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        String requestKey = key();
+        UUID id1 = usage.record(first, null, null, requestKey, initial).llmUsageId();
+        UUID id2 = usage.record(run("RFQ_DRAFT"), null, null, requestKey, initial).llmUsageId();
+        assertThat(id2).isNotEqualTo(id1);
+        assertThat(rows()).isEqualTo(2);
     }
 
     /** 다른 구매요청과 구매요청이 없는 질문은 따로 센다. */
@@ -302,8 +407,8 @@ class ModelUsageTests extends RfqApiTest {
                         "UPDATE venfit.task_run SET purchase_request_id = NULL, purchase_request_line_id = NULL WHERE task_run_id = ?")
                 .param(chat.taskRunId())
                 .update();
-        usage.record(chat, other, null, entry("sonnet", "0.10"));
-        usage.record(chat, null, null, entry("sonnet", "0.10"));
+        usage.record(chat, other, null, key(), entry("sonnet", "0.10"));
+        usage.record(chat, null, null, key(), entry("sonnet", "0.10"));
         assertThat(rows()).isEqualTo(3);
 
         assertThat(read(path()).data().path("perModel").get(0).path("callCount").asInt())
@@ -370,12 +475,14 @@ class ModelUsageTests extends RfqApiTest {
     }
 
     private UUID reserve(ToolRun run, String model, String cost, int input, int maxOutput) {
-        return usage.record(run, null, null, entry(model, cost, input, maxOutput)).llmUsageId();
+        return usage.record(run, null, null, key(), entry(model, cost, input, maxOutput))
+                .llmUsageId();
     }
 
     private void settle(
             ToolRun run, UUID id, int input, int read, int write, int output, String cost) {
-        usage.record(run, null, null, result(id, Status.PASS, input, output, read, write, cost));
+        usage.record(
+                run, null, null, null, result(id, Status.PASS, input, output, read, write, cost));
     }
 
     private ErrorCode refused(ToolRun run, String model, String cost) {

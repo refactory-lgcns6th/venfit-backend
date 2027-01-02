@@ -704,16 +704,48 @@ class ToolAccessTests {
                 "{\"status\":\"STARTED\",\"agent\":\"quotation\",\"judgmentName\":\"mail_draft\",\"modelId\":\"m\",\"modelTier\":\"MID\",\"modelPolicyVersion\":1,\"region\":\"r\",\"promptVersion\":\"1\",\"inputHash\":\"h\",\"fieldsUsed\":[\"unitPrice\"],\"estimatedCostUsd\":0.1,\"estimatedInputTokens\":10,\"maxOutputTokens\":10}";
         try {
             UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "RFQ_DRAFT");
-            String id = JsonPath.read(body(usage(run, reservation)), "$.data.llmUsageId");
-            rejected(usage(run, reservation), 429, "USAGE_LIMIT_REACHED");
+            // 예약(STARTED)에는 Idempotency-Key가 필수다
+            rejected(usage(run, null, reservation), 422, "VALIDATION_FAILED");
+            String firstKey = UUID.randomUUID().toString();
+            String id = JsonPath.read(body(usage(run, firstKey, reservation)), "$.data.llmUsageId");
+            // 같은 키로 재전송하면 한도가 찬 뒤에도 최초 응답을 돌려준다
+            assertThat(
+                            (String)
+                                    JsonPath.read(
+                                            body(usage(run, firstKey, reservation)),
+                                            "$.data.llmUsageId"))
+                    .isEqualTo(id);
+            rejected(
+                    usage(
+                            run,
+                            firstKey,
+                            reservation.replace(
+                                    "\"estimatedInputTokens\":10", "\"estimatedInputTokens\":11")),
+                    409,
+                    "IDEMPOTENCY_CONFLICT");
+            rejected(
+                    usage(run, UUID.randomUUID().toString(), reservation),
+                    429,
+                    "USAGE_LIMIT_REACHED");
             // 멈춘 실행으로 새로 예약할 수는 없다
-            rejected(usage(run, reservation), 403, "ACTION_NOT_ALLOWED");
+            rejected(
+                    usage(run, UUID.randomUUID().toString(), reservation),
+                    403,
+                    "ACTION_NOT_ALLOWED");
             usage(
                             run,
+                            null,
                             "{\"status\":\"PASS\",\"llmUsageId\":\""
                                     + id
                                     + "\",\"inputTokens\":70,\"outputTokens\":5,\"costUsd\":0.3}")
                     .andExpect(status().isOk());
+            // 정산 후에도 같은 예약 키 재전송은 최초 응답을 돌려주고 정산 결과를 유지한다
+            assertThat(
+                            (String)
+                                    JsonPath.read(
+                                            body(usage(run, firstKey, reservation)),
+                                            "$.data.llmUsageId"))
+                    .isEqualTo(id);
             assertThat(
                             jdbc.sql(
                                             "SELECT status || input_tokens || fields_used[1] FROM venfit.llm_usage WHERE cost_usd = 0.3")
@@ -730,6 +762,7 @@ class ToolAccessTests {
                                             .header("Authorization", "Bearer agent-token")
                                             .header("X-Run-Id", lineChat)
                                             .header("X-Agent-Id", "buyer")
+                                            .header("Idempotency-Key", UUID.randomUUID().toString())
                                             .contentType("application/json")
                                             .content(reservation))),
                     429,
@@ -740,16 +773,19 @@ class ToolAccessTests {
         }
     }
 
-    private ResultActions usage(UUID run, String body) throws Exception {
-        return mvc.perform(
-                onToolPort(
-                        post("/tools/v1/runs/" + run + "/usage")
-                                .header("Authorization", "Bearer agent-token")
-                                .header("X-Run-Id", run)
-                                .header("X-Agent-Id", "quotation")
-                                .header("X-Pr-Line-Id", LINE)
-                                .contentType("application/json")
-                                .content(body)));
+    private ResultActions usage(UUID run, String idempotencyKey, String body) throws Exception {
+        var request =
+                post("/tools/v1/runs/" + run + "/usage")
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", "quotation")
+                        .header("X-Pr-Line-Id", LINE)
+                        .contentType("application/json")
+                        .content(body);
+        if (idempotencyKey != null) {
+            request.header("Idempotency-Key", idempotencyKey);
+        }
+        return mvc.perform(onToolPort(request));
     }
 
     private ResultActions budget(UUID run, String agent, Object... headers) throws Exception {

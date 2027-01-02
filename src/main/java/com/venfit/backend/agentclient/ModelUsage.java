@@ -6,6 +6,8 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.ToolRun;
+import com.venfit.backend.rfq.Hashes;
+import com.venfit.backend.rfq.RfqLines;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -14,6 +16,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.PositiveOrZero;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -21,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -163,6 +167,8 @@ public class ModelUsage {
 
     private record Line(UUID purchaseRequestLineId, int used) {}
 
+    private record Reserved(UUID llmUsageId, String requestHash) {}
+
     /** T-24 */
     Budget budget(ToolRun run, UUID requestId, UUID lineId) {
         Scope scope = scope(run, requestId, lineId);
@@ -227,23 +233,20 @@ public class ModelUsage {
     }
 
     /** T-33 */
-    Recorded record(ToolRun run, UUID requestId, UUID lineId, Entry entry) {
+    Recorded record(ToolRun run, UUID requestId, UUID lineId, String idempotencyKey, Entry entry) {
         if (entry.status() == null) {
             throw invalid(List.of("status"));
         }
         return entry.status() == Status.STARTED
-                ? reserve(run, scope(run, requestId, lineId), entry)
+                ? reserve(run, scope(run, requestId, lineId), idempotencyKey, entry)
                 : settle(run, entry);
     }
 
-    private Recorded reserve(ToolRun run, Scope scope, Entry entry) {
-        if (!jdbc.sql(
-                        "SELECT status = 'RUNNING' FROM venfit.task_run WHERE task_run_id = ? AND tenant_id = ?")
-                .params(run.taskRunId(), access.tenantId())
-                .query(Boolean.class)
-                .single()) {
-            throw notRunning();
+    private Recorded reserve(ToolRun run, Scope scope, String idempotencyKey, Entry entry) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw invalid(List.of("Idempotency-Key"));
         }
+        String key = RfqLines.key(idempotencyKey);
         Map<String, Object> required = new LinkedHashMap<>();
         required.put("agent", entry.agent());
         required.put("judgmentName", entry.judgmentName());
@@ -265,6 +268,7 @@ public class ModelUsage {
             throw invalid(missing);
         }
         BigDecimal estimate = entry.estimatedCostUsd().setScale(6, RoundingMode.UP);
+        String requestHash = reservationHash(scope, entry, estimate);
         var stopped = new ArrayList<String>();
         // 한도에 걸리면 실행을 멈춘 기록은 남겨야 하므로 커밋한 뒤에 거절한다
         UUID id =
@@ -279,6 +283,17 @@ public class ModelUsage {
                                     access.tenantId())
                             .query(Integer.class)
                             .single();
+                    Optional<UUID> existing = findReserved(run, key, requestHash);
+                    if (existing.isPresent()) {
+                        return existing.get();
+                    }
+                    if (!jdbc.sql(
+                                    "SELECT status = 'RUNNING' FROM venfit.task_run WHERE task_run_id = ? AND tenant_id = ?")
+                            .params(run.taskRunId(), access.tenantId())
+                            .query(Boolean.class)
+                            .single()) {
+                        throw notRunning();
+                    }
                     if ("CHAT".equals(run.task())) {
                         String priorStop =
                                 jdbc.sql(
@@ -326,13 +341,56 @@ public class ModelUsage {
                             >= limits.concurrentCalls()) {
                         return null; // 앞선 호출이 끝나면 다시 부를 수 있어 실행은 멈추지 않는다
                     }
-                    return insert(run, scope, entry, estimate);
+                    return insert(run, scope, entry, estimate, key, requestHash)
+                            .or(() -> findReserved(run, key, requestHash))
+                            .orElseThrow(ModelUsage::notRunning);
                 });
         if (id == null) {
             throw new ApiException(
                     ErrorCode.USAGE_LIMIT_REACHED, "구매요청의 모델 사용 한도에 도달했습니다.", stopped);
         }
         return new Recorded(id, Status.STARTED);
+    }
+
+    /** 정산 후에는 예상 토큰이 실제 값으로 바뀌므로 최초 예약 요청 전체의 정규화 해시를 별도로 보존한다. */
+    private String reservationHash(Scope scope, Entry entry, BigDecimal estimate) {
+        Map<String, Object> canonical = new LinkedHashMap<>();
+        canonical.put("purchaseRequestId", scope.requestId());
+        canonical.put("purchaseRequestLineId", scope.lineId());
+        canonical.put("agent", entry.agent());
+        canonical.put("judgmentName", entry.judgmentName());
+        canonical.put("modelId", entry.modelId());
+        canonical.put("modelTier", entry.modelTier());
+        canonical.put("modelPolicyVersion", entry.modelPolicyVersion());
+        canonical.put("region", entry.region());
+        canonical.put("failoverStage", Objects.requireNonNullElse(entry.failoverStage(), 0));
+        canonical.put("isFallbackModel", Boolean.TRUE.equals(entry.isFallbackModel()));
+        canonical.put("promptVersion", entry.promptVersion());
+        canonical.put("inputHash", entry.inputHash());
+        canonical.put("fieldsUsed", entry.fieldsUsed());
+        canonical.put("retryCount", Objects.requireNonNullElse(entry.retryCount(), 0));
+        canonical.put("estimatedCostUsd", estimate.toPlainString());
+        canonical.put("estimatedInputTokens", entry.estimatedInputTokens());
+        canonical.put("maxOutputTokens", entry.maxOutputTokens());
+        return Hashes.sha256(json.writeValueAsString(canonical).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private Optional<UUID> findReserved(ToolRun run, String key, String requestHash) {
+        return jdbc.sql(
+                        """
+                        SELECT llm_usage_id, request_hash FROM venfit.llm_usage
+                        WHERE tenant_id = ? AND task_run_id = ? AND request_key = ?
+                        """)
+                .params(access.tenantId(), run.taskRunId(), key)
+                .query(Reserved.class)
+                .optional()
+                .map(existing -> {
+                    if (!Objects.equals(existing.requestHash(), requestHash)) {
+                        throw new ApiException(
+                                ErrorCode.IDEMPOTENCY_CONFLICT, "같은 요청 키로 다른 모델 호출을 예약했습니다.");
+                    }
+                    return existing.llmUsageId();
+                });
     }
 
     /** 이 호출을 더하면 넘는 한도의 stop_reason. 없으면 null이다. 추천 작업이 아니면 seconds는 음수다. */
@@ -364,16 +422,23 @@ public class ModelUsage {
         return seconds >= limits.recommendationTimeSec() ? "TIME_LIMIT" : null;
     }
 
-    private UUID insert(ToolRun run, Scope scope, Entry entry, BigDecimal estimate) {
+    private Optional<UUID> insert(
+            ToolRun run,
+            Scope scope,
+            Entry entry,
+            BigDecimal estimate,
+            String key,
+            String requestHash) {
         return jdbc.sql(
                         """
                         INSERT INTO venfit.llm_usage (tenant_id, task_run_id, purchase_request_id, purchase_request_line_id, judgment_name, agent, model_id, model_tier,
                             model_policy_version, region, failover_stage, is_fallback_model, prompt_version, input_hash, fields_used, retry_count, estimated_cost_usd,
-                            input_tokens, output_tokens, status)
+                            input_tokens, output_tokens, request_key, request_hash, status)
                         SELECT t.tenant_id, t.task_run_id, :request::uuid, :line::uuid, :judgment, :agent, :model, :tier,
                             :policy, :region, :failover, :fallback, :prompt, :hash, CAST(:fields AS text[]), :retry, :estimate,
-                            :estimatedInput, :maxOutput, 'STARTED'
+                            :estimatedInput, :maxOutput, :requestKey, :requestHash, 'STARTED'
                         FROM venfit.task_run t WHERE t.task_run_id = :run AND t.tenant_id = :tenant AND t.status = 'RUNNING'
+                        ON CONFLICT (tenant_id, task_run_id, request_key) DO NOTHING
                         RETURNING llm_usage_id
                         """)
                 .param("request", scope.requestId())
@@ -397,11 +462,12 @@ public class ModelUsage {
                 .param("estimate", estimate)
                 .param("estimatedInput", entry.estimatedInputTokens())
                 .param("maxOutput", entry.maxOutputTokens())
+                .param("requestKey", key)
+                .param("requestHash", requestHash)
                 .param("run", run.taskRunId())
                 .param("tenant", access.tenantId())
                 .query(UUID.class)
-                .optional()
-                .orElseThrow(ModelUsage::notRunning);
+                .optional();
     }
 
     /** 결과는 한 번만 적는다. 같은 내용으로 다시 보내면 그대로 답한다. */

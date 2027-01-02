@@ -94,9 +94,10 @@ class RunToolsController {
             @PathVariable UUID taskRunId,
             @RequestHeader(name = "X-Pr-Id", required = false) UUID requestId,
             @RequestAttribute(name = ToolRun.LINE_ID, required = false) UUID lineId,
+            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody ModelUsage.Entry request) {
         requireOwn(run, taskRunId);
-        return new Data<>(usage.record(run, requestId, lineId, request));
+        return new Data<>(usage.record(run, requestId, lineId, idempotencyKey, request));
     }
 
     private static void requireOwn(ToolRun run, UUID taskRunId) {

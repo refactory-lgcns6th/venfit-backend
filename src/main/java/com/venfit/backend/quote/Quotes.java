@@ -54,9 +54,27 @@ public class Quotes {
 
     private static final Pattern NUMBER_TOKEN =
             Pattern.compile("(?<!\\d)\\d+(?:[,\\s]\\d{3})*(?:\\.\\d+)?(?!\\d)");
+    private static final String POUND_OR_DOLLAR =
+            "(?:영국\\h*+|미국\\h*+|미\\h*+)?(?:파운드(?!리|\\h*+\\(?\\h*+lbs?\\b)|달러)";
+    // shortcut: 원화(KRW)와 기존 외화(USD·EUR·JPY·CNY)에 파운드(GBP)·달러 표기만 추가함, 기타 외화가 필요할 때 확장
     private static final Pattern FOREIGN_CURRENCY =
             Pattern.compile(
-                    "(?i)(?<![A-Z])(?:USD|EUR|JPY|CNY)(?![A-Z])|[$€¥]|\\d\\s*(?:달러|유로|엔|위안)");
+                    "(?i)(?<![A-Z-])(?:USD|EUR|JPY|CNY|GBP)(?![A-Z-])"
+                            + "|[$€¥£￡]"
+                            + "|\\b(?:pounds?\\h++sterling|british\\h++pounds?|us\\h++dollars?)\\b"
+                            + "|(?:\\d\\h*+|(?:통화|단위|단가|공급가액|공급가|금액|합계|총액)"
+                            + "(?:\\h*+(?:코드|단위))?\\h*+(?:[:：=]\\s*+|\\h*+))"
+                            + POUND_OR_DOLLAR
+                            + "|\\(\\h*+"
+                            + POUND_OR_DOLLAR
+                            + "\\h*+\\)"
+                            + "|[|]\\h*+"
+                            + POUND_OR_DOLLAR
+                            + "\\h*+[|]"
+                            + "|\\d\\h*+(?:유로|엔|위안)");
+    private static final Pattern WON_MARK =
+            Pattern.compile(
+                    "(?i)[₩￦]|(?<![A-Z])KRW(?![A-Z])|\\d\\h*+원(?!산지)|(?<![가-힣])원(?:화|(?![가-힣]))");
     private static final Pattern WON_UNIT =
             Pattern.compile("(?:단위\\s*[:：]?|\\()\\s*(?:천|만|백만|억)\\s*원");
     private static final Pattern SCALED = Pattern.compile("\\s*(?:[천백만억]|[KkMm](?![A-Za-z]))");
@@ -3135,7 +3153,7 @@ public class Quotes {
             int from = source.lastIndexOf('\n', at) + 1;
             int to = source.indexOf('\n', at + snippet.length());
             String line = source.substring(from, to < 0 ? source.length() : to);
-            boolean won = line.contains("원") || line.contains("₩") || line.contains("KRW");
+            boolean won = WON_MARK.matcher(line).find();
             if (FOREIGN_CURRENCY.matcher(won ? line : source).find()
                     || isFinal && line.contains("단가") && !TOTAL_LABEL.matcher(line).find()) {
                 return false;

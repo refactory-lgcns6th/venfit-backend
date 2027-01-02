@@ -8,6 +8,7 @@ import com.venfit.backend.rfq.MailDrafts.DraftCreate;
 import com.venfit.backend.rfq.MailDrafts.DraftCreated;
 import com.venfit.backend.rfq.Replies.Classified;
 import com.venfit.backend.rfq.Replies.ToolReply;
+import com.venfit.backend.rfq.RfqQueries.RfqView;
 import jakarta.validation.Valid;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -23,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 /** 에이전트 도구 API. 호출자와 실행 상태는 앞단이 확인하고, 여기서는 대상 품목행만 대조한다. */
 @RestController
@@ -33,10 +35,12 @@ class RfqToolController {
 
     private final MailDrafts drafts;
     private final Replies replies;
+    private final RfqQueries queries;
 
-    RfqToolController(MailDrafts drafts, Replies replies) {
+    RfqToolController(MailDrafts drafts, Replies replies, RfqQueries queries) {
         this.drafts = drafts;
         this.replies = replies;
+        this.queries = queries;
     }
 
     /** T-14 */
@@ -50,6 +54,25 @@ class RfqToolController {
             @Valid @RequestBody DraftCreate request) {
         drafts.requireOwnReminder(run, request);
         return new Data<>(drafts.create(lineId, request));
+    }
+
+    /** T-35 */
+    @ToolCallers(
+            value = {Agent.QUOTATION, Agent.NEGOTIATION},
+            systemTasks = "REMINDER_DRAFT")
+    @GetMapping("/rfq-vendors/{rfqVendorId}/rfq")
+    Data<RfqView> rfq(@RequestHeader(LINE) UUID lineId, @PathVariable UUID rfqVendorId) {
+        return new Data<>(queries.forAgent(lineId, rfqVendorId));
+    }
+
+    /** T-36 */
+    @ToolCallers({Agent.QUOTATION, Agent.NEGOTIATION})
+    @GetMapping("/mail-drafts/{draftId}")
+    Data<JsonNode> draft(
+            @RequestHeader(LINE) UUID lineId,
+            @PathVariable UUID draftId,
+            @RequestParam(required = false) Integer versionNo) {
+        return new Data<>(drafts.forAgent(lineId, draftId, versionNo));
     }
 
     /** T-15 */

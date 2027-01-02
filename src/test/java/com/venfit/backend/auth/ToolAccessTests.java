@@ -450,6 +450,30 @@ class ToolAccessTests {
                                 .header("X-Pr-Line-Id", LINE)));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "rfq-vendors/{id}/rfq, 404, NOT_FOUND",
+        "mail-drafts/{id}, 403, ACTION_NOT_ALLOWED",
+        "rfq-vendors/{id}/negotiation-targets, 403, ACTION_NOT_ALLOWED"
+    })
+    void automaticReminderCanLookUpOnlyTheRfq(String path, int expectedStatus, String code)
+            throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, "SCHEDULE", "REMINDER_DRAFT");
+        var result =
+                mvc.perform(
+                        onToolPort(
+                                get("/tools/v1/" + path, UUID.randomUUID())
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", "quotation")
+                                        .header("X-Pr-Line-Id", LINE)));
+        ToolRun acceptedRun =
+                expectedStatus == 404 ? new ToolRun(run, "REMINDER_DRAFT", "SYSTEM") : null;
+        result.andExpect(status().is(expectedStatus))
+                .andExpect(jsonPath("$.error.code").value(code))
+                .andExpect(request().attribute(ToolRun.NAME, (Object) acceptedRun));
+    }
+
     /** 자동 작업에 연 도구 전부. 도구를 더 열면 여기도 고친다. */
     @Test
     void automaticTasksOpenOnlyTheseTools() {
@@ -485,6 +509,9 @@ class ToolAccessTests {
                                         "[POST] [/tools/v1/vendors/candidates]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
+                                        "[POST] [/tools/v1/terms/resolve]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
                                         "[POST] [/tools/v1/graph/query]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
@@ -501,6 +528,9 @@ class ToolAccessTests {
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
                                         "[POST] [/tools/v1/mail-drafts]",
+                                        List.of("REMINDER_DRAFT")),
+                                Map.entry(
+                                        "[GET] [/tools/v1/rfq-vendors/{rfqVendorId}/rfq]",
                                         List.of("REMINDER_DRAFT")),
                                 Map.entry(
                                         "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
@@ -2252,6 +2282,49 @@ class ToolAccessTests {
         requesterLogin("REQUESTER");
         UUID requester = chat("REQUESTER", null, null);
         refused(mvc.perform(briefingTool(requester, "buyer")), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void termResolveRejectsDisallowedAgentsAndTasks() throws Exception {
+        UUID quoteRun = run("RUNNING", "SYSTEM", LINE, "MAIL_RECEIVED", "QUOTE_EXTRACT");
+        refused(
+                mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/terms/resolve")
+                                        .contentType("application/json")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", quoteRun)
+                                        .header("X-Agent-Id", "quotation")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .content("{\"text\":\"밸브\"}"))),
+                403,
+                "ACTION_NOT_ALLOWED");
+        UUID recommendRun = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        refused(
+                mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/terms/resolve")
+                                        .contentType("application/json")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", recommendRun)
+                                        .header("X-Agent-Id", "buyer")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .content("{\"text\":\"밸브\"}"))),
+                403,
+                "ACTION_NOT_ALLOWED");
+        UUID compareRun = run("RUNNING", "SYSTEM", LINE, "MAIL_RECEIVED", "QUOTE_COMPARE");
+        refused(
+                mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/terms/resolve")
+                                        .contentType("application/json")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", compareRun)
+                                        .header("X-Agent-Id", "quotation")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .content("{\"text\":\"밸브\"}"))),
+                403,
+                "ACTION_NOT_ALLOWED");
     }
 
     private MockHttpServletRequestBuilder briefingTool(UUID run, String agent) {

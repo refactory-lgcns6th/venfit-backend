@@ -168,6 +168,10 @@ class LegalReviewTests extends NegotiationApiTest {
         assertThat(acks.getFirst().path("legalAckBy").asString()).isEqualTo("P20101");
         assertThat(ADAPTER.sends()).isEmpty();
         assertThat(shown(mail).path("legalReview").toString()).doesNotContain("메모");
+        var tool = read("/tools/v1/mail-drafts/" + mail.draftId());
+        assertThat(tool.data().path("legalReview").path("reviewRating").asString())
+                .isEqualTo(rating);
+        assertThat(tool.body().toString()).doesNotContain("메모");
         assertThat(count("draft_version WHERE legal_review ->> 'ackNote' LIKE '%메모'")).isEqualTo(1);
         assertThat(approve(mail, key()).data().path("status").asString()).isEqualTo("SUCCEEDED");
         assertThat(ADAPTER.sends()).hasSize(1);

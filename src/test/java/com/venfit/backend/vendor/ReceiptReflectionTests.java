@@ -3,12 +3,14 @@ package com.venfit.backend.vendor;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.rfq.RfqApiTest;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -16,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.support.TransactionTemplate;
 
 class ReceiptReflectionTests extends RfqApiTest {
 
@@ -25,6 +28,8 @@ class ReceiptReflectionTests extends RfqApiTest {
     private static final OffsetDateTime FIRST = OffsetDateTime.parse("2026-12-28T01:00:00Z");
 
     @Autowired ReceiptReflection reflection;
+    @Autowired Access access;
+    @Autowired TransactionTemplate tx;
 
     @AfterEach
     void removeReceipts() {
@@ -41,6 +46,7 @@ class ReceiptReflectionTests extends RfqApiTest {
         reflection.run(FIRST.plusDays(1));
 
         assertThat(ADAPTER.receiptQueries).containsExactly(FIRST_QUERY, FIRST_QUERY);
+        assertThat(ADAPTER.count("GET", "/erp/v1/items")).isOne();
         assertThat(
                         jdbc.sql(
                                         """
@@ -69,6 +75,92 @@ class ReceiptReflectionTests extends RfqApiTest {
                                 .query(Integer.class)
                                 .single())
                 .isEqualTo(2);
+    }
+
+    @Test
+    void doesNotCallAnOldItemWhenOnlyItsNamedReceiptIsReturnedAgain() {
+        items(RAW_NAME);
+        var old = receipt("A", "MAT-459");
+        page(FIRST_QUERY, null, old);
+        reflection.run(FIRST);
+
+        page(FIRST_QUERY, null, old, receipt("B", "MAT-460"));
+        items("MAT-460", "새 품목");
+        ADAPTER.duringItems =
+                () -> {
+                    if ("code=MAT-459".equals(ADAPTER.itemQuery)) {
+                        ADAPTER.items = "503 ERP_UNAVAILABLE";
+                    }
+                };
+        reflection.run(FIRST.plusDays(1));
+
+        assertThat(ADAPTER.count("GET", "/erp/v1/items")).isEqualTo(2);
+        assertThat(names()).containsExactlyInAnyOrder(RAW_NAME, "새 품목");
+
+        ADAPTER.duringItems = null;
+        page(
+                "since=2026-12-26",
+                null,
+                old,
+                new ErpReceipt(
+                        "A",
+                        "receipt-459",
+                        "00002",
+                        "V459",
+                        "0000001014",
+                        "MAT-459",
+                        "2026-12-27"));
+        items("새 행에서 조회한 이름");
+        reflection.run(FIRST.plusDays(2));
+
+        assertThat(ADAPTER.count("GET", "/erp/v1/items")).isEqualTo(3);
+        assertThat(names()).containsExactlyInAnyOrder(RAW_NAME, "새 품목", "새 행에서 조회한 이름");
+    }
+
+    @Test
+    void appliesCorrectedErpBusinessNumberOnlyWhilePending() {
+        items(RAW_NAME);
+        var conflict = receipt("A", "MAT-459", "V14", "0000001001");
+        page(FIRST_QUERY, null, conflict);
+        reflection.run(FIRST);
+        provideSpec();
+
+        page(FIRST_QUERY, null, receipt("A", "MAT-459", "V14", null));
+        reflection.run(FIRST.plusDays(1));
+        assertThat(storedBusinessNumber()).isEqualTo("0000001001");
+        assertThat(confirmedSites()).isEmpty();
+
+        page("since=2026-12-26", null, receipt("A", "MAT-459", "V14", "0000001014"));
+        reflection.run(FIRST.plusDays(2));
+        assertThat(storedBusinessNumber()).isEqualTo("0000001014");
+        assertThat(confirmedSites()).containsExactly("A");
+
+        page("since=2026-12-27", null, conflict);
+        reflection.run(FIRST.plusDays(3));
+        assertThat(storedBusinessNumber()).isEqualTo("0000001014");
+        assertThat(confirmedSites()).containsExactly("A");
+    }
+
+    @Test
+    void leavesNoWritesWhileAnotherTransactionHoldsTheReceiptLock() {
+        items(RAW_NAME);
+        page(FIRST_QUERY, null, receipt("A", "MAT-459"));
+        tx.executeWithoutResult(status -> {
+            jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))")
+                    .param("schedule.receipt-reflect.daily/" + access.tenantId())
+                    .query((rs, i) -> true)
+                    .single();
+            CompletableFuture.runAsync(() -> reflection.run(FIRST))
+                    .orTimeout(5, TimeUnit.SECONDS)
+                    .join();
+            assertThat(ADAPTER.count("GET", "/erp/v1/items")).isOne();
+            assertThat(names()).isEmpty();
+            assertThat(done()).isZero();
+        });
+
+        reflection.run(FIRST);
+        assertThat(names()).containsExactly(RAW_NAME);
+        assertThat(done()).isOne();
     }
 
     @Test
@@ -383,6 +475,13 @@ class ReceiptReflectionTests extends RfqApiTest {
                 .list();
     }
 
+    private String storedBusinessNumber() {
+        return jdbc.sql(
+                        "SELECT business_no FROM venfit.receipt_record WHERE order_no = 'receipt-459'")
+                .query(String.class)
+                .single();
+    }
+
     private int done() {
         return jdbc.sql(
                         "SELECT count(*) FROM venfit.task_run WHERE task = 'TXN_ITEM_REFLECT' AND status = 'DONE'")
@@ -407,6 +506,10 @@ class ReceiptReflectionTests extends RfqApiTest {
     }
 
     private void items(String name) {
+        items("MAT-459", name);
+    }
+
+    private void items(String code, String name) {
         ADAPTER.items =
                 json.writeValueAsString(
                         Map.of(
@@ -416,7 +519,7 @@ class ReceiptReflectionTests extends RfqApiTest {
                                 List.of(
                                         Map.of(
                                                 "itemCode",
-                                                "MAT-459",
+                                                code,
                                                 "standardName",
                                                 name,
                                                 "spec",

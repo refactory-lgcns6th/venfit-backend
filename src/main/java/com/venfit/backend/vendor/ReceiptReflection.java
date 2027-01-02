@@ -22,6 +22,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -161,20 +162,42 @@ class ReceiptReflection {
 
     private Map<String, String> readItemNames(
             UUID tenant, List<CompletedReceipt> receipts, String token) {
-        Set<String> codes =
-                new HashSet<>(
-                        jdbc.sql(
-                                        """
-                                        SELECT DISTINCT item_code FROM venfit.receipt_record
-                                        WHERE tenant_id = ? AND confirmed_at IS NULL AND item_name IS NULL
-                                        """)
-                                .param(tenant)
-                                .query(String.class)
-                                .list());
-        receipts.stream()
-                .filter(ReceiptReflection::hasItemCode)
-                .map(CompletedReceipt::itemCode)
-                .forEach(codes::add);
+        var incoming = receipts.stream().filter(ReceiptReflection::hasItemCode).toList();
+        List<String> codes =
+                jdbc.sql(
+                                """
+                                SELECT item_code FROM venfit.receipt_record
+                                WHERE tenant_id = ? AND confirmed_at IS NULL AND item_name IS NULL
+                                UNION
+                                SELECT i.item_code
+                                FROM unnest(?::text[], ?::text[], ?::text[], ?::text[]) AS i(site_code, order_no, line_no, item_code)
+                                WHERE NOT EXISTS (
+                                    SELECT 1 FROM venfit.receipt_record r
+                                    WHERE r.tenant_id = ? AND r.site_code = i.site_code AND r.order_no = i.order_no
+                                      AND r.line_no = i.line_no AND r.item_name IS NOT NULL
+                                )
+                                """)
+                        .params(
+                                tenant,
+                                new SqlArrayValue(
+                                        "text",
+                                        incoming.stream()
+                                                .map(CompletedReceipt::siteCode)
+                                                .toArray()),
+                                new SqlArrayValue(
+                                        "text",
+                                        incoming.stream().map(CompletedReceipt::orderNo).toArray()),
+                                new SqlArrayValue(
+                                        "text",
+                                        incoming.stream().map(CompletedReceipt::lineNo).toArray()),
+                                new SqlArrayValue(
+                                        "text",
+                                        incoming.stream()
+                                                .map(CompletedReceipt::itemCode)
+                                                .toArray()),
+                                tenant)
+                        .query(String.class)
+                        .list();
         Map<String, String> names = new HashMap<>();
         codes.forEach(code -> names.put(code, findItemName(token, code)));
         return names;
@@ -202,7 +225,7 @@ class ReceiptReflection {
                                      base_month, business_no, checked_at)
                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, now())
                                 ON CONFLICT (tenant_id, site_code, order_no, line_no) DO UPDATE
-                                SET business_no = COALESCE(r.business_no, EXCLUDED.business_no),
+                                SET business_no = COALESCE(EXCLUDED.business_no, r.business_no),
                                     checked_at = now()
                                 WHERE r.confirmed_at IS NULL AND r.item_code = EXCLUDED.item_code
                                   AND r.supplier_code = EXCLUDED.supplier_code

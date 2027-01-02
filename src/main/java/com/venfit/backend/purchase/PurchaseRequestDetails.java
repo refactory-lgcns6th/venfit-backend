@@ -36,7 +36,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /** U-020 구매요청 목록과 U-021 상세. 읽기만 하고 아무것도 바꾸지 않는다. */
 @Service
-class PurchaseRequestDetails {
+public class PurchaseRequestDetails {
 
     private static final Logger log = LoggerFactory.getLogger(PurchaseRequestDetails.class);
 
@@ -53,7 +53,7 @@ class PurchaseRequestDetails {
     }
 
     /** 등록 뒤 진행 단계. 순서는 SLOWEST_FIRST가 정한다. */
-    enum Stage {
+    public enum Stage {
         RECOMMEND,
         RFQ,
         REPLY,
@@ -606,6 +606,11 @@ class PurchaseRequestDetails {
     private static Stage stage(ResultSet rs, String column) throws SQLException {
         String stage = rs.getString(column);
         return stage == null ? null : Stage.valueOf(stage);
+    }
+
+    /** U-021이 보여 주는 구매요청의 단계. 추천이 끝나기 전이면 null이다. */
+    public Stage requestStage(UUID purchaseRequestId) {
+        return lines(purchaseRequestId).stage();
     }
 
     Lines lines(UUID purchaseRequestId) {

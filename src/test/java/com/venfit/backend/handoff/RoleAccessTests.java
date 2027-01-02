@@ -35,6 +35,9 @@ class RoleAccessTests extends TenantIsolationTests {
                             "GET /api/v1/chat/sessions/{conversationId}",
                             Set.of(Role.REQUESTER, Role.BUYER)),
                     entry(
+                            "POST /api/v1/chat/sessions/{conversationId}/resume",
+                            Set.of(Role.REQUESTER, Role.BUYER)),
+                    entry(
                             "POST /api/v1/chat/sessions/{conversationId}/scope-consent",
                             Set.of(Role.REQUESTER)),
                     entry(SEARCH, Set.of(Role.REQUESTER, Role.BUYER)),

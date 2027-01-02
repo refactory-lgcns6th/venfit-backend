@@ -84,6 +84,12 @@ class ChatController {
         return new Data<>(history.detail(conversationId));
     }
 
+    /** U-005 */
+    @PostMapping("/{conversationId}/resume")
+    Data<ChatHistory.Resumed> resume(@PathVariable UUID conversationId) {
+        return new Data<>(history.resume(conversationId));
+    }
+
     /**
      * U-002. 답변이 끝날 때까지 요청 스레드에서 바로 쓴다. shortcut: 동시에 답하는 대화가 Tomcat 스레드 수(200)까지다, 넘으면 비동기로 바꾼다.
      */

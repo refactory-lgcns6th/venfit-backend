@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -316,6 +317,144 @@ class ChatHistoryTests {
         assertThat(reply.body().toString()).doesNotContain("지난 질문");
     }
 
+    /** 등록 전에는 구매요청 상태를, 등록 뒤에는 구매요청 상세(U-021)와 같은 단계를 준다. */
+    @Test
+    void resumeTellsWhereTheWorkStopped() {
+        UUID conversation = conversation("M77", 24);
+        UUID request = request(conversation, "DRAFTING", null);
+        UUID line = line(request, 1, "MAT-1", "볼트", "NEEDS_ANSWER");
+        UUID other = conversation("M77", 1);
+        String before = saved();
+
+        var resumed = resume(conversation);
+        assertThat(resumed.status()).isEqualTo(200);
+        assertThat(resumed.data().propertyNames())
+                .containsExactlyInAnyOrder(
+                        "conversationId", "taskRunId", "stage", "purchaseRequestId");
+        assertThat(resumed.data().path("conversationId").asString())
+                .isEqualTo(conversation.toString());
+        assertThat(resumed.data().path("taskRunId").isNull()).isTrue();
+        assertThat(resumed.data().path("stage").asString()).isEqualTo("DRAFTING");
+        assertThat(resumed.data().path("purchaseRequestId").asString())
+                .isEqualTo(request.toString());
+
+        UUID latest = run(conversation, "CHAT", 1);
+        run(conversation, "CHAT", 2);
+        run(conversation, "VENDOR_RECOMMEND", 0);
+        run(other, "CHAT", 0);
+        assertThat(resume(conversation).data().path("taskRunId").asString())
+                .isEqualTo(latest.toString());
+
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET status = 'REGISTERED', erp_pr_no = 'PR-77' WHERE purchase_request_id = ?")
+                .param(request)
+                .update();
+        // 추천이 끝나기 전이면 U-021처럼 단계가 없다.
+        assertThat(resume(conversation).data().path("stage").isNull()).isTrue();
+        record(line, "RECOMMEND_DONE");
+        record(line, "MAIL_SENT");
+        assertThat(resume(conversation).data().path("stage").asString()).isEqualTo("RFQ");
+
+        // 확인만 하므로 새 실행도, 대화의 활동 시각도 생기지 않는다.
+        assertThat(jdbc.sql("SELECT count(*) FROM venfit.task_run").query(Integer.class).single())
+                .isEqualTo(4);
+        assertThat(saved()).isEqualTo(before);
+    }
+
+    @Test
+    void resumeDoesNotChooseBetweenActiveRequests() {
+        UUID conversation = conversation("M77", 1);
+        UUID first = request(conversation, "DRAFTING", null);
+        UUID second = request(conversation, "REGISTERED", "PR-77");
+        UUID line = line(second, 1, "MAT-1", "볼트", "REGISTERED");
+        line(second, 2, "MAT-2", "너트", "REGISTERED"); // 품목행이 여럿이어도 구매요청은 하나다
+        var both = resume(conversation);
+        assertThat(both.status()).isEqualTo(200);
+        assertThat(both.data().path("stage").isNull()).isTrue();
+        assertThat(both.data().has("purchaseRequestId")).isFalse();
+
+        // 끝난 구매요청은 세지 않는다.
+        transfer(line, "DONE");
+        assertThat(resume(conversation).data().has("purchaseRequestId")).isFalse();
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET status = 'CANCELLED' WHERE purchase_request_id = ?")
+                .param(first)
+                .update();
+        assertThat(resume(conversation).data().path("purchaseRequestId").asString())
+                .isEqualTo(second.toString());
+    }
+
+    @Test
+    void conversationWithoutActiveWorkIsNotResumable() {
+        assertNotResumable(conversation("M77", 1));
+
+        UUID cancelled = conversation("M77", 1);
+        request(cancelled, "CANCELLED", null);
+        assertNotResumable(cancelled);
+
+        UUID deleted = conversation("M77", 1);
+        close(line(request(deleted, "REGISTERED", "PR-1"), 1, "MAT-1", "볼트", "REGISTERED"));
+        assertNotResumable(deleted);
+
+        UUID transferred = conversation("M77", 1);
+        transfer(
+                line(request(transferred, "REGISTERED", "PR-2"), 1, "MAT-1", "볼트", "REGISTERED"),
+                "DONE");
+        assertNotResumable(transferred);
+
+        // 메시지를 더 보낼 수 없는 대화는 업무가 남아 있어도 이어 쓸 수 없다.
+        UUID closed = conversation("M77", 1);
+        request(closed, "DRAFTING", null);
+        jdbc.sql("UPDATE venfit.conversation SET status = 'CLOSED' WHERE conversation_id = ?")
+                .param(closed)
+                .update();
+        assertNotResumable(closed);
+
+        UUID expired = conversation("M77", 90 * 24);
+        request(expired, "DRAFTING", null);
+        var reply = resume(expired);
+        assertThat(reply.status()).isEqualTo(410);
+        assertThat(reply.code()).isEqualTo("RETENTION_EXPIRED");
+    }
+
+    @Test
+    void onlyTheCurrentBuyerResumesALineConversation() {
+        UUID request = request(conversation("M78", 1), "REGISTERED", "PR-78");
+        UUID line = line(request, 1, "MAT-1", "볼트", "REGISTERED");
+        UUID buyers = lineConversation("P77", line);
+        assertThat(resume(buyers).status()).isEqualTo(404);
+
+        login("P77", Role.BUYER);
+        var resumed = resume(buyers);
+        assertThat(resumed.status()).isEqualTo(200);
+        assertThat(resumed.data().path("purchaseRequestId").asString())
+                .isEqualTo(request.toString());
+
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET buyer_emp_no = 'P78' WHERE purchase_request_id = ?")
+                .param(request)
+                .update();
+        assertThat(resume(buyers).code()).isEqualTo("NOT_FOUND");
+
+        login("P77", Role.OPERATOR);
+        assertThat(resume(buyers).code()).isEqualTo("FORBIDDEN");
+    }
+
+    /** U-005. 상세(U-004)의 resumable과 언제나 같은 답인지도 본다. */
+    private Reply resume(UUID conversation) {
+        var reply = call(MockMvcRequestBuilders.post(PATH + "/" + conversation + "/resume"));
+        var detail = get("/" + conversation);
+        assertThat(detail.data().path("resumable").asBoolean(false))
+                .isEqualTo(reply.status() == 200);
+        return reply;
+    }
+
+    private void assertNotResumable(UUID conversation) {
+        var reply = resume(conversation);
+        assertThat(reply.status()).isEqualTo(409);
+        assertThat(reply.code()).isEqualTo("NOT_RESUMABLE");
+    }
+
     private void assertHidden(UUID conversation) {
         var reply = get("/" + conversation);
         assertThat(reply.status()).isEqualTo(404);
@@ -390,6 +529,32 @@ class ChatHistoryTests {
                 .update();
     }
 
+    private UUID run(UUID conversation, String task, int hoursAgo) {
+        return jdbc.sql(
+                        """
+                        WITH m AS (
+                            INSERT INTO venfit.chat_message (tenant_id, conversation_id, turn_id, role, content)
+                            SELECT tenant_id, conversation_id, gen_random_uuid(), 'USER', '질문' FROM venfit.conversation WHERE conversation_id = ?
+                            RETURNING tenant_id, chat_message_id, turn_id)
+                        INSERT INTO venfit.task_run (tenant_id, start_kind, event_id, task, status, chat_message_id, started_at)
+                        SELECT tenant_id, 'CHAT_TURN', turn_id, ?, 'DONE', chat_message_id, now() - make_interval(hours => ?) FROM m
+                        RETURNING task_run_id\
+                        """)
+                .params(conversation, task, hoursAgo)
+                .query(UUID.class)
+                .single();
+    }
+
+    private void record(UUID line, String kind) {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.work_record (tenant_id, purchase_request_id, purchase_request_line_id, kind, actor_kind)
+                        SELECT tenant_id, purchase_request_id, purchase_request_line_id, ?, 'SYSTEM' FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?\
+                        """)
+                .params(kind, line)
+                .update();
+    }
+
     private void active(UUID conversation, String at) {
         jdbc.sql(
                         "UPDATE venfit.conversation SET last_turn_at = ?::timestamptz WHERE conversation_id = ?")
@@ -427,11 +592,12 @@ class ChatHistoryTests {
     }
 
     private Reply get(String path) {
+        return call(MockMvcRequestBuilders.get(URI.create(PATH + path)));
+    }
+
+    private Reply call(RequestBuilder request) {
         try {
-            var response =
-                    mvc.perform(MockMvcRequestBuilders.get(URI.create(PATH + path)))
-                            .andReturn()
-                            .getResponse();
+            var response = mvc.perform(request).andReturn().getResponse();
             return new Reply(response.getStatus(), json.readTree(response.getContentAsByteArray()));
         } catch (Exception e) {
             throw new IllegalStateException(e);

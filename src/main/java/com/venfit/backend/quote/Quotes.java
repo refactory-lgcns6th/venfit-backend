@@ -21,7 +21,6 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Currency;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,7 +32,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
@@ -57,34 +55,33 @@ public class Quotes {
     private static final Pattern FOREIGN_CURRENCY =
             Pattern.compile(
                     "(?i)(?<![A-Z])(?:USD|EUR|JPY|CNY)(?![A-Z])|[$€¥]|\\d\\s*(?:달러|유로|엔|위안)");
+    // 단위·품번(ROL·CUP·GEL·TOP·ALL·PEN 등)과 겹치는 옛·희소 코드를 피해 실거래 외화만 둔다.
     private static final String FOREIGN_CURRENCY_CODE =
-            Currency.getAvailableCurrencies().stream()
-                    .map(Currency::getCurrencyCode)
-                    .filter(code -> !"KRW".equals(code))
-                    .collect(Collectors.joining("|", "(?:", ")"));
+            "(?:USD|EUR|JPY|CNY|CNH|RMB|GBP|CHF|CAD|AUD|NZD|HKD|SGD|TWD|THB|VND|MYR|IDR|PHP|INR|PKR"
+                    + "|SEK|NOK|DKK|PLN|CZK|HUF|RON|BGN|ISK|TRY|RUB|UAH|ILS|AED|SAR|QAR|KWD|BHD|OMR"
+                    + "|ZAR|EGP|MXN|BRL|ARS|CLP|COP)";
     private static final String FOREIGN_CURRENCY_TOKEN =
             "(?<![a-z0-9_-])"
                     + FOREIGN_CURRENCY_CODE
                     + "(?![a-z0-9_-])"
-                    + "|[\\p{Sc}&&[^₩￦]]|파운드(?!\\h*\\(?\\h*lbs?\\b)|루피|바트|링깃|페소|리라|프랑|루블|베트남\\h*동"
+                    + "|[\\p{Sc}&&[^₩￦]]|pounds?\\h+sterling|파운드(?!\\h*\\(?\\h*lbs?\\b)|루피|바트|링깃|페소|리라|프랑|루블|베트남\\h*동"
                     + "|(?:호주|캐나다|싱가포르|미국|홍콩)\\h*달러|영국\\h*파운드";
     // PDF 변환본의 표 구분자와 괄호는 금액과 통화 사이에 남을 수 있다.
     private static final String CURRENCY_SEPARATOR = "[\\h\\p{Ps}\\p{Pe}|*_:：=·]";
-    private static final String CURRENCY_GAP = CURRENCY_SEPARATOR + "*";
+    private static final String CURRENCY_GAP = CURRENCY_SEPARATOR + "*+";
     private static final Pattern FOREIGN_AMOUNT_PREFIX =
             Pattern.compile("(?i)(?:" + FOREIGN_CURRENCY_TOKEN + ")" + CURRENCY_GAP + "$");
     private static final Pattern FOREIGN_AMOUNT_SUFFIX =
             Pattern.compile("(?i)" + CURRENCY_GAP + "(?:" + FOREIGN_CURRENCY_TOKEN + ")");
     private static final String DECLARATION_SEPARATOR =
-            "(?:"
+            "(?:[\\h\\p{Ps}\\p{Pe}*_·]*+[:：=|][\\s\\p{Ps}\\p{Pe}|*_]*+|"
                     + CURRENCY_SEPARATOR
-                    + "*[:：=|][\\s\\p{Ps}\\p{Pe}|*_]*|"
-                    + CURRENCY_SEPARATOR
-                    + "+)";
+                    + "++)";
     private static final Pattern FOREIGN_CURRENCY_DECLARATION =
             Pattern.compile(
                     "(?im)(?:(?:통화|\\bcurrency)(?:\\h*(?:코드|단위|code|unit))?"
-                            + "|(?:^[\\h|*•-]*|[\\p{Ps}|]\\h*)(?:(?:금액\\h*)?단위|(?:amount|price)\\h+unit|금액|합계|total))"
+                            + "|\\b(?:prices?|amounts?|quoted|billed|payable)\\h+(?:are\\h+)?in"
+                            + "|(?:^[\\h|*•-]*+|[\\p{Ps}|]\\h*+)(?:(?:금액\\h*)?단위|(?:amount|price)\\h+unit|(?:unit|total|net|gross)\\h+price|단가|공급가액|공급가|총액|금액|합계|subtotal|total|price|amount))"
                             + DECLARATION_SEPARATOR
                             + "(?:"
                             + FOREIGN_CURRENCY_TOKEN

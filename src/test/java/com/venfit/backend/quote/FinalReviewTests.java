@@ -577,6 +577,50 @@ class FinalReviewTests {
     }
 
     @Test
+    void t21ShortQuoteNoAndItemCodeDoNotBreakAmounts() {
+        var setup =
+                QuoteFixtures.insertRfqAndThreeVendors(
+                        jdbc, OffsetDateTime.now(ZoneOffset.UTC).minusDays(1));
+        extractBody(
+                setup.v14(),
+                "견적번호: V14-Q1\n수량: 2 EA\n단가: 600,000원\n합계: 1,200,000원 (부가세 별도)\n납기: 발주 후 10일",
+                OffsetDateTime.now(ZoneOffset.UTC).minusDays(2));
+        var basis =
+                comparisons
+                        .compareForBuyer(
+                                QuoteFixtures.LINE,
+                                new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null))
+                        .quoteComparisonId();
+
+        // {견적번호, ERP 품목 코드}
+        for (String[] codes :
+                List.of(
+                        new String[] {"200", "X-1"},
+                        new String[] {"1", "X-1"},
+                        new String[] {"V14-Q1", "200"},
+                        new String[] {"V14-Q1", "1"},
+                        new String[] {"Q(1)+", "X-1"})) {
+            jdbc.sql("UPDATE venfit.quote SET vendor_quote_no = ?").param(codes[0]).update();
+            jdbc.sql(
+                            "UPDATE venfit.purchase_request_line SET erp_item_code = ? WHERE purchase_request_line_id = ?")
+                    .params(codes[1], QuoteFixtures.LINE)
+                    .update();
+            for (String right :
+                    List.of(
+                            "최종 금액 1,200,000원입니다.",
+                            "최종 금액 1200000원.",
+                            "견적 " + codes[0] + ", 품목 " + codes[1] + ". 최종 금액 1,200,000원",
+                            "최종 금액 1,200,000원, 견적 " + codes[0] + ".")) {
+                assertThat(prepare(basis, setup.v14(), right))
+                        .as(codes[0] + "/" + codes[1] + " " + right)
+                        .isEqualTo("OK");
+            }
+            assertThat(prepare(basis, setup.v14(), "최종 금액 1,100,000원입니다."))
+                    .isEqualTo("VALIDATION_FAILED");
+        }
+    }
+
+    @Test
     void t21NeedsEarlyReasonAndReadsEveryNumber() throws Exception {
         var setup =
                 QuoteFixtures.insertRfqAndThreeVendors(

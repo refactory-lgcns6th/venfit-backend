@@ -386,12 +386,8 @@ public class FinalReviews {
             scrubbed = sb.toString();
         }
 
-        if (row.vendorQuoteNo() != null && !row.vendorQuoteNo().isBlank()) {
-            scrubbed = scrubbed.replace(row.vendorQuoteNo(), " ");
-        }
-        if (line.erpItemCode() != null && !line.erpItemCode().isBlank()) {
-            scrubbed = scrubbed.replace(line.erpItemCode(), " ");
-        }
+        scrubbed = eraseCode(scrubbed, row.vendorQuoteNo());
+        scrubbed = eraseCode(scrubbed, line.erpItemCode());
         // 규격(φ6, 120mm)은 요청 품목에 적힌 그대로일 때만 숫자 대조에서 뺀다.
         for (String word :
                 (line.itemName() + " " + support.toJson(line.specs()))
@@ -428,6 +424,14 @@ public class FinalReviews {
                         List.of("text"));
             }
         }
+    }
+
+    /** 번호가 더 긴 숫자의 일부이면 두어 금액이 깨지지 않게 한다. */
+    private static String eraseCode(String text, String code) {
+        if (code == null || code.isBlank()) {
+            return text;
+        }
+        return text.replaceAll("(?<!\\d[,.]?)" + Pattern.quote(code) + "(?![,.]?\\d)", " ");
     }
 
     private static boolean same(BigDecimal value, BigDecimal... allowed) {

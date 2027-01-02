@@ -73,7 +73,10 @@ class QuoteToolsController {
     Data<FinalReviews.PrepareResponse> prepareFinalReview(
             @PathVariable UUID purchaseRequestLineId,
             @RequestHeader("X-Pr-Line-Id") UUID headerLineId,
+            @RequestAttribute(ToolRun.NAME) ToolRun run,
             @RequestBody FinalReviews.PrepareRequest body) {
-        return new Data<>(finalReviews.prepareForTool(purchaseRequestLineId, body, headerLineId));
+        return new Data<>(
+                finalReviews.prepareForTool(
+                        purchaseRequestLineId, body, headerLineId, run.taskRunId()));
     }
 }

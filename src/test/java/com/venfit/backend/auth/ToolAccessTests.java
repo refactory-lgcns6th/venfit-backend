@@ -688,6 +688,20 @@ class ToolAccessTests {
                                     .query(String.class)
                                     .single())
                     .isEqualTo("PASS70unitPrice");
+
+            // 품목별 구매 담당자 채팅에서 X-Pr-Line-Id를 생략해도 대화의 품목행으로 구매요청 한도를 검사한다
+            UUID lineChat = chat("BUYER", null, LINE, "P20101");
+            rejected(
+                    mvc.perform(
+                            onToolPort(
+                                    post("/tools/v1/runs/" + lineChat + "/usage")
+                                            .header("Authorization", "Bearer agent-token")
+                                            .header("X-Run-Id", lineChat)
+                                            .header("X-Agent-Id", "buyer")
+                                            .contentType("application/json")
+                                            .content(reservation))),
+                    429,
+                    "USAGE_LIMIT_REACHED");
         } finally {
             jdbc.sql("DELETE FROM venfit.llm_usage").update();
             jdbc.sql("DELETE FROM venfit.app_config WHERE config_key = 'limits'").update();

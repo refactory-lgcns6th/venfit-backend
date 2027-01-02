@@ -93,7 +93,7 @@ class RunToolsController {
             @RequestAttribute(ToolRun.NAME) ToolRun run,
             @PathVariable UUID taskRunId,
             @RequestHeader(name = "X-Pr-Id", required = false) UUID requestId,
-            @RequestHeader(name = "X-Pr-Line-Id", required = false) UUID lineId,
+            @RequestAttribute(name = ToolRun.LINE_ID, required = false) UUID lineId,
             @Valid @RequestBody ModelUsage.Entry request) {
         requireOwn(run, taskRunId);
         return new Data<>(usage.record(run, requestId, lineId, request));

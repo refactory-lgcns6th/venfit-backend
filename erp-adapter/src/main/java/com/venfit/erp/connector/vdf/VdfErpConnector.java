@@ -129,19 +129,25 @@ class VdfErpConnector implements ErpConnector {
         var orderUnits =
                 fields(PRODUCT, "A_ProductProcurement", "PurchaseOrderQuantityUnit", auth, filter);
         var packages = new LinkedHashMap<String, PackageRule>();
+        var inexact = new HashSet<String>();
         for (var row : vdf.read(PRODUCT, "A_ProductUnitsOfMeasure", auth, filter)) {
             if (row.get("AlternativeUnit") instanceof String unit && !unit.isBlank()) {
+                var numerator = decimal(row, "QuantityNumerator");
+                var denominator = decimal(row, "QuantityDenominator");
                 try {
+                    // 소수 3자리로 정확하지 않거나 분모가 0이면 반올림하지 않는다.
                     String qty =
-                            VdfValues.qty(
-                                    decimal(row, "QuantityNumerator")
-                                            .divide(decimal(row, "QuantityDenominator")));
+                            numerator
+                                    .divide(denominator, 3, RoundingMode.UNNECESSARY)
+                                    .toPlainString();
                     packages.put(text(row, "Product"), new PackageRule(unit, qty));
                 } catch (ArithmeticException e) {
-                    throw ApiException.unavailable();
+                    inexact.add(text(row, "Product"));
                 }
             }
         }
+        // 다른 단위의 환산값이 남으면 요청자가 생략된 단위의 포장당 수량을 직접 입력할 수 없다.
+        packages.keySet().removeAll(inexact);
         List<Item> items =
                 products.stream()
                         .filter(row -> code == null || code.equals(row.get("Product")))

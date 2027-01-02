@@ -43,7 +43,8 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  *
  * <p>새 API에서 실패하면 고객사 조건을 확인하고, 본문이 필요하면 BODIES에, 새 ID는 seed에, 새 목록은 listed에 더한다.
  */
-@TestPropertySource(properties = "AGENT_API_URL=") // .env의 실제 에이전트를 부르지 않는다
+// .env의 실제 에이전트와 임베딩 모델을 쓰지 않는다
+@TestPropertySource(properties = {"AGENT_API_URL=", "TERM_EMBEDDING_MODEL_ID="})
 abstract class TenantIsolationTests extends RfqApiTest {
 
     private static final String UOM_PREVIEW =
@@ -57,6 +58,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     "POST /api/v1/admin/signal-permission",
                     "POST /api/v1/auth/logout",
                     "POST /tools/v1/legal/search", // 모든 고객사가 함께 쓰는 조문
+                    "POST /tools/v1/graph/query", // 고객사 자료가 없는 스펙 그래프
+                    "POST /tools/v1/web/search", // 공개 웹
                     "POST /tools/v1/web/fetch"); // 공개 웹 페이지
 
     static final String NOTIFICATION_STREAM = "GET /api/v1/notifications/stream";
@@ -65,16 +68,19 @@ abstract class TenantIsolationTests extends RfqApiTest {
     static final Set<String> NO_ROLE =
             Set.of("GET /api/v1/auth/login", "POST /api/v1/auth/logout", "GET /api/v1/me");
 
-    /** 시험에 없는 ERP와 에이전트를 부르는 곳까지 가서 503이 나는 API. 다른 API의 503은 실패다. */
+    /** 시험에 없는 ERP와 에이전트, 임베딩 모델이 필요한 곳까지 가서 503이 나는 API. 다른 API의 503은 실패다. */
     private static final Set<String> NEEDS_SERVER =
             Set.of(
                     "POST /api/v1/chat/sessions/{conversationId}/messages",
                     "POST /api/v1/erp-transfers/{draftId}/receipts/{handoffReceiptId}/resolve",
-                    "POST /tools/v1/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-drafts");
+                    "POST /tools/v1/purchase-request-lines/{purchaseRequestLineId}/erp-transfer-drafts",
+                    "POST /tools/v1/vendors/candidates");
 
     /** T-13. 진행 중인 평가와 그 평가를 맡은 추천 실행으로 부른다. */
     private static final String SAVE_EVALUATION =
             "/tools/v1/eval-runs/{evalRunId}/vendors/{vendorId}";
+
+    private static final String SAVE_OBSERVATION = "/tools/v1/vendors/{vendorId}/observations";
 
     /** 본문 검사에서 먼저 끝나지 않게 하는 본문. {이름}은 심은 자료의 ID다. */
     private static final Map<String, String> BODIES = new HashMap<>();
@@ -139,6 +145,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 SAVE_EVALUATION,
                 "{'status':'RECOMMENDABLE','erpTradingStatus':'TRADABLE','rank':1,'reason':'시험','reasonEvidenceIds':['900000001'],'specMatch':'VERIFIED','itemMatch':{'matchedSpecCount':1,'totalSpecCount':1,'matches':[]},'judgments':[]}");
+        BODIES.put(
+                SAVE_OBSERVATION,
+                "{'evalRunId':'{openEvalRunId}','callNo':1,'metaCode':'revenue','result':'UNRESOLVED','unresolvedReason':'NO_RESULT'}");
         BODIES.put("/api/v1/quotes/{quoteId}/source-selection", "{'rawDocId':'{rawDocId}'}");
         BODIES.put(
                 "/api/v1/quotes/{quoteId}/fields",
@@ -154,6 +163,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 toolLine + "/final-reviews",
                 "{'basisQuoteComparisonId':'{quoteComparisonId}','explanations':[]}");
+        BODIES.put(
+                line + "/recommendation/next-page",
+                "{'evalRunId':'10000000-0000-4000-8000-000000000021'}");
         BODIES.put(
                 line + "/recommendation/rerun", "{'conditions':[{'text':'시험','isRequired':true}]}");
         BODIES.put(
@@ -182,6 +194,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 "/tools/v1/metadata/collect",
                 "{'purchaseRequestLineId':'{purchaseRequestLineId}','targets':[{'vendorId':1014,'metaCodes':['product_spec']}],'triggerKind':'AUTO'}");
+        BODIES.put(
+                "/tools/v1/vendors/candidates",
+                "{'purchaseRequestLineId':'{purchaseRequestLineId}','specs':{'category':[],'specList':[]},'terms':[{'text':'시험','embedding':[]}],'embeddingModelId':'m'}");
         BODIES.put(
                 "/tools/v1/mail-drafts",
                 "{'kind':'RFQ_MAIL','rfqVendorId':'{rfqVendorId}','subject':'제목','body':'본문'}");
@@ -311,6 +326,12 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 insert(
                         "task_run (tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor, payload)",
                         "'ERP_EVENT', 'recommend', 'VENDOR_RECOMMEND', 'RUNNING', '{purchaseRequestLineId}', 'SYSTEM', '{\"evalRunId\": \"{openEvalRunId}\"}'"));
+        insert(
+                "collection_call (tenant_id, purchase_request_line_id, eval_run_id, request_id, request_body, call_no, calls_remaining)",
+                "'{purchaseRequestLineId}', '{openEvalRunId}', gen_random_uuid(), '{}', 1, 2");
+        insert(
+                "eval_collect_item (tenant_id, eval_run_id, vendor_id, meta_code, trigger, call_no, status)",
+                "'{openEvalRunId}', {vendorId}, 'revenue', 'AUTO', 1, 'UPDATING'");
         ids.put(
                 "chatMessageId",
                 insert(
@@ -449,7 +470,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
         String agent = loginFor(requester);
         String key = key();
         ToolRun run =
-                api.equals(SAVE_EVALUATION)
+                api.equals(SAVE_EVALUATION) || api.equals(SAVE_OBSERVATION)
                         ? new ToolRun(
                                 UUID.fromString(ids.get("recommendRunId")),
                                 "VENDOR_RECOMMEND",
@@ -662,6 +683,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     .filteredOn(api -> replies.get(api).status() == 503)
                     .containsExactlyInAnyOrderElementsOf(NEEDS_SERVER);
             assertThat(replies.get("PUT " + SAVE_EVALUATION).status()).isEqualTo(200);
+            assertThat(replies.get("POST " + SAVE_OBSERVATION).status()).isEqualTo(200);
         }
 
         @Test

@@ -38,6 +38,7 @@ import javax.net.ssl.TrustManagerFactory;
 import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
 import org.apache.hc.core5.concurrent.ComplexCancellable;
+import org.jsoup.Jsoup;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -86,10 +87,75 @@ class PageReaderTests {
                         + "<body><!-- 숨김 --><p>알루미나 &amp; 핀</p><table><tr><td>φ6</td><td>99.5%</td></tr></table></body></html>";
         serve("/p", "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8));
         PageReader.Page page = read(pages, "http://shop.example/p?q=secret-query#part");
-        assertThat(page.text()).isEqualTo("부품 알루미나 & 핀 φ6 99.5%");
+        assertThat(page.text()).isEqualTo("부품\n알루미나 & 핀\nφ6\t99.5%");
         assertThat(page.content()).isEqualTo(html.getBytes(StandardCharsets.UTF_8));
         assertThat(page.url()).isEqualTo("http://shop.example/p?q=secret-query");
         assertThat(connected).containsExactly(PUBLIC + ":80");
+    }
+
+    @Test
+    void keepsLinesAndColumnsWithoutSourceIndentation() {
+        String html =
+                """
+                <h1>규격</h1>
+                <ul><li>알루미나
+                    <a>핀</a><span>99.5%</span><br><br>연마</li><li>세라믹</li></ul>
+                <p>   </p>
+                <table>
+                    <tr><th>재질</th><td> SUS304L  </td></tr>
+                    <tr><td>호칭</td><td>DN25</td></tr>
+                </table>
+                <p>가<script>ignored()</script>나<style>body{}</style>다<!-- 주석 --><a>라</a><span>마</span><button>바</button>사</p>
+                <pre>치수  10
+                 mm</pre>
+                """;
+        assertThat(PageText.of(html.getBytes(StandardCharsets.UTF_8), true, null))
+                .isEqualTo(
+                        "규격\n알루미나 핀99.5%\n연마\n세라믹\n재질\tSUS304L\n호칭\tDN25\n가 나 다라마 바 사\n치수  10\n mm");
+    }
+
+    @Test
+    void keepsEmptyCellsAndFitsNestedTablesOnTheirOuterRow() {
+        String html =
+                """
+                <table>
+                  <tr><td></td><td>
+                    <p>가</p><div>나<br>다</div>
+                    <table><tr><td>라</td><td>마</td></tr><tr><td>바</td></tr></table>
+                  </td><td> </td><td>사</td><td></td></tr>
+                  <tr><td></td><td></td></tr>
+                  <tr><td>아</td><td></td></tr>
+                </table>
+                """;
+        assertThat(PageText.of(html.getBytes(StandardCharsets.UTF_8), true, null))
+                .isEqualTo("\t가 나 다 라 마 바\t\t사\t\n\t\n아\t");
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "<a href='/p'><div>재질</div>SUS304</a><span>10 mm</span> | 재질\\nSUS304 10 mm",
+                "<table><tr><td><a><div>호칭</div>DN25</a><span>10 MPa</span></td></tr></table> | 호칭 DN25 10 MPa",
+                "<span><section>A</section><div>B</div>C</span>D | A\\nB\\nC D",
+                "<x-spec><div>A</div>B</x-spec><em>C</em> | A\\nB C",
+                "<a><div>A</div>B</a><p>C</p> | A\\nB\\nC",
+                "<a><div>A</div>B</a><!-- note -->C | A\\nBC",
+                "<a><span><div>A</div>B</span></a>C | A\\nBC",
+                "<a>A<br>B</a><span>C</span> | A\\nBC",
+                "<a>A</a><span>B</span> | AB"
+            })
+    void keepsJsoupWordBoundariesAroundInlineElements(String html, String expected) {
+        String text = PageText.of(html.getBytes(StandardCharsets.UTF_8), true, null);
+        assertThat(text).isEqualTo(expected.replace("\\n", "\n"));
+        assertThat(text.replace('\n', ' ')).isEqualTo(Jsoup.parse(html).text());
+    }
+
+    @Test
+    void readsDeeplyNestedBlocks() {
+        String html = "<div>".repeat(30_000) + "안쪽<br>다음" + "</div>".repeat(30_000);
+        assertThat(PageText.of(html.getBytes(StandardCharsets.UTF_8), true, null))
+                .isEqualTo("안쪽\n다음");
     }
 
     @ParameterizedTest
@@ -307,7 +373,7 @@ class PageReaderTests {
         String row = "<div class='item'><a href='/p/1'>알루미나 핀</a><span>99.5%</span></div>";
         serve("/list", "text/html", row.repeat(60_000).getBytes(StandardCharsets.UTF_8));
         assertThat(read(pages, "http://shop.example/list").text())
-                .startsWith("알루미나 핀99.5% 알루미나 핀99.5%")
+                .startsWith("알루미나 핀99.5%\n알루미나 핀99.5%")
                 .hasSizeGreaterThan(700_000);
     }
 

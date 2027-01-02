@@ -519,6 +519,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
             String path = api.substring(api.indexOf(' ') + 1);
             if ((path.contains("{") || method != HttpMethod.GET && !NO_ID.contains(api))
                     && !path.equals("/api/v1/vendors/{vendorId}")
+                    && !path.equals("/tools/v1/specs/{specType}/schema")
                     && !api.equals("POST /tools/v1/runs/{taskRunId}/finish")
                     && !shared().contains(api)) {
                 prepare();

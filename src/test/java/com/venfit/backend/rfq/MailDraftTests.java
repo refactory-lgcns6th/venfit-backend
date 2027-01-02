@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import tools.jackson.databind.node.ObjectNode;
 
 /** T-14, U-051, U-052 */
 class MailDraftTests extends RfqApiTest {
@@ -162,5 +163,51 @@ class MailDraftTests extends RfqApiTest {
                 value(
                         "SELECT v.rfq_vendor_id FROM venfit.rfq_vendor v JOIN venfit.rfq r ON r.rfq_id = v.rfq_id WHERE r.status = 'OPEN'");
         assertThat(tool(vendor, "kind", "RFQ_MAIL").code()).isEqualTo("VENDOR_NOT_ELIGIBLE");
+    }
+
+    /** T-35. 화면 응답에서 다른 업체만 뺀다. */
+    @Test
+    void agentSeesOnlyItsVendorOfTheRfq() {
+        List<String> vendors = request(1014L, 1001L);
+        draft(vendors.getFirst(), "견적 요청");
+        String path = "/tools/v1/rfq-vendors/" + vendors.getFirst() + "/rfq";
+        var screen =
+                (ObjectNode) read("/api/v1/rfqs/" + value("SELECT rfq_id FROM venfit.rfq")).data();
+        var own =
+                screen.path("vendors")
+                        .valueStream()
+                        .filter(v -> v.path("rfqVendorId").asString().equals(vendors.getFirst()))
+                        .toList();
+        assertThat(screen.path("vendors")).hasSize(2);
+        screen.putArray("vendors").addAll(own);
+        assertThat(read(path).data()).isEqualTo(screen);
+        assertThat(read("/tools/v1/rfq-vendors/" + UUID.randomUUID() + "/rfq").status())
+                .isEqualTo(404);
+        toolLine = UUID.randomUUID().toString();
+        assertThat(read(path).status()).isEqualTo(404);
+    }
+
+    /** T-36. 화면 응답에서 받는 사람과 승인 기록만 뺀다. */
+    @Test
+    void agentReadsDraftWithoutRecipientAndApprovals() {
+        Draft draft = draft();
+        approve(draft, key());
+        String path = "/mail-drafts/" + draft.draftId();
+        var screen = (ObjectNode) read("/api/v1" + path).data();
+        assertThat(screen.path("approvals")).hasSize(1);
+        var tool = read("/tools/v1" + path);
+        assertThat(tool.body().toString()).doesNotContain("sales@v14.example", "P20101");
+        assertThat(tool.data())
+                .isEqualTo(screen.without(List.of("to", "recipientCheck", "approvals")));
+        assertThat(read("/tools/v1" + path + "?versionNo=1").data()).isEqualTo(tool.data());
+        assertThat(read("/tools/v1" + path + "?versionNo=9").status()).isEqualTo(404);
+
+        prepare("REINQUIRY_MAIL", draft.rfqVendorId());
+        String empty = value("SELECT draft_id FROM venfit.draft WHERE kind = 'REINQUIRY_MAIL'");
+        var unwritten = read("/tools/v1/mail-drafts/" + empty).data();
+        assertThat(unwritten.path("versionNo").asInt(-1)).isZero();
+        assertThat(unwritten.path("body").asString()).isEmpty();
+        toolLine = UUID.randomUUID().toString();
+        assertThat(read("/tools/v1" + path).status()).isEqualTo(404);
     }
 }

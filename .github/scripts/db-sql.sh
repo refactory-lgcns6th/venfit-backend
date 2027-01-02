@@ -9,7 +9,7 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || { [ "$#" = 2 ] && [ "$2" != --pack ]; }; 
 fi
 src=$1 out="$(cd "$(dirname "$0")/../.." && pwd)/src/test/resources/db/migration"
 files=(V202612290001__temp_mirror_v60.sql V202612290002__temp_business_v60.sql V202612290003__temp_login_v60.sql)
-increment=V202612300001__quote_snapshot.sql
+increments=(V202612300001__quote_snapshot.sql V202701020001__llm_usage_idempotency.sql)
 check_version() {
   head -n 1 "$1" | grep -qE '^-- Venfit DB v6\.0([[:space:]]|$)' || { echo "DB v6.0 파일을 확인하세요." >&2; exit 1; }
 }
@@ -17,11 +17,10 @@ if [ "$src" = --check ]; then
   [ "$#" = 1 ] || exit 1
   sql=("$out"/*.sql)
   # 기존 설치본과 증분 적용본을 구분한다. 공식 문서 반영 후 CI 시크릿도 교체한다.
-  if [ -f "$out/$increment" ]; then
+  for increment in "${increments[@]}"; do
+    [ -f "$out/$increment" ] || { echo "$increment 적용 전 v6.0 설치본입니다." >&2; break; }
     files+=("$increment")
-  else
-    echo "증분 적용 전 v6.0 설치본입니다." >&2
-  fi
+  done
   [ "${#sql[@]}" = "${#files[@]}" ] || { echo "시험용 SQL 판본을 확인하세요." >&2; exit 1; }
   for name in "${files[@]}"; do check_version "$out/$name"; done
   exit 0
@@ -33,9 +32,11 @@ for n in 02 03 04; do
   check_version "${matches[0]}"
   inputs+=("${matches[0]}")
 done
-check_version "$src/migrations/$increment"
-inputs+=("$src/migrations/$increment")
-files+=("$increment")
+for increment in "${increments[@]}"; do
+  check_version "$src/migrations/$increment"
+  inputs+=("$src/migrations/$increment")
+  files+=("$increment")
+done
 stage=$(mktemp -d)
 trap 'rm -rf "${stage:?}"' EXIT
 if [ "${2:-}" = --pack ]; then out=$stage; fi

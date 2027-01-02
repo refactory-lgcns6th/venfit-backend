@@ -15,16 +15,25 @@ for n in 02 03 04; do
   printf -- '-- Venfit DB v6.0\r\nBEGIN;\r\nSELECT %s;\r\nCOMMIT;\r\n' "$n" > "source/${n}_test.sql"
 done
 increment=V202612300001__quote_snapshot.sql
+usage=V202701020001__llm_usage_idempotency.sql
 reject source
 reject source --pack
 printf -- '-- Venfit DB v5.7\n' > "source/migrations/$increment"
 reject source
 printf -- '-- Venfit DB v6.0\r\nSELECT 05;\r\n' > "source/migrations/$increment"
+reject source
+printf -- '-- Venfit DB v6.0\nSELECT 08;\n' > "source/migrations/$usage"
 bash "$script" source
 bash "$script" --check
 printf -- '-- Venfit DB v6.0\nSELECT 05;\n' | diff - "$out/$increment"
 bash "$script" source --pack | base64 -d | tar -xJ -C ci
+diff "source/migrations/$usage" "ci/$usage"
+# 시크릿을 바꾸기 전의 설치본(증분 1개, 0개)도 통과하고, 중간 증분만 빠지면 막는다
 mv "$out/$increment" saved.sql
+reject --check
+rm "$out/$usage"
+bash "$script" --check
+cp saved.sql "$out/$increment"
 bash "$script" --check
 bash "$script" source
 diff -r ci "$out"

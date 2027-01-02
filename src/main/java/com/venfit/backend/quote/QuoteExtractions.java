@@ -14,6 +14,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -64,6 +66,18 @@ class QuoteExtractions {
             UUID rawDocId,
             String traceId,
             int attemptCount) {}
+
+    /** 원문을 읽는 동안 서버가 요청을 받기 시작하는 것을 늦추지 않게 따로 돌린다. */
+    @EventListener(ApplicationReadyEvent.class)
+    void enqueueUnreadMails() {
+        executor.execute(() -> {
+            try {
+                quotes.enqueueUnreadMails();
+            } catch (RuntimeException e) {
+                log.error("읽지 않은 본문 견적 등록 실패 error={}", e.getClass().getSimpleName());
+            }
+        });
+    }
 
     /** 변환이 몇 분 걸릴 수 있어, 하나뿐인 예약 스레드를 막지 않게 따로 돌린다. */
     @Scheduled(fixedDelay = 1000)
@@ -158,7 +172,7 @@ class QuoteExtractions {
                 jdbc.sql(
                                 """
                                 SELECT status IN ('REVIEWING', 'EXTRACT_FAILED') AS waiting, md_raw_doc_id
-                                FROM venfit.quote WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id = ?\
+                                FROM venfit.quote WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id IS NOT DISTINCT FROM ?\
                                 """)
                         .params(task.quoteId(), support.tenantId(), task.rawDocId())
                         .query(Target.class)
@@ -174,7 +188,7 @@ class QuoteExtractions {
         if (task.attemptCount() > MAX_ATTEMPTS) {
             return "ATTEMPTS_EXHAUSTED"; // 마지막 시도 중 프로세스가 끝나 결과를 남기지 못했다
         }
-        if (target.mdRawDocId() == null) {
+        if (task.rawDocId() != null && target.mdRawDocId() == null) {
             String markdown = converter.convert(documents.content(task.rawDocId())).orElse(null);
             if (markdown == null || markdown.isBlank()) {
                 return "UNREADABLE_PDF";
@@ -245,9 +259,9 @@ class QuoteExtractions {
                 int updated =
                         jdbc.sql(
                                         """
-                                        UPDATE venfit.quote SET status = 'EXTRACT_FAILED', convert_status = CASE WHEN md_raw_doc_id IS NULL THEN 'FAILED' ELSE convert_status END,
+                                        UPDATE venfit.quote SET status = 'EXTRACT_FAILED', convert_status = CASE WHEN raw_doc_id IS NOT NULL AND md_raw_doc_id IS NULL THEN 'FAILED' ELSE convert_status END,
                                             updated_at = clock_timestamp()
-                                        WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED')
+                                        WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id IS NOT DISTINCT FROM ? AND status IN ('REVIEWING', 'EXTRACT_FAILED')
                                           AND (md_raw_doc_id IS NOT NULL OR ? = 'FAILED')\
                                         """)
                                 .params(task.quoteId(), support.tenantId(), task.rawDocId(), status)

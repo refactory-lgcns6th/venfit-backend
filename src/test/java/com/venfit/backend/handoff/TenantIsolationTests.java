@@ -606,6 +606,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 Map.entry("GET /api/v1/ops/runs", ids.get("taskRunId")),
                 Map.entry("GET /api/v1/purchase-requests", ids.get("purchaseRequestId")),
                 Map.entry("GET /api/v1/received-messages", ids.get("mailMessageId")),
+                Map.entry("GET /tools/v1/briefing", ids.get("purchaseRequestId")),
                 Map.entry("GET /tools/v1/sessions", ids.get("conversationId")));
     }
 

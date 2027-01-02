@@ -95,6 +95,70 @@ class BriefingTests {
     }
 
     @Test
+    void onlyTheLatestRecommendationFailureOrStopIsShown() {
+        UUID latest =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.eval_run (tenant_id, purchase_request_line_id, trigger, request_key, status, criteria, created_at)
+                                VALUES (?, ?, 'ADDED_CONDITION', 'briefing-recommendation', 'FAILED', '{}', clock_timestamp()) RETURNING eval_run_id
+                                """)
+                        .params(TENANT, LINE)
+                        .query(UUID.class)
+                        .single();
+        assertThat(all()).containsExactly(line(Type.RECOMMENDATION_FAILED, null, false));
+
+        jdbc.sql("UPDATE venfit.eval_run SET status = 'STOPPED' WHERE eval_run_id = ?")
+                .param(latest)
+                .update();
+        hold();
+        assertThat(all()).containsExactly(line(Type.RECOMMENDATION_STOPPED, null, true));
+    }
+
+    @Test
+    void aFinalReviewLeavesSelectionPendingUntilTheLineClosesOrTheBuyerSelects() {
+        UUID vendor = vendor(rfq(), 1014, "REPLY_WAIT", "3 days");
+        UUID quote = quote(vendor, "196,000");
+        compare();
+        assertThat(all()).noneMatch(i -> i.type() == Type.VENDOR_SELECTION_PENDING);
+
+        jdbc.sql("UPDATE venfit.quote_comparison SET kind = 'FINAL_REVIEW', status = 'READY'")
+                .update();
+        jdbc.sql(
+                        "UPDATE venfit.quote_comparison_row SET inclusion = 'INCLUDED', meets_required = true")
+                .update();
+        assertThat(group(Group.NO_DUE)).contains(line(Type.VENDOR_SELECTION_PENDING, null, false));
+
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.draft (tenant_id, kind, purchase_request_line_id, quote_comparison_id, status, current_version_no)
+                        SELECT tenant_id, 'ERP_TRANSFER', purchase_request_line_id, quote_comparison_id, 'WRITING', 1
+                        FROM venfit.quote_comparison
+                        """)
+                .update();
+        assertThat(group(Group.NO_DUE))
+                .contains(line(Type.VENDOR_SELECTION_PENDING, "SELECT_VENDOR", false));
+
+        hold();
+        assertThat(group(Group.NO_DUE)).contains(line(Type.VENDOR_SELECTION_PENDING, null, true));
+
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET closed_at = now(), closed_reason = 'PR_DELETED'")
+                .update();
+        assertThat(all()).noneMatch(i -> i.type() == Type.VENDOR_SELECTION_PENDING);
+        jdbc.sql("UPDATE venfit.purchase_request_line SET closed_at = NULL, closed_reason = NULL")
+                .update();
+        jdbc.sql(
+                        """
+                        UPDATE venfit.quote_comparison
+                        SET status = 'CONFIRMED', selected_rfq_vendor_id = ?, selected_quote_id = ?,
+                            selection_reason = '납기', selected_by = 'P20101', selected_at = now()
+                        """)
+                .params(vendor, quote)
+                .update();
+        assertThat(all()).noneMatch(i -> i.type() == Type.VENDOR_SELECTION_PENDING);
+    }
+
+    @Test
     void vendorWorkIsGroupedByTheReplyDeadline() {
         UUID rfq = rfq();
         vendor(rfq, 1014, "REPLY_WAIT", "3 days");
@@ -219,6 +283,27 @@ class BriefingTests {
         assertThat(arrived()).isZero();
     }
 
+    @Test
+    void aQuestionNeedingAnAnswerIsOnlyAnArrivedReplyWhenItHasAQuote() {
+        UUID vendor = vendor(rfq(), 1014, "REPLIED_NO_QUOTE", "3 days");
+        reply(vendor, "QUESTION", "납기를 변경할 수 있나요?");
+        jdbc.sql("UPDATE venfit.rfq_vendor SET needs_buyer_reply = true WHERE rfq_vendor_id = ?")
+                .param(vendor)
+                .update();
+        assertThat(types(Group.UPCOMING)).containsExactly("VENDOR_QUESTION 유니진공");
+        assertThat(arrived()).isZero();
+
+        UUID quote = quote(vendor, "196,000");
+        jdbc.sql(
+                        "UPDATE venfit.mail_message SET reply_type = 'QUESTION' WHERE mail_message_id = (SELECT mail_message_id FROM venfit.quote WHERE quote_id = ?)")
+                .param(quote)
+                .update();
+        assertThat(types(Group.UPCOMING)).containsExactly("VENDOR_QUESTION 유니진공");
+        assertThat(arrived()).isEqualTo(1);
+        compare();
+        assertThat(arrived()).isZero();
+    }
+
     /** 기한 뒤에 온 견적은 담당자가 반영 여부를 정할 때까지 남고, 견적 아닌 회신은 비교표에 들어가지 않아 나오지 않는다. */
     @Test
     void lateRepliesWaitOnlyForADecision() {
@@ -281,8 +366,10 @@ class BriefingTests {
     @Test
     void aFailedPartIsReportedAndTheRestIsShown() {
         JdbcClient flaky = mock(JdbcClient.class, delegatesTo(jdbc));
-        doThrow(new QueryTimeoutException("시험")).when(flaky).sql(contains("needs_buyer_reply"));
-        var read = new Briefings(lines, access, flaky).read();
+        doThrow(new QueryTimeoutException("시험"))
+                .when(flaky)
+                .sql(contains("AND v.needs_buyer_reply"));
+        var read = new Briefings(lines, access, flaky).read("P20101");
         assertThat(read.meta().partial()).isTrue();
         assertThat(read.meta().failedSources()).containsExactly("VENDOR_QUESTION");
         assertThat(read.data().groups().get(Group.NO_DUE))

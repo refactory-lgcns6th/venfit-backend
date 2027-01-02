@@ -24,7 +24,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /** 견적 모듈 공통 인증 확인, 숫자 서식, JSON 변환 도우미. */
 @Component
-class QuoteSupport {
+public class QuoteSupport {
 
     static final ZoneId KST = ZoneId.of("Asia/Seoul");
     static final String DEFAULT_CALENDAR_KEY = "KR_DEFAULT:v1";
@@ -281,8 +281,39 @@ class QuoteSupport {
                 .update();
     }
 
+    /** 한도에 걸려 실행이 이미 끝나면 추출 작업자가 실패 처리를 할 수 없다. */
+    public static void stopExtraction(JdbcClient jdbc, UUID tenantId, UUID taskRunId) {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.quote q SET status = 'EXTRACT_FAILED',
+                            convert_status = CASE WHEN q.md_raw_doc_id IS NULL THEN 'FAILED' ELSE q.convert_status END,
+                            updated_at = clock_timestamp()
+                        FROM venfit.task_run t
+                        WHERE t.tenant_id = ? AND t.task_run_id = ? AND t.task = 'QUOTE_EXTRACT' AND t.status = 'STOPPED'
+                          AND t.stop_reason IN ('MODEL_CALL_LIMIT', 'TOKEN_LIMIT', 'COST_LIMIT', 'PR_BUDGET', 'TIME_LIMIT')
+                          AND q.tenant_id = t.tenant_id AND q.quote_id::text = t.payload ->> 'quoteId'
+                          AND q.raw_doc_id::text = t.payload ->> 'rawDocId' AND q.status = 'REVIEWING'
+                          -- A → B → A로 다시 선택했으면 처음 A의 늦은 중단을 무시한다.
+                          AND NOT EXISTS (
+                              SELECT 1 FROM venfit.task_run newer
+                              WHERE newer.tenant_id = t.tenant_id AND newer.task = 'QUOTE_EXTRACT'
+                                AND newer.purchase_request_line_id = t.purchase_request_line_id
+                                AND newer.payload ->> 'quoteId' = t.payload ->> 'quoteId'
+                                AND newer.created_at > t.created_at)
+                        RETURNING q.quote_id
+                        """)
+                .params(tenantId, taskRunId)
+                .query(UUID.class)
+                .optional()
+                .ifPresent(id -> notifyValidation(jdbc, id, tenantId));
+    }
+
     // U-127에서 새 값으로 검증할 때만 같은 상태의 알림을 다시 보낸다.
     void notifyValidation(UUID quoteId, UUID tenantId) {
+        notifyValidation(jdbc, quoteId, tenantId);
+    }
+
+    private static void notifyValidation(JdbcClient jdbc, UUID quoteId, UUID tenantId) {
         jdbc.sql(
                         """
                         INSERT INTO venfit.notification (tenant_id, recipient_emp_no, kind, purchase_request_id, target_ref, message, status, event_id)

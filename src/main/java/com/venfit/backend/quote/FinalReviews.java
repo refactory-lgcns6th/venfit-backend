@@ -371,12 +371,14 @@ public class FinalReviews {
                         false));
     }
 
+    /** 대체 모델의 결과 기록은 T-21보다 늦게 올 수 있어 예약(STARTED)만 있어도 연결한다. */
     private UsageLink findReviewUsage(UUID tenantId, UUID taskRunId, UUID previousId) {
         return jdbc.sql(
                         """
                         SELECT llm_usage_id, is_fallback_model
                         FROM venfit.llm_usage
-                        WHERE tenant_id = :tenant AND status = 'PASS'
+                        WHERE tenant_id = :tenant
+                          AND (status = 'PASS' OR (status = 'STARTED' AND is_fallback_model))
                           AND (task_run_id = :run
                             OR (is_fallback_model AND llm_usage_id = (
                                 SELECT llm_usage_id FROM venfit.quote_comparison WHERE quote_comparison_id = :previous)))

@@ -724,6 +724,31 @@ class FinalReviewTests {
     }
 
     @Test
+    void fallbackCallWhoseResultIsRecordedLaterStillRequiresAcknowledgement() throws Exception {
+        var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now().minusDays(1));
+        extractFromResource(setup.v14(), "reply_V14.json", OffsetDateTime.now().minusDays(2));
+        UUID basis = createBasis();
+        UUID run = finalReviewRun();
+        usage(run, QuoteFixtures.TENANT, false, "PASS", 1);
+        UUID fallback = usage(run, QuoteFixtures.TENANT, true, "STARTED", 2);
+        usage(run, QuoteFixtures.TENANT, false, "STARTED", 0);
+
+        UUID review =
+                prepareReview(
+                        run,
+                        run,
+                        basis,
+                        new FinalReviews.ExplanationInput(
+                                setup.v14(), "Quote reviewed", List.of()));
+        jdbc.sql("UPDATE venfit.llm_usage SET status = 'PASS' WHERE llm_usage_id = ?")
+                .param(fallback)
+                .update();
+        assertThat(linkedUsage(review)).isEqualTo(fallback);
+        assertThat(finalReviews.detailForBuyer(review).isFallbackModel()).isTrue();
+        expectSelectionConflict(review, setup.v14(), "FALLBACK_ACK_REQUIRED");
+    }
+
+    @Test
     void revisionKeepsOtherExplanationsEarlyDecisionAndFallbackButRequiresItsOwnAcknowledgement()
             throws Exception {
         var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now().plusDays(1));

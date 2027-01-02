@@ -112,6 +112,8 @@ class ChatTests {
                         "purchaseRequestId",
                         "draftVersionNo");
         assertThat(call.body().path("channel").asString()).isEqualTo("REQUESTER");
+        assertThat(call.body().path("conversationId").asString()).isEqualTo(conversation);
+        assertThat(call.body().path("text").asString()).isEqualTo(TEXT);
         String trace = response.getHeader("X-Trace-Id");
         assertThat(trace).isNotBlank().isEqualTo(call.traceId());
 
@@ -484,7 +486,37 @@ class ChatTests {
     }
 
     @Test
-    void buyerTurnsCarryNoDraft() throws Exception {
+    void buyerLineTurnsCarryRequestAndLineIdsWithoutDraftVersion() throws Exception {
+        login("P20101", Role.BUYER);
+        String conversation =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.conversation (tenant_id, emp_no, channel, purchase_request_line_id, session_key, status)
+                                SELECT tenant_id, 'P20101', 'BUYER', purchase_request_line_id, 'PR-1', 'OPEN'
+                                FROM venfit.purchase_request_line WHERE line_no = 1 RETURNING conversation_id::text\
+                                """)
+                        .query(String.class)
+                        .single();
+
+        assertThat(send(conversation, key(), TEXT).getContentAsString()).contains("turn.completed");
+        JsonNode body = AGENT.calls.getFirst().body();
+        assertThat(body.propertyNames())
+                .containsExactlyInAnyOrder(
+                        "taskRunId",
+                        "conversationId",
+                        "turnId",
+                        "channel",
+                        "text",
+                        "purchaseRequestId",
+                        "purchaseRequestLineId");
+        assertThat(body.path("purchaseRequestId").asString())
+                .isEqualTo("10000000-0000-4000-8000-000000000001");
+        assertThat(body.path("purchaseRequestLineId").asString())
+                .isEqualTo("10000000-0000-4000-8000-000000000011");
+    }
+
+    @Test
+    void buyerTurnsWithoutLineCarryNoPurchaseRequestFields() throws Exception {
         login("P20101", Role.BUYER);
         String conversation =
                 json.readTree(
@@ -493,10 +525,14 @@ class ChatTests {
                         .path("data")
                         .path("conversationId")
                         .asString();
-        send(conversation, key(), TEXT);
-        assertThat(AGENT.calls.getLast().body().propertyNames())
+        assertThat(send(conversation, key(), TEXT).getContentAsString()).contains("turn.completed");
+        JsonNode body = AGENT.calls.getFirst().body();
+        assertThat(body.propertyNames())
                 .containsExactlyInAnyOrder(
                         "taskRunId", "conversationId", "turnId", "channel", "text");
+        assertThat(body.path("channel").asString()).isEqualTo("BUYER");
+        assertThat(body.path("conversationId").asString()).isEqualTo(conversation);
+        assertThat(body.path("text").asString()).isEqualTo(TEXT);
         assertThat(
                         jdbc.sql("SELECT count(*) FROM venfit.purchase_request")
                                 .query(Integer.class)

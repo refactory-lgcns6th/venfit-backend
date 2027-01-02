@@ -148,7 +148,6 @@ class UsageSummaryTests extends RfqApiTest {
                 "NEGO_TARGET | {\"rfqVendorIds\":[\"A\"]} | {\"rfqVendorIds\":[\"B\"]}",
                 "NEGOTIATION_DRAFT | {\"draftId\":\"A\"} | {\"draftId\":\"B\"}",
                 "LEGAL_REVIEW | {\"draftId\":\"A\",\"versionNo\":1} | {\"draftId\":\"B\",\"versionNo\":1}",
-                "FINAL_REVIEW | {\"quoteComparisonId\":\"A\"} | {\"quoteComparisonId\":\"B\"}",
                 "QUOTE_EXTRACT | {\"quoteId\":\"Q\",\"rawDocId\":\"A\"} | {\"quoteId\":\"Q\",\"rawDocId\":\"B\"}",
                 "QUOTE_EXTRACT | {\"quoteId\":\"Q\",\"rawDocId\":\"A\"} | {\"quoteId\":\"R\",\"rawDocId\":\"A\"}"
             })
@@ -174,6 +173,7 @@ class UsageSummaryTests extends RfqApiTest {
             delimiter = '|',
             value = {
                 "QUOTE_COMPARE | {\"quoteId\":\"A\"} | {\"quoteId\":\"B\"}",
+                "FINAL_REVIEW | {\"quoteComparisonId\":\"A\"} | {\"quoteComparisonId\":\"B\"}",
                 "LEGAL_REVIEW | {\"draftId\":\"A\",\"versionNo\":1} | {\"draftId\":\"A\",\"versionNo\":2}"
             })
     void supersedingComparisonOrNewerLegalVersionClearsTheStop(

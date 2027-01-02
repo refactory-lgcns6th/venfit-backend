@@ -1,5 +1,6 @@
 package com.venfit.backend.quote;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
@@ -10,6 +11,7 @@ import com.venfit.backend.quote.QuoteExtractor.Fields;
 import com.venfit.backend.quote.QuoteSupport.LineInfo;
 import com.venfit.backend.quote.QuoteSupport.Mismatch;
 import com.venfit.backend.rfq.Documents;
+import com.venfit.backend.rfq.Replies;
 import com.venfit.backend.rfq.ReplyCollector;
 import com.venfit.backend.rfq.RfqLines;
 import java.math.BigDecimal;
@@ -52,9 +54,27 @@ public class Quotes {
 
     private static final Pattern NUMBER_TOKEN =
             Pattern.compile("(?<!\\d)\\d+(?:[,\\s]\\d{3})*(?:\\.\\d+)?(?!\\d)");
+    private static final String POUND_OR_DOLLAR =
+            "(?:영국\\h*+|미국\\h*+|미\\h*+)?(?:파운드(?!리|\\h*+\\(?\\h*+lbs?\\b)|달러)";
+    // shortcut: 원화(KRW)와 기존 외화(USD·EUR·JPY·CNY)에 파운드(GBP)·달러 표기만 추가함, 기타 외화가 필요할 때 확장
     private static final Pattern FOREIGN_CURRENCY =
             Pattern.compile(
-                    "(?i)(?<![A-Z])(?:USD|EUR|JPY|CNY)(?![A-Z])|[$€¥]|\\d\\s*(?:달러|유로|엔|위안)");
+                    "(?i)(?<![A-Z-])(?:USD|EUR|JPY|CNY|GBP)(?![A-Z-])"
+                            + "|[$€¥£￡]"
+                            + "|\\b(?:pounds?\\h++sterling|british\\h++pounds?|us\\h++dollars?)\\b"
+                            + "|(?:\\d\\h*+|(?:통화|단위|단가|공급가액|공급가|금액|합계|총액)"
+                            + "(?:\\h*+(?:코드|단위))?\\h*+(?:[:：=]\\s*+|\\h*+))"
+                            + POUND_OR_DOLLAR
+                            + "|\\(\\h*+"
+                            + POUND_OR_DOLLAR
+                            + "\\h*+\\)"
+                            + "|[|]\\h*+"
+                            + POUND_OR_DOLLAR
+                            + "\\h*+[|]"
+                            + "|\\d\\h*+(?:유로|엔|위안)");
+    private static final Pattern WON_MARK =
+            Pattern.compile(
+                    "(?i)[₩￦]|(?<![A-Z])KRW(?![A-Z])|\\d\\h*+원(?!산지)|(?<![가-힣])원(?:화|(?![가-힣]))");
     private static final Pattern WON_UNIT =
             Pattern.compile("(?:단위\\s*[:：]?|\\()\\s*(?:천|만|백만|억)\\s*원");
     private static final Pattern SCALED = Pattern.compile("\\s*(?:[천백만억]|[KkMm](?![A-Za-z]))");
@@ -95,6 +115,7 @@ public class Quotes {
 
     private final JdbcClient jdbc;
     private final QuoteSupport support;
+    private final QuoteComparisons comparisons;
     private final Tasks tasks;
     private final ObjectProvider<MailTexts> mailTextsProvider;
     private final ObjectProvider<QuoteExtractor> extractorProvider;
@@ -104,6 +125,7 @@ public class Quotes {
     Quotes(
             JdbcClient jdbc,
             QuoteSupport support,
+            QuoteComparisons comparisons,
             Tasks tasks,
             ObjectProvider<MailTexts> mailTextsProvider,
             ObjectProvider<QuoteExtractor> extractorProvider,
@@ -111,6 +133,7 @@ public class Quotes {
             PlatformTransactionManager txManager) {
         this.jdbc = jdbc;
         this.support = support;
+        this.comparisons = comparisons;
         this.tasks = tasks;
         this.mailTextsProvider = mailTextsProvider;
         this.extractorProvider = extractorProvider;
@@ -119,8 +142,14 @@ public class Quotes {
     }
 
     /** LINKED이고 QUOTE/SUPPLEMENT/REVISED_QUOTE인 회신마다 연결된 업체별로 quote 한 행을 만든다. */
-    @Transactional
     public UUID open(UUID mailMessageId) {
+        boolean hasBody = hasBody(mailMessageId);
+        return tx.execute(status -> open(mailMessageId, hasBody));
+    }
+
+    /** 부르는 쪽이 잠금을 쥐고 있을 수 있어 본문이 있는지는 미리 읽어 넘긴다. */
+    @Transactional
+    public UUID open(UUID mailMessageId, boolean hasBody) {
         UUID tenantId = support.tenantId();
         MailRow mail =
                 jdbc.sql(
@@ -320,7 +349,7 @@ public class Quotes {
             if (blocked) {
                 support.notifyValidation(created, tenantId);
             }
-            if (rawDocId != null) {
+            if (rawDocId != null || "CONVERTED".equals(convertStatus) && hasBody) {
                 enqueueExtract(
                         "MAIL_RECEIVED",
                         created.toString(),
@@ -334,6 +363,56 @@ public class Quotes {
             }
         }
         return firstQuoteId;
+    }
+
+    /** 첨부가 없는 회신을 읽지 않던 때(#328) 작업 없이 멈춘 견적을 등록한다. 같은 견적은 eventId가 같아 한 번만 등록된다. */
+    // shortcut: 뜰 때마다 본다, 멈춘 견적이 없는 것을 확인하면 지운다
+    public void enqueueUnreadMails() {
+        // 잠금을 잡고 저장소를 기다리지 않게 원문을 먼저 읽고, 견적마다 다시 확인하며 등록한다.
+        unreadMails(null, "").stream()
+                .filter(u ->
+                        isMailOnly(loadSource(u.quoteId(), support.tenantId()))
+                                && hasBody(u.mailMessageId()))
+                .forEach(u ->
+                        tx.executeWithoutResult(status ->
+                                // 견적을 바꾸는 다른 처리와 같은 순서로 품목행을 먼저 잠근다.
+                                unreadMails(u.quoteId(), " FOR UPDATE OF l, q")
+                                        .forEach(locked ->
+                                                enqueueExtract(
+                                                        "MAIL_RECEIVED",
+                                                        locked.quoteId().toString(),
+                                                        locked.quoteId(),
+                                                        null,
+                                                        locked.lineId(),
+                                                        "SYSTEM"))));
+    }
+
+    private record Unread(UUID quoteId, UUID mailMessageId, UUID lineId) {}
+
+    private List<Unread> unreadMails(UUID quoteId, String lock) {
+        return jdbc.sql(
+                        """
+                        SELECT q.quote_id, q.mail_message_id, l.purchase_request_line_id AS line_id
+                        FROM venfit.quote q
+                        JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = q.rfq_vendor_id
+                        JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+                        JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = r.purchase_request_line_id
+                        WHERE q.tenant_id = :tenant AND q.status = 'REVIEWING' AND q.convert_status = 'CONVERTED' AND q.raw_doc_id IS NULL
+                          AND (CAST(:quoteId AS uuid) IS NULL OR q.quote_id = :quoteId)
+                          AND l.closed_at IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM venfit.task_run t WHERE t.tenant_id = q.tenant_id AND t.task = 'QUOTE_EXTRACT'
+                                          AND t.payload ->> 'quoteId' = q.quote_id::text)\
+                        """
+                                + lock)
+                .param("tenant", support.tenantId())
+                .param("quoteId", quoteId)
+                .query(Unread.class)
+                .list();
+    }
+
+    private boolean hasBody(UUID mailMessageId) {
+        MailTexts mailTexts = mailTextsProvider.getIfAvailable();
+        return mailTexts != null && Replies.hasBody(mailMessageId, mailTexts::body);
     }
 
     private void enqueueExtract(
@@ -350,7 +429,13 @@ public class Quotes {
                         "QUOTE_EXTRACT",
                         lineId,
                         actor,
-                        Map.of("quoteId", quoteId.toString(), "rawDocId", rawDocId.toString())));
+                        rawDocId == null
+                                ? Map.of("quoteId", quoteId.toString())
+                                : Map.of(
+                                        "quoteId",
+                                        quoteId.toString(),
+                                        "rawDocId",
+                                        rawDocId.toString())));
     }
 
     /** T-16: 견적 추출 및 코드 검증. */
@@ -505,6 +590,10 @@ public class Quotes {
     /** U-070: 견적판 상세 조회. */
     @Transactional(readOnly = true)
     public QuoteDetail detail(UUID quoteId) {
+        return detail(quoteId, true);
+    }
+
+    private QuoteDetail detail(UUID quoteId, boolean includeConversionFailure) {
         CurrentUser buyer = support.requireBuyer();
         QuoteRow row =
                 jdbc.sql(
@@ -539,6 +628,9 @@ public class Quotes {
                 row.prevQuoteId(),
                 row.relation(),
                 row.convertStatus(),
+                includeConversionFailure && "FAILED".equals(row.convertStatus())
+                        ? conversionFailure(quoteId, source.rawDocId())
+                        : null,
                 row.status(),
                 row.isLatest(),
                 row.isFirstValid(),
@@ -578,6 +670,24 @@ public class Quotes {
                         .toList());
     }
 
+    private ConversionFailure conversionFailure(UUID quoteId, UUID rawDocId) {
+        return jdbc.sql(
+                        """
+                        SELECT code, message FROM (
+                            SELECT t.result ->> 'reason' AS code, t.result ->> 'message' AS message
+                            FROM venfit.task_run t JOIN venfit.quote q ON q.tenant_id = t.tenant_id
+                              AND t.payload ->> 'quoteId' = q.quote_id::text AND t.payload ->> 'rawDocId' = q.raw_doc_id::text
+                            WHERE q.tenant_id = ? AND q.quote_id = ? AND q.raw_doc_id = ? AND q.convert_status = 'FAILED'
+                              AND t.task = 'QUOTE_EXTRACT'
+                            ORDER BY t.created_at DESC, t.updated_at DESC, t.task_run_id DESC LIMIT 1
+                        ) latest WHERE code = 'UNREADABLE_PDF' AND message IS NOT NULL
+                        """)
+                .params(support.tenantId(), quoteId, rawDocId)
+                .query(ConversionFailure.class)
+                .optional()
+                .orElse(null);
+    }
+
     /**
      * 견적요청의 업체별 최신 견적판. 비교와 같이 기한 뒤 견적은 반영하기로 했을 때만 앞 견적을 대신하고, 순서는 회신을 받은 시각으로 본다. 다른 견적이 없으면 결정
      * 대기나 거절한 견적도 보인다. PDF를 바꿔 대체한 판은 뺀다.
@@ -601,7 +711,7 @@ public class Quotes {
                 .query(UUID.class)
                 .list()
                 .stream()
-                .map(this::detail)
+                .map(id -> detail(id, false))
                 .toList();
     }
 
@@ -1311,7 +1421,12 @@ public class Quotes {
 
         QuoteTarget target = loadQuoteTarget(quoteId, ref.rfqVendorId(), tenantId);
         QuoteRow row = target.row();
-        if (!isExtracted(row.status()) || "SUPERSEDED".equals(row.status())) {
+        // 본문만 있는 견적은 다시 고를 PDF가 없으므로, 읽지 못했으면 담당자가 원문을 보고 값을 채운다.
+        boolean unreadMail =
+                "EXTRACT_FAILED".equals(row.status())
+                        && patches.stream().allMatch(p -> "BUYER_CONFIRMED".equals(p.status()))
+                        && isMailOnly(loadSource(quoteId, tenantId));
+        if (!isExtracted(row.status()) && !unreadMail || "SUPERSEDED".equals(row.status())) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "값을 보완하거나 불일치로 표시할 수 없는 견적 상태입니다.");
         }
 
@@ -2395,6 +2510,18 @@ public class Quotes {
 
         if (decision.updateVendorAsLatest()) {
             updateVendorForLatestValid(ctx.rfqVendorId(), quoteId, ctx.receivedAt());
+        } else if (decision.markVendorReview()) {
+            markVendorReview(ctx.rfqVendorId());
+        }
+
+        if (decision.updateVendorAsLatest()
+                || (!valid
+                        && decision.markVendorReview()
+                        && hasOpenComparison(ctx.lineId(), tenantId)
+                        && quoteId.equals(
+                                comparisons
+                                        .activeQuoteByVendor(ctx.lineId())
+                                        .get(ctx.rfqVendorId())))) {
             tasks.enqueue(
                     new Tasks.TaskCommand(
                             "MAIL_RECEIVED",
@@ -2403,8 +2530,6 @@ public class Quotes {
                             ctx.lineId(),
                             "SYSTEM",
                             Map.of("quoteId", quoteId.toString())));
-        } else if (decision.markVendorReview()) {
-            markVendorReview(ctx.rfqVendorId());
         }
 
         Map<String, Object> workDetail = new LinkedHashMap<>();
@@ -2536,6 +2661,20 @@ public class Quotes {
         return new ValidityResult(valid, missingFields);
     }
 
+    /** 비교표를 만든 적이 있고 아직 업체를 선정하지 않았는지. 보류 중에 등록한 작업은 재개한 뒤 시작한다. */
+    private boolean hasOpenComparison(UUID lineId, UUID tenantId) {
+        return jdbc.sql(
+                        """
+                        SELECT count(*) FILTER (WHERE kind = 'COMPARISON') > 0
+                           AND count(*) FILTER (WHERE status = 'CONFIRMED') = 0
+                        FROM venfit.quote_comparison
+                        WHERE purchase_request_line_id = ? AND tenant_id = ?\
+                        """)
+                .params(lineId, tenantId)
+                .query(Boolean.class)
+                .single();
+    }
+
     /** T-16과 U-127이 함께 쓰는 최신 여부·견적 상태 결정. */
     private LatestDecision decideLatestStatus(
             UUID quoteId,
@@ -2656,7 +2795,7 @@ public class Quotes {
         fieldStatus.put(name, entry);
     }
 
-    private static boolean isQtyUomMatch(
+    static boolean isQtyUomMatch(
             BigDecimal quotedQty, String uom, BigDecimal basisQty, String basisUom) {
         return quotedQty != null
                 && uom != null
@@ -3014,7 +3153,7 @@ public class Quotes {
             int from = source.lastIndexOf('\n', at) + 1;
             int to = source.indexOf('\n', at + snippet.length());
             String line = source.substring(from, to < 0 ? source.length() : to);
-            boolean won = line.contains("원") || line.contains("₩") || line.contains("KRW");
+            boolean won = WON_MARK.matcher(line).find();
             if (FOREIGN_CURRENCY.matcher(won ? line : source).find()
                     || isFinal && line.contains("단가") && !TOTAL_LABEL.matcher(line).find()) {
                 return false;
@@ -3250,6 +3389,10 @@ public class Quotes {
                 .single();
     }
 
+    private static boolean isMailOnly(Source source) {
+        return source.rawDocId() == null && source.pdfs().isEmpty() && source.blocked().isEmpty();
+    }
+
     private static String firstString(Map<?, ?> map, String... keys) {
         for (String k : keys) {
             Object v = map.get(k);
@@ -3462,6 +3605,8 @@ public class Quotes {
             Map<String, Object> sourceLocations,
             List<Mismatch> mismatches) {}
 
+    public record ConversionFailure(String code, String message) {}
+
     public record QuoteDetail(
             UUID quoteId,
             UUID rfqVendorId,
@@ -3469,6 +3614,7 @@ public class Quotes {
             UUID prevQuoteId,
             String relation,
             String convertStatus,
+            @JsonInclude(JsonInclude.Include.NON_NULL) ConversionFailure conversionFailure,
             String status,
             boolean isLatest,
             boolean isFirstValid,

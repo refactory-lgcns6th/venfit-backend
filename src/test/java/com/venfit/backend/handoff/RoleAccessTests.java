@@ -67,6 +67,9 @@ class RoleAccessTests extends TenantIsolationTests {
                             "GET /api/v1/purchase-requests/{purchaseRequestId}/audit-trail",
                             Set.of(Role.BUYER, Role.ADMIN, Role.OPERATOR)),
                     entry(
+                            "GET /api/v1/purchase-requests/{purchaseRequestId}/usage",
+                            Set.of(Role.BUYER, Role.ADMIN, Role.OPERATOR)),
+                    entry(
                             "POST /api/v1/mail-sends/{executionId}/reconcile",
                             Set.of(Role.BUYER, Role.ADMIN, Role.OPERATOR)),
                     entry(
@@ -127,6 +130,8 @@ class RoleAccessTests extends TenantIsolationTests {
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/negotiation-targets",
                     "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/post-handoff-quotes",
                     "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation",
+                    "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation/next-page",
+                    "GET /api/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation/vendors/{vendorId}",
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/recommendation/rerun",
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/reinquiries",
                     "POST /api/v1/purchase-request-lines/{purchaseRequestLineId}/rfq-target-choices",

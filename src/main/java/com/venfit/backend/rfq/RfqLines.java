@@ -24,6 +24,7 @@ public class RfqLines {
 
     public record Line(
             UUID purchaseRequestLineId,
+            UUID purchaseRequestId,
             String buyerEmpNo,
             String erpPrNo,
             String erpLineRef,
@@ -70,7 +71,7 @@ public class RfqLines {
     public Line get(UUID purchaseRequestLineId) {
         return jdbc.sql(
                         """
-                        SELECT l.purchase_request_line_id, p.buyer_emp_no, p.erp_pr_no, l.erp_line_ref,
+                        SELECT l.purchase_request_line_id, l.purchase_request_id, p.buyer_emp_no, p.erp_pr_no, l.erp_line_ref,
                                l.closed_at IS NOT NULL OR p.deleted_at IS NOT NULL AS closed, h.work_record_id IS NOT NULL AS held, h.detail ->> 'reason' AS hold_reason
                         FROM venfit.purchase_request_line l
                         JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id

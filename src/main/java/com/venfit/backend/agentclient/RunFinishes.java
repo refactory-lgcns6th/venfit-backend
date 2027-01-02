@@ -3,6 +3,7 @@ package com.venfit.backend.agentclient;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.quote.QuoteSupport;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -67,11 +68,7 @@ class RunFinishes {
         }
         if (status == Status.DONE) {
             // 아래에서 추천 완료를 품목행에 남긴다. 보류처럼 품목행, 실행 순서로 잠가야 서로 기다리지 않는다
-            jdbc.sql(
-                            "SELECT 1 FROM venfit.purchase_request_line l JOIN venfit.task_run t USING (purchase_request_line_id) WHERE t.tenant_id = ? AND t.task_run_id = ? FOR NO KEY UPDATE OF l")
-                    .params(access.tenantId(), taskRunId)
-                    .query(Integer.class)
-                    .list();
+            lockLine(jdbc, access.tenantId(), taskRunId);
         }
         int changed =
                 jdbc.sql(
@@ -79,7 +76,8 @@ class RunFinishes {
                                 UPDATE venfit.task_run t SET status = :status,
                                     stop_reason = CASE WHEN :status = 'STOPPED' THEN :reason::text END,
                                     result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END,
-                                    started_at = COALESCE(started_at, now()), ended_at = now(), updated_at = now()
+                                    -- 보류 중 늦게 도착한 완료 알림은 보류 시각까지만 추천 시간을 차감한다.
+                                    started_at = COALESCE(started_at, now()), ended_at = COALESCE(ended_at, now()), updated_at = now()
                                 WHERE t.tenant_id = :tenant AND t.task_run_id = :id AND t.start_kind <> 'CHAT_TURN' -- 채팅은 R-01의 응답으로 끝난다
                                   -- 보류와 엇갈려 완료한 실행은 여기서 끝낸다. 실패는 보류로 도구가 막혀 난 것일 수 있어 받지 않고 재개를 기다린다
                                   AND (t.status = 'RUNNING' OR (:status = 'DONE' AND ((t.status = 'STOPPED' AND t.stop_reason = 'BUYER_HOLD') OR (t.status = 'PENDING' AND t.payload -> 'resume' = 'true'))))
@@ -93,6 +91,9 @@ class RunFinishes {
                         .update();
         if (changed == 1) {
             cleanUp(jdbc, taskRunId);
+            if (status == Status.STOPPED) {
+                QuoteSupport.stopExtraction(jdbc, access.tenantId(), taskRunId);
+            }
         } else if (!new Ended(status.name(), reason).equals(ended(taskRunId))) {
             throw notEnded();
         }
@@ -106,9 +107,10 @@ class RunFinishes {
                                 """
                                 UPDATE venfit.task_run t SET status = CASE WHEN h.held THEN 'STOPPED' ELSE 'PENDING' END, stop_reason = CASE WHEN h.held THEN 'BUYER_HOLD' END,
                                     ended_at = CASE WHEN h.held THEN now() END, started_at = CASE WHEN h.held THEN COALESCE(t.started_at, now()) END,
-                                    payload = CASE WHEN h.held THEN t.payload ELSE t.payload || '{"resume": true}' END, updated_at = now()
+                                    payload = CASE WHEN h.held THEN t.payload ELSE %s END, updated_at = now()
                                 FROM (SELECT l.purchase_request_line_id, \
                                 """
+                                                .formatted(AgentHeldRuns.RESUME_PAYLOAD)
                                         + AgentTasks.HELD
                                         + """
                                          AS held FROM venfit.purchase_request_line l JOIN venfit.purchase_request p USING (purchase_request_id)) h
@@ -144,11 +146,25 @@ class RunFinishes {
     }
 
     private Ended ended(UUID taskRunId) {
+        // 백엔드가 마감한 실행은 사유가 같은 종료 알림도 재전송으로 보지 않는다.
         return jdbc.sql(
-                        "SELECT status, CASE status WHEN 'STOPPED' THEN stop_reason WHEN 'FAILED' THEN result ->> 'reason' END AS reason FROM venfit.task_run WHERE tenant_id = ? AND task_run_id = ?")
+                        """
+                        SELECT status, CASE status WHEN 'STOPPED' THEN stop_reason WHEN 'FAILED' THEN result ->> 'reason' END AS reason
+                        FROM venfit.task_run WHERE tenant_id = ? AND task_run_id = ?
+                          AND (result -> 'timedOut') IS DISTINCT FROM 'true'::jsonb
+                        """)
                 .params(access.tenantId(), taskRunId)
                 .query(Ended.class)
-                .single();
+                .optional()
+                .orElseThrow(RunFinishes::notEnded);
+    }
+
+    static void lockLine(JdbcClient jdbc, UUID tenant, UUID taskRunId) {
+        jdbc.sql(
+                        "SELECT 1 FROM venfit.purchase_request_line l JOIN venfit.task_run t USING (tenant_id, purchase_request_line_id) WHERE t.tenant_id = ? AND t.task_run_id = ? FOR NO KEY UPDATE OF l")
+                .params(tenant, taskRunId)
+                .query(Integer.class)
+                .list();
     }
 
     /**

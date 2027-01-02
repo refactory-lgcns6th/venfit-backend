@@ -21,7 +21,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
-/** U-030 구매 업무 브리핑. 종류마다 따로 읽어, 하나를 읽지 못해도 나머지는 준다. */
+/** U-030·T-06 구매 업무 브리핑. 종류마다 따로 읽어, 하나를 읽지 못해도 나머지는 준다. */
 @Service
 class Briefings {
 
@@ -39,7 +39,8 @@ class Briefings {
                     + PurchaseRequestDetails.ON_HOLD
                     + """
                      AS on_hold
-                    FROM venfit.purchase_request_line l JOIN venfit.purchase_request p ON p.purchase_request_id = l.purchase_request_id
+                    FROM venfit.purchase_request_line l JOIN venfit.purchase_request p
+                        ON p.purchase_request_id = l.purchase_request_id AND p.tenant_id = l.tenant_id
                     WHERE l.tenant_id = ? AND p.buyer_emp_no = ?\
                     """;
 
@@ -82,6 +83,14 @@ class Briefings {
                         + LATEST_RUN
                         + "run.status = 'DONE' AND NOT l.selected AND NOT "
                         + PurchaseRequestDetails.TARGET_CONFIRMED),
+        RECOMMENDATION_FAILED(
+                item("NULL::bigint", "NULL::timestamptz", "NULL")
+                        + LATEST_RUN
+                        + "run.status = 'FAILED'"),
+        RECOMMENDATION_STOPPED(
+                item("NULL::bigint", "NULL::timestamptz", "NULL")
+                        + LATEST_RUN
+                        + "run.status = 'STOPPED'"),
         /**
          * 비교표가 쓰는 회신과 같은 것을 본다. 견적이나 아직 분류하지 않은 회신이 있으면 그중 최신이고, 견적 아닌 회신은 견적이 없을 때만 본다. 반영하지 않기로
          * 했거나 대체된 견적과 기한 뒤에 온 회신 중 견적이 아니라고 분류한 것은 비교표에 들어가지 않으므로 건너뛴다. 같은 비교표를 다시 쓰는 경우가 있어 시각만으로
@@ -101,6 +110,7 @@ class Briefings {
                         """
                         + QuoteComparisons.mailLinkedTo("m", "v.rfq_vendor_id")
                         + """
+                          AND (q.quote_id IS NOT NULL OR m.reply_type IS DISTINCT FROM 'QUESTION' OR NOT v.needs_buyer_reply)
                           AND CASE WHEN q.quote_id IS NULL THEN m.reply_type IS NULL OR m.received_at <= v.reply_deadline
                                    ELSE q.late_decision IS DISTINCT FROM 'DECLINED' AND q.status <> 'SUPERSEDED' END
                             ORDER BY (q.quote_id IS NOT NULL OR m.reply_type IS NULL) DESC, m.received_at DESC, m.mail_message_id DESC LIMIT 1) reply ON true
@@ -115,6 +125,14 @@ class Briefings {
                         """
                         + QuoteComparisons.REPLIED_WITHOUT_QUOTE
                         + "') END)"),
+        VENDOR_SELECTION_PENDING(
+                item(
+                                "NULL::bigint",
+                                "NULL::timestamptz",
+                                "CASE WHEN "
+                                        + PurchaseRequestDetails.TRANSFER_DRAFT_READY
+                                        + " THEN 'SELECT_VENDOR' END")
+                        + PurchaseRequestDetails.VENDOR_SELECTION_PENDING),
         VENDOR_QUESTION(
                 item("v.vendor_id", "v.reply_deadline", "NULL")
                         + VENDOR
@@ -192,7 +210,10 @@ class Briefings {
 
     /** 읽지 못한 종류가 있으면 meta에 적어, 업무가 없는 것과 구별하게 한다. */
     Data<Briefing> read() {
-        String buyer = lines.buyer();
+        return read(lines.buyer());
+    }
+
+    Data<Briefing> read(String buyer) {
         UUID tenant = access.tenantId();
         Instant asOf = Instant.now();
         var items = new ArrayList<Item>();

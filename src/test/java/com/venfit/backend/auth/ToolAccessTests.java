@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.jayway.jsonpath.JsonPath;
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpServer;
+import com.venfit.backend.agentclient.StaleRecommendationRuns;
 import com.venfit.backend.common.ToolCallers;
 import com.venfit.backend.common.ToolRun;
 import jakarta.servlet.http.Cookie;
@@ -29,6 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.apache.catalina.connector.Connector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -102,6 +105,8 @@ class ToolAccessTests {
     @Autowired MockMvc mvc;
 
     @Autowired JdbcClient jdbc;
+
+    @Autowired StaleRecommendationRuns staleRuns;
 
     @Autowired LoginSessions sessions;
 
@@ -445,6 +450,30 @@ class ToolAccessTests {
                                 .header("X-Pr-Line-Id", LINE)));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "rfq-vendors/{id}/rfq, 404, NOT_FOUND",
+        "mail-drafts/{id}, 403, ACTION_NOT_ALLOWED",
+        "rfq-vendors/{id}/negotiation-targets, 403, ACTION_NOT_ALLOWED"
+    })
+    void automaticReminderCanLookUpOnlyTheRfq(String path, int expectedStatus, String code)
+            throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, "SCHEDULE", "REMINDER_DRAFT");
+        var result =
+                mvc.perform(
+                        onToolPort(
+                                get("/tools/v1/" + path, UUID.randomUUID())
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", "quotation")
+                                        .header("X-Pr-Line-Id", LINE)));
+        ToolRun acceptedRun =
+                expectedStatus == 404 ? new ToolRun(run, "REMINDER_DRAFT", "SYSTEM") : null;
+        result.andExpect(status().is(expectedStatus))
+                .andExpect(jsonPath("$.error.code").value(code))
+                .andExpect(request().attribute(ToolRun.NAME, (Object) acceptedRun));
+    }
+
     /** 자동 작업에 연 도구 전부. 도구를 더 열면 여기도 고친다. */
     @Test
     void automaticTasksOpenOnlyTheseTools() {
@@ -463,6 +492,7 @@ class ToolAccessTests {
         assertThat(open)
                 .containsExactlyInAnyOrderEntriesOf(
                         Map.ofEntries(
+                                Map.entry("[GET] [/tools/v1/runs/{taskRunId}/budget]", MODEL_TASKS),
                                 Map.entry(
                                         "[POST] [/tools/v1/runs/{taskRunId}/finish]",
                                         List.of(
@@ -474,6 +504,18 @@ class ToolAccessTests {
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
                                         "[POST] [/tools/v1/metadata/collect]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/vendors/candidates]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/terms/resolve]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/graph/query]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
+                                        "[GET] [/tools/v1/specs/{specType}/schema]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
                                         "[GET] [/tools/v1/vendors/{vendorId}/meta]",
@@ -488,8 +530,14 @@ class ToolAccessTests {
                                         "[POST] [/tools/v1/mail-drafts]",
                                         List.of("REMINDER_DRAFT")),
                                 Map.entry(
+                                        "[GET] [/tools/v1/rfq-vendors/{rfqVendorId}/rfq]",
+                                        List.of("REMINDER_DRAFT")),
+                                Map.entry(
                                         "[GET] [/tools/v1/rfqs/{rfqId}/replies]",
                                         List.of("REMINDER_DRAFT")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/web/search]",
+                                        List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
                                         "[POST] [/tools/v1/web/fetch]",
                                         List.of("VENDOR_RECOMMEND")),
@@ -501,10 +549,13 @@ class ToolAccessTests {
                                         List.of("QUOTE_COMPARE")),
                                 Map.entry(
                                         "[GET] [/tools/v1/purchase-request-lines/{purchaseRequestLineId}/comparisons]",
-                                        List.of("QUOTE_COMPARE"))));
+                                        List.of("QUOTE_COMPARE")),
+                                Map.entry(
+                                        "[POST] [/tools/v1/vendors/{vendorId}/observations]",
+                                        List.of("VENDOR_RECOMMEND"))));
     }
 
-    /** T-12. 권한을 통과하면 빈 본문이라 422, 아니면 본문을 보기 전에 403이다. */
+    /** T-12·T-30. 권한을 통과하면 빈 본문이라 422, 아니면 본문을 보기 전에 403이다. */
     @ParameterizedTest
     @CsvSource({
         "ERP_EVENT, VENDOR_RECOMMEND, metadata, 422",
@@ -512,12 +563,41 @@ class ToolAccessTests {
         "ERP_EVENT, VENDOR_RECOMMEND, negotiation, 403",
         "SCHEDULE, QUOTE_COMPARE, metadata, 403"
     })
-    void onlyTheMetadataAgentReadsTheWeb(String kind, String task, String agent, int status)
-            throws Exception {
+    void onlyTheMetadataAgentReadsWebPagesAndSavesObservations(
+            String kind, String task, String agent, int status) throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        for (String path :
+                List.of(
+                        "/tools/v1/web/search",
+                        "/tools/v1/web/fetch",
+                        "/tools/v1/vendors/1014/observations")) {
+            mvc.perform(
+                            onToolPort(
+                                    post(path)
+                                            .header("Authorization", "Bearer agent-token")
+                                            .header("X-Run-Id", run)
+                                            .header("X-Agent-Id", agent)
+                                            .header("X-Pr-Line-Id", LINE)
+                                            .header("Idempotency-Key", UUID.randomUUID())
+                                            .contentType("application/json")
+                                            .content("{}")))
+                    .andExpect(status().is(status));
+        }
+    }
+
+    /** T-07. 업체 추천만 부른다. 통과하면 빈 본문이라 422다. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND, recommendation, 422",
+        "ERP_EVENT, VENDOR_RECOMMEND, intake, 403",
+        "SCHEDULE, QUOTE_COMPARE, recommendation, 403"
+    })
+    void onlyTheRecommendationAgentSearchesVendors(
+            String kind, String task, String agent, int status) throws Exception {
         UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
         mvc.perform(
                         onToolPort(
-                                post("/tools/v1/web/fetch")
+                                post("/tools/v1/vendors/candidates")
                                         .header("Authorization", "Bearer agent-token")
                                         .header("X-Run-Id", run)
                                         .header("X-Agent-Id", agent)
@@ -525,6 +605,130 @@ class ToolAccessTests {
                                         .contentType("application/json")
                                         .content("{}")))
                 .andExpect(status().is(status));
+    }
+
+    /** T-25. 업체 추천만 부른다. 통과하면 빈 본문이라 422다. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND, recommendation, 422",
+        "ERP_EVENT, VENDOR_RECOMMEND, metadata, 403",
+        "SCHEDULE, QUOTE_COMPARE, recommendation, 403"
+    })
+    void onlyTheRecommendationAgentReadsTheGraph(String kind, String task, String agent, int status)
+            throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/graph/query")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", agent)
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .contentType("application/json")
+                                        .content("{}")))
+                .andExpect(status().is(status));
+    }
+
+    /** T-32. 업체 추천만 부른다. 통과하면 스키마가 없어 404다. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND, recommendation, 404",
+        "ERP_EVENT, VENDOR_RECOMMEND, metadata, 403",
+        "ERP_EVENT, VENDOR_RECOMMEND, intake, 403",
+        "SCHEDULE, QUOTE_COMPARE, recommendation, 403"
+    })
+    void onlyTheRecommendationAgentReadsSpecSchemas(
+            String kind, String task, String agent, int status) throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        mvc.perform(
+                        onToolPort(
+                                get("/tools/v1/specs/no-such-spec/schema")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", agent)
+                                        .header("X-Pr-Line-Id", LINE)))
+                .andExpect(status().is(status));
+    }
+
+    static final List<String> MODEL_TASKS =
+            List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE", "QUOTE_EXTRACT");
+
+    /** T-24는 모델을 부르는 실행이면 채팅 종류나 작업과 관계없이 쓰지만, 대상 확인은 그대로 한다. */
+    @Test
+    void everyRunThatCallsAModelChecksItsBudget() throws Exception {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.app_config (config_key, tenant_id, value) VALUES ('limits', '00000000-0000-4000-8000-0000000000c1',
+                          '{"perModel": {"m": {"calls": 5, "tokens": 100, "costUsd": "1"}}, "totalCostUsd": "1", "recommendationTimeSec": 900, "concurrentCalls": 3, "maxInputTokensPerCall": 100, "metadataCalls": 3}')
+                        ON CONFLICT (config_key) DO UPDATE SET value = EXCLUDED.value
+                        """)
+                .update();
+        try {
+            UUID differentRequest = otherRequest();
+            UUID work = run("RUNNING", "P20101", LINE, "USER_ACTION", "RFQ_DRAFT");
+            budget(work, "quotation", "X-Pr-Line-Id", LINE)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.remaining.calls").value(5))
+                    .andExpect(jsonPath("$.data.metadataCalls.purchaseRequestLineId").value(LINE));
+            refused(budget(work, "quotation"), 422, "VALIDATION_FAILED");
+            refused(budget(work, "negotiation", "X-Pr-Line-Id", LINE), 403, "ACTION_NOT_ALLOWED");
+            refused(
+                    budget(work, "quotation", "X-Pr-Line-Id", LINE, "X-Pr-Id", differentRequest),
+                    404,
+                    "NOT_FOUND");
+            budget(
+                            run("RUNNING", "SYSTEM", LINE, "MAIL_RECEIVED", "QUOTE_EXTRACT"),
+                            "event",
+                            "X-Pr-Line-Id",
+                            LINE)
+                    .andExpect(status().isOk());
+
+            // 품목별 대화는 실행이 아닌 대화에만 품목행이 연결된다.
+            UUID buyerChat = chat("BUYER", null, LINE, "P20101");
+            jdbc.sql(
+                            """
+                            INSERT INTO venfit.llm_usage (tenant_id, task_run_id, purchase_request_id, judgment_name, agent, model_id, model_tier, model_policy_version, region, prompt_version, input_hash, status, estimated_cost_usd)
+                            SELECT tenant_id, task_run_id, ?::uuid, 'comparison', 'quotation', 'm', 'MID', 1, 'local', '1', 'x', 'STARTED', 0.10
+                            FROM venfit.task_run WHERE task_run_id = ?
+                            """)
+                    .params(REQUEST, work)
+                    .update();
+            budget(buyerChat, "buyer")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.remaining.calls").value(4))
+                    .andExpect(jsonPath("$.data.metadataCalls.purchaseRequestLineId").value(LINE));
+            refused(budget(buyerChat, "buyer", "X-Pr-Id", differentRequest), 404, "NOT_FOUND");
+            refused(
+                    budget(buyerChat, "buyer", "X-Pr-Line-Id", UUID.randomUUID()),
+                    404,
+                    "NOT_FOUND");
+
+            requesterLogin("REQUESTER");
+            UUID chat = chat("REQUESTER", null, null);
+            budget(chat, "intake").andExpect(status().isOk());
+            budget(chat, "requester", "X-Pr-Id", REQUEST).andExpect(status().isOk());
+            refused(budget(chat("BUYER", null, null), "buyer"), 404, "NOT_FOUND");
+            jdbc.sql("UPDATE venfit.purchase_request SET requester_emp_no = 'M99999'").update();
+            refused(budget(chat, "requester", "X-Pr-Id", REQUEST), 404, "NOT_FOUND");
+
+            requesterLogin("BUYER");
+            budget(chat("BUYER", null, null), "buyer").andExpect(status().isOk());
+            refused(budget(chat, "requester"), 404, "NOT_FOUND");
+        } finally {
+            jdbc.sql("DELETE FROM venfit.app_config WHERE config_key = 'limits'").update();
+        }
+    }
+
+    private ResultActions budget(UUID run, String agent, Object... headers) throws Exception {
+        var request =
+                get("/tools/v1/runs/" + run + "/budget")
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", agent);
+        for (int i = 0; i < headers.length; i += 2) {
+            request.header((String) headers[i], headers[i + 1]);
+        }
+        return mvc.perform(onToolPort(request));
     }
 
     @Test
@@ -552,6 +756,82 @@ class ToolAccessTests {
                 .isEqualTo("STOPPEDTIME_LIMIT");
         // 끝난 실행으로 다른 도구는 쓸 수 없다
         refused(call(run), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void refusesCallbacksAndToolsAfterRecommendationTimeout() throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        jdbc.sql(
+                        """
+                        UPDATE venfit.task_run SET started_at = now() - interval '31 minutes'
+                        WHERE task_run_id = ?
+                        """)
+                .param(run)
+                .update();
+        staleRuns.expire();
+
+        rejected(
+                finish(run, run, "{\"status\":\"DONE\"}", "recommendation"),
+                403,
+                "ACTION_NOT_ALLOWED");
+        rejected(
+                finish(
+                        run,
+                        run,
+                        "{\"status\":\"FAILED\",\"reason\":\"FINISH_TIMEOUT\"}",
+                        "recommendation"),
+                403,
+                "ACTION_NOT_ALLOWED");
+        rejected(
+                mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/vendors/candidates")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", "recommendation")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .contentType("application/json")
+                                        .content("{}"))),
+                403,
+                "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void timeoutAndFinishAgreeOnOneOutcome() throws Exception {
+        jdbc.sql("DELETE FROM venfit.notification").update();
+        jdbc.sql("UPDATE venfit.purchase_request SET buyer_emp_no = 'P20101'").update();
+        jdbc.sql("UPDATE venfit.eval_run SET status = 'RANKING', completed_at = NULL").update();
+        UUID run = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        jdbc.sql(
+                        """
+                        UPDATE venfit.task_run SET started_at = now() - interval '31 minutes',
+                            payload = jsonb_build_object('evalRunId', (SELECT eval_run_id FROM venfit.eval_run))
+                        WHERE task_run_id = ?
+                        """)
+                .param(run)
+                .update();
+
+        var timeout = CompletableFuture.runAsync(staleRuns::expire);
+        var callback = finish(run, run, "{\"status\":\"DONE\"}", "recommendation");
+        timeout.get(10, TimeUnit.SECONDS);
+
+        int status = callback.andReturn().getResponse().getStatus();
+        assertThat(status).isIn(200, 403);
+        String expected = status == 200 ? "DONE" : "FAILED";
+        assertThat(
+                        jdbc.sql("SELECT status FROM venfit.task_run WHERE task_run_id = ?")
+                                .param(run)
+                                .query(String.class)
+                                .single())
+                .isEqualTo(expected);
+        assertThat(jdbc.sql("SELECT status FROM venfit.eval_run").query(String.class).single())
+                .isEqualTo(expected);
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT count(*) FROM venfit.notification WHERE kind = 'RECOMMEND_DONE'")
+                                .query(Integer.class)
+                                .single())
+                .isEqualTo(1);
     }
 
     /** 후보가 없어 T-13을 한 번도 부르지 않은 추천도 끝난다. */
@@ -1024,7 +1304,7 @@ class ToolAccessTests {
                 """;
         conversionItem("{\"itemCode\":\"A\",\"orderUnit\":\"EA\"}");
         rejected(conversion(run, "{\"itemCode\":\"A\"}"), 422, "CONVERSION_UNKNOWN");
-        conversion(run, manual.formatted("\"100.000\"", "EA"))
+        conversion(run, manual.formatted("\"100.000\"", "개"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.erpQty").value("300.000"))
                 .andExpect(jsonPath("$.data.erpUom").value("EA"))
@@ -1051,6 +1331,39 @@ class ToolAccessTests {
                 {"itemCode":"A","orderUnit":"BOX"}
                 """);
         rejected(conversion(run, manual.formatted("\"100.000\"", "BOX")), 422, "VALIDATION_FAILED");
+        assertThat(stored()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "2  | 박스 | ,'packageRule':{'unit':'BOX','qty':'10.000'} | 20.000",
+                "2  | 박스 | ,'packageRule':{'unit':'BX','qty':'10.000'}  | 20.000",
+                "30 | 개   |                                             | 30.000",
+                "2  | 박스 |                                             |",
+                "2  | 묶음 | ,'packageRule':{'unit':'BOX','qty':'10.000'} |"
+            })
+    void uomPreviewComparesAliasesWithoutChangingTheDraft(
+            int qty, String unit, String pack, String erpQty) throws Exception {
+        var run = conversionRun();
+        jdbc.sql("UPDATE venfit.purchase_request_line SET requested_qty = ?, requested_uom = ?")
+                .params(qty, unit)
+                .update();
+        String before = stored();
+        conversionItem(
+                ("{'itemCode':'A','orderUnit':'EA'" + (pack == null ? "" : pack) + "}")
+                        .replace('\'', '"'));
+        var result = conversion(run, "{\"itemCode\":\"A\"}");
+        if (erpQty == null) {
+            rejected(result, 422, "CONVERSION_UNKNOWN");
+        } else {
+            result.andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.erpQty").value(erpQty))
+                    .andExpect(jsonPath("$.data.erpUom").value("EA"))
+                    .andExpect(jsonPath("$.data.conversionEvidence.fromUnit").value(unit))
+                    .andExpect(jsonPath("$.data.conversionEvidence.toUnit").value("EA"));
+        }
         assertThat(stored()).isEqualTo(before);
     }
 
@@ -1940,6 +2253,86 @@ class ToolAccessTests {
                         .header("X-Run-Id", run)
                         .header("X-Agent-Id", agent)
                         .header("X-Pr-Line-Id", lineId));
+    }
+
+    @Test
+    void briefingUsesTheBuyerChatActorsAssignmentsWithoutTargetHeaders() throws Exception {
+        UUID otherBuyer =
+                insertStatusRequest(
+                        "00000000-0000-4000-8000-0000000000c1",
+                        "M20101",
+                        "P20102",
+                        "REGISTERED",
+                        "PR-EMP-02",
+                        "2026-12-01T00:00:00Z");
+        insertStatusLine(otherBuyer, 1, "다른 담당자 품목");
+        UUID buyer = chat("BUYER", null, null, "P20101");
+        mvc.perform(briefingTool(buyer, "buyer"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.groups.NO_DUE[*].purchaseRequestId", contains(REQUEST)))
+                .andExpect(jsonPath("$.data.groups.NO_DUE[0].type").value("RECOMMENDATION_DONE"))
+                .andExpect(jsonPath("$.data.asOf").exists())
+                .andExpect(jsonPath("$.meta").doesNotExist());
+        refused(mvc.perform(briefingTool(buyer, "quotation")), 403, "ACTION_NOT_ALLOWED");
+        refused(
+                mvc.perform(briefingTool(buyer, "buyer").header("X-Pr-Line-Id", UUID.randomUUID())),
+                404,
+                "NOT_FOUND");
+
+        requesterLogin("REQUESTER");
+        UUID requester = chat("REQUESTER", null, null);
+        refused(mvc.perform(briefingTool(requester, "buyer")), 403, "ACTION_NOT_ALLOWED");
+    }
+
+    @Test
+    void termResolveRejectsDisallowedAgentsAndTasks() throws Exception {
+        UUID quoteRun = run("RUNNING", "SYSTEM", LINE, "MAIL_RECEIVED", "QUOTE_EXTRACT");
+        refused(
+                mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/terms/resolve")
+                                        .contentType("application/json")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", quoteRun)
+                                        .header("X-Agent-Id", "quotation")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .content("{\"text\":\"밸브\"}"))),
+                403,
+                "ACTION_NOT_ALLOWED");
+        UUID recommendRun = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        refused(
+                mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/terms/resolve")
+                                        .contentType("application/json")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", recommendRun)
+                                        .header("X-Agent-Id", "buyer")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .content("{\"text\":\"밸브\"}"))),
+                403,
+                "ACTION_NOT_ALLOWED");
+        UUID compareRun = run("RUNNING", "SYSTEM", LINE, "MAIL_RECEIVED", "QUOTE_COMPARE");
+        refused(
+                mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/terms/resolve")
+                                        .contentType("application/json")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", compareRun)
+                                        .header("X-Agent-Id", "quotation")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .content("{\"text\":\"밸브\"}"))),
+                403,
+                "ACTION_NOT_ALLOWED");
+    }
+
+    private MockHttpServletRequestBuilder briefingTool(UUID run, String agent) {
+        return onToolPort(
+                get("/tools/v1/briefing")
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", agent));
     }
 
     private UUID insertStatusRequest(

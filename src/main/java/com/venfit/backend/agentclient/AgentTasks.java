@@ -37,6 +37,7 @@ class AgentTasks {
                     entry("EVIDENCE_COLLECT", Set.of("evalRunId", "targets")),
                     entry("VENDOR_RECOMMEND", Set.of("evalRunId", "itemName")),
                     entry("RECOMMEND_RERUN", Set.of("evalRunId", "itemName")),
+                    entry("RECOMMEND_MORE", Set.of("evalRunId", "shownRound", "itemName")),
                     entry("RFQ_DRAFT", Set.of("rfqId", "rfqVendorIds")),
                     entry("REMINDER_DRAFT", Set.of("rfqVendorIds")),
                     entry("REINQUIRY_DRAFT", Set.of("draftId", "rfqVendorId", "missingFields")),
@@ -96,7 +97,8 @@ class AgentTasks {
 
     private static List<String> allowedTasks(String configured) {
         if (configured == null || configured.isBlank()) {
-            return List.copyOf(INPUTS.keySet());
+            // R-02의 자동 전달 대상이 아니다. 에이전트가 받을 수 있게 되면 AGENT_RUN_TASKS에 적어 넘긴다
+            return INPUTS.keySet().stream().filter(task -> !"RECOMMEND_MORE".equals(task)).toList();
         }
         // 쉼표만 있는 설정이 "모든 작업"이 되지 않게 빈 이름도 모르는 이름으로 본다
         List<String> selected =
@@ -161,7 +163,7 @@ class AgentTasks {
                                 + NOT_HELD
                                 + """
                                 RETURNING t.task_run_id, t.task, p.purchase_request_id, t.purchase_request_line_id,
-                                    (CASE WHEN t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN')
+                                    (CASE WHEN t.task IN ('VENDOR_RECOMMEND', 'RECOMMEND_RERUN', 'RECOMMEND_MORE')
                                         THEN t.payload || jsonb_build_object('itemName', l.item_name)
                                         ELSE t.payload END)::text AS payload, t.trace_id, t.attempt_count
                                 """)
@@ -296,7 +298,8 @@ class AgentTasks {
                                         actor, payload)
                                     SELECT tenant_id, start_kind, 'resume:' || task_run_id::text, task, 'PENDING',
                                         chat_message_id, purchase_request_id, purchase_request_line_id, mail_message_id,
-                                        actor, (COALESCE(payload, '{}'::jsonb) - 'resume') || jsonb_build_object('resumedFrom', task_run_id::text)
+                                        actor, (COALESCE(payload, '{}'::jsonb) - 'resume' - 'elapsedSeconds') ||
+                                            jsonb_build_object('resumedFrom', task_run_id::text)
                                     FROM venfit.task_run
                                     WHERE tenant_id = ? AND task_run_id = ?
                                     ON CONFLICT (tenant_id, event_id, task) DO NOTHING

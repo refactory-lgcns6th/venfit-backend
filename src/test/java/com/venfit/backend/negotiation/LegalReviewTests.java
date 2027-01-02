@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.ToolRun;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,15 +17,20 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** U-079, T-20, U-080과 단가 인하 메일의 발송 */
 class LegalReviewTests extends NegotiationApiTest {
 
     private static final String TITLE = "시험용 하도급법";
 
+    @Autowired TransactionTemplate tx;
+
     private String target;
     private Draft mail;
     private String article;
+    private ToolRun reviewRun;
 
     @BeforeEach
     void writePriceCutMail() {
@@ -85,6 +91,62 @@ class LegalReviewTests extends NegotiationApiTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void onlyTheLatestRequestCanSaveItsReview(boolean olderRepliesFirst) {
+        var older =
+                tx.execute(status -> {
+                    // 두 번째 요청의 트랜잭션을 먼저 시작한다.
+                    jdbc.sql("SELECT 1").query(Integer.class).single();
+                    var first = CompletableFuture.supplyAsync(() -> request(mail, key())).join();
+                    assertThat(first.status()).isEqualTo(202);
+                    var firstRun = reviewRun;
+                    assertThat(request(mail, key()).status()).isEqualTo(202);
+                    return firstRun;
+                });
+
+        if (olderRepliesFirst) {
+            assertThat(save(older, mail, "OK", article).code()).isEqualTo("VERSION_MISMATCH");
+            assertThat(shown(mail).path("legalReview").isNull()).isTrue();
+        }
+        var saved = save(mail, "RISK", article);
+        assertThat(saved.status()).isEqualTo(200);
+        if (!olderRepliesFirst) {
+            assertThat(save(older, mail, "OK", article).code()).isEqualTo("VERSION_MISMATCH");
+        }
+        assertThat(save(older, mail, "RISK", article).code()).isEqualTo("VERSION_MISMATCH");
+        assertThat(save(mail, "RISK", article).data()).isEqualTo(saved.data());
+        assertThat(shown(mail).path("legalReview").path("reviewRating").asString())
+                .isEqualTo("RISK");
+        assertThat(count("work_record WHERE actor = 'legal.review.save'")).isEqualTo(1);
+        assertThat(approve(mail, key()).code()).isEqualTo("LEGAL_ACK_REQUIRED");
+    }
+
+    @Test
+    void aFailedLatestRequestDoesNotRestoreThePreviousRun() {
+        request(mail, key());
+        var older = reviewRun;
+        request(mail, key());
+        jdbc.sql("UPDATE venfit.task_run SET status = 'FAILED' WHERE task_run_id = ?")
+                .param(reviewRun.taskRunId())
+                .update();
+
+        assertThat(save(older, mail, "OK", article).code()).isEqualTo("VERSION_MISMATCH");
+        assertThat(shown(mail).path("legalReview").isNull()).isTrue();
+        assertThat(approve(mail, key()).code()).isEqualTo("LEGAL_REVIEW_REQUIRED");
+    }
+
+    @Test
+    void aReviewWithoutAUserRequestCanStillBeSaved() {
+        jdbc.sql("UPDATE venfit.draft SET status = 'LEGAL_REVIEW' WHERE draft_id = ?::uuid")
+                .param(mail.draftId())
+                .update();
+        var run = new ToolRun(UUID.randomUUID(), "CHAT", "P20101");
+
+        assertThat(save(run, mail, "OK", article).status()).isEqualTo(200);
+        assertThat(shown(mail).path("legalReview").path("reviewRating").asString()).isEqualTo("OK");
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"RISK", "UNDETERMINED"})
     void riskIsSentOnlyAfterTheBuyerReadsTheReason(String rating) {
         assertThat(acknowledge(mail, null).code()).isEqualTo("LEGAL_REVIEW_REQUIRED");
@@ -106,6 +168,10 @@ class LegalReviewTests extends NegotiationApiTest {
         assertThat(acks.getFirst().path("legalAckBy").asString()).isEqualTo("P20101");
         assertThat(ADAPTER.sends()).isEmpty();
         assertThat(shown(mail).path("legalReview").toString()).doesNotContain("메모");
+        var tool = read("/tools/v1/mail-drafts/" + mail.draftId());
+        assertThat(tool.data().path("legalReview").path("reviewRating").asString())
+                .isEqualTo(rating);
+        assertThat(tool.body().toString()).doesNotContain("메모");
         assertThat(count("draft_version WHERE legal_review ->> 'ackNote' LIKE '%메모'")).isEqualTo(1);
         assertThat(approve(mail, key()).data().path("status").asString()).isEqualTo("SUCCEEDED");
         assertThat(ADAPTER.sends()).hasSize(1);
@@ -125,6 +191,7 @@ class LegalReviewTests extends NegotiationApiTest {
         assertThat(shown(mail).path("legalReview").isNull()).isTrue();
         assertThat(
                         call(post("/tools/v1/mail-drafts/" + mail.draftId() + "/legal-reviews")
+                                        .requestAttr(ToolRun.NAME, reviewRun)
                                         .header("X-Pr-Line-Id", UUID.randomUUID().toString())
                                         .contentType("application/json")
                                         .content(
@@ -218,7 +285,15 @@ class LegalReviewTests extends NegotiationApiTest {
     }
 
     private Reply request(Draft draft, String key) {
-        return write(path(draft), key, body(draft.versionNo(), draft.hash()));
+        var requested = write(path(draft), key, body(draft.versionNo(), draft.hash()));
+        if (requested.status() == 202) {
+            reviewRun =
+                    new ToolRun(
+                            UUID.fromString(requested.data().path("taskRunId").asString()),
+                            "LEGAL_REVIEW",
+                            "P20101");
+        }
+        return requested;
     }
 
     private Reply acknowledge(Draft draft, String note) {
@@ -237,9 +312,15 @@ class LegalReviewTests extends NegotiationApiTest {
     }
 
     private Reply save(Draft draft, String rating, String... chunks) {
-        return write(
-                "/tools/v1/mail-drafts/" + draft.draftId() + "/legal-reviews",
-                null,
-                review(draft, rating, chunks));
+        return save(reviewRun, draft, rating, chunks);
+    }
+
+    private Reply save(ToolRun run, Draft draft, String rating, String... chunks) {
+        return call(
+                post("/tools/v1/mail-drafts/" + draft.draftId() + "/legal-reviews")
+                        .requestAttr(ToolRun.NAME, run)
+                        .header("X-Pr-Line-Id", toolLine)
+                        .contentType("application/json")
+                        .content(json.writeValueAsString(review(draft, rating, chunks))));
     }
 }

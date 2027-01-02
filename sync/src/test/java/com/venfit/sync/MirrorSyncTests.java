@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpServer;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
@@ -14,10 +15,15 @@ import java.security.MessageDigest;
 import java.security.Signature;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,6 +35,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /** 중앙(가짜 HTTP 서버)에서 고객사 DB까지 한 흐름. */
 @Testcontainers
@@ -53,6 +61,19 @@ class MirrorSyncTests {
     private volatile Callable<Void> whenDownloading;
 
     private HttpServer server;
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private final List<String> posts = new CopyOnWriteArrayList<>();
+    private volatile Function<JsonNode, String> respond = MirrorSyncTests::accepted;
+
+    private static String accepted(JsonNode body) {
+        if (body.has("signals")) {
+            return "{\"received\":" + body.get("signals").size() + "}";
+        }
+        return "GRANT".equals(body.path("action").stringValue())
+                ? "{\"status\":\"GRANTED\"}"
+                : "{\"status\":\"REVOKED\"}";
+    }
 
     private KeyPair keys;
 
@@ -116,6 +137,28 @@ class MirrorSyncTests {
                     exchange.sendResponseHeaders(200, body.length);
                     try (var out = exchange.getResponseBody()) {
                         out.write(body);
+                    }
+                });
+        server.createContext(
+                "/signals",
+                exchange -> {
+                    try (exchange) {
+                        var headers = exchange.getRequestHeaders();
+                        assertThat(headers.getFirst("x-customer-id")).isEqualTo("customer-a");
+                        assertThat(headers.getFirst("x-customer-key")).isEqualTo("test-key");
+                        assertThat(exchange.getRequestMethod()).isEqualTo("POST");
+                        byte[] bytes = exchange.getRequestBody().readAllBytes();
+                        assertThat(bytes.length).isLessThanOrEqualTo(256 * 1024);
+                        JsonNode body = JSON.readTree(bytes);
+                        assertThat(exchange.getRequestURI().getPath())
+                                .isEqualTo(body.has("signals") ? "/signals" : "/signals/consent");
+                        posts.add(new String(bytes, StandardCharsets.UTF_8));
+                        String reply = respond.apply(body);
+                        if (reply != null) {
+                            byte[] data = reply.getBytes(StandardCharsets.UTF_8);
+                            exchange.sendResponseHeaders(202, data.length);
+                            exchange.getResponseBody().write(data);
+                        }
                     }
                 });
         server.start();
@@ -461,6 +504,19 @@ class MirrorSyncTests {
 
     @Test
     void interruptedWorkerCannotCommitAfterPollClosedItsRun() throws Exception {
+        interruptedWorker();
+    }
+
+    @Test
+    void failedSignalDoesNotLetInterruptedWorkerCommit() throws Exception {
+        receipts(1);
+        change("APPROVED");
+        respond = body -> "{}";
+        interruptedWorker();
+        assertThat(posts).hasSize(1);
+    }
+
+    private void interruptedWorker() throws Exception {
         enqueue("interrupted");
         publish(1, Map.of(), null);
         whenDownloading =
@@ -547,6 +603,246 @@ class MirrorSyncTests {
         assertThat(calls).isPositive();
         assertThat(run("poll-3", true)).isTrue();
         assertThat(requests.get()).isEqualTo(calls);
+    }
+
+    private void receipts(int count) {
+        jdbc.execute(
+                """
+                CREATE TABLE venfit.work_record(tenant_id uuid, kind text, target_type text, detail jsonb);
+                CREATE TABLE venfit.receipt_record(receipt_record_id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
+                    tenant_id uuid, business_no text DEFAULT '0011223344', item_name text DEFAULT '  품목 A ',
+                    spec jsonb DEFAULT '[]', evidence text DEFAULT 'goods_received', base_month date DEFAULT '2025-04-01',
+                    order_no text DEFAULT 'private', confirmed_at timestamptz DEFAULT now(), sent_at timestamptz);
+                """);
+        jdbc.update(
+                """
+                INSERT INTO venfit.receipt_record(tenant_id)
+                SELECT tenant_id FROM venfit.app_config, generate_series(1, ?) WHERE config_key = 'tenant'
+                """,
+                count);
+    }
+
+    private String change(String status) {
+        return jdbc.queryForObject(
+                """
+                WITH changed AS (
+                    INSERT INTO venfit.app_config AS c(config_key, tenant_id, value)
+                    SELECT 'signal/consent', tenant_id, jsonb_build_object('status', ?::text)
+                    FROM venfit.app_config WHERE config_key = 'tenant'
+                    ON CONFLICT(config_key) DO UPDATE SET value = c.value || excluded.value, version = c.version + 1
+                    RETURNING tenant_id, value, version
+                )
+                INSERT INTO venfit.work_record SELECT tenant_id, 'CONFIG_CHANGED', 'APP_CONFIG',
+                    jsonb_build_object('config_key','signal/consent','version',version,'status',value->>'status',
+                        'decidedAt','2026-12-29T00:00:00.123456Z','request_id',gen_random_uuid())
+                    FROM changed RETURNING detail->>'request_id'
+                """,
+                String.class,
+                status);
+    }
+
+    private String notified() {
+        return jdbc.queryForObject(
+                """
+                SELECT (value->>'notified_version') || ' ' || (value->>'notified_status')
+                FROM venfit.app_config WHERE config_key = 'signal/consent'
+                """,
+                String.class);
+    }
+
+    private int sent() {
+        return jdbc.queryForObject(
+                "SELECT count(sent_at) FROM venfit.receipt_record", Integer.class);
+    }
+
+    @Test
+    void lostConsentResponseStopsLaterVersionsAndRetriesExactBody() throws Exception {
+        publish(1, Map.of(), null);
+        receipts(1);
+        String first = change("APPROVED");
+        change("WITHDRAWN");
+        change("APPROVED");
+        respond = body -> posts.size() == 2 ? null : accepted(body);
+        assertThat(run("retry")).isFalse();
+        assertThat(applied()).isEqualTo("1 200");
+        assertThat(last("result #>> '{stages,1,stage}'")).isEqualTo("SIGNAL_UPLOAD");
+        assertThat(last("result #>> '{stages,1,status}'")).isEqualTo("FAILED");
+        assertThat(notified()).isEqualTo("1 APPROVED");
+        assertThat(posts).hasSize(2);
+        assertThat(JSON.readTree(posts.getFirst()))
+                .isEqualTo(
+                        JSON.readTree(
+                                """
+                                {"action":"GRANT","request_id":"%s","requested_at":"2026-12-29T00:00:00.123456Z"}
+                                """
+                                        .formatted(first)));
+        assertThat(sent()).isZero();
+        assertThat(run("retry")).isTrue();
+        assertThat(posts).hasSize(5);
+        assertThat(posts.get(2)).isEqualTo(posts.get(1)).contains("REVOKE");
+        assertThat(posts.get(3)).contains("GRANT");
+        assertThat(notified()).isEqualTo("3 APPROVED");
+        assertThat(sent()).isOne();
+        assertThat(last("result->>'sentCount'")).isEqualTo("1");
+        assertThat(run("next")).isTrue();
+        assertThat(posts).hasSize(5);
+    }
+
+    @Test
+    void withdrawalDuringNotificationSurvivesBadManifestAndConcurrentRun() throws Exception {
+        receipts(1);
+        publish(1, Map.of(), null);
+        assertThat(run("unset")).isTrue();
+        assertThat(posts).isEmpty();
+        change("APPROVED");
+        s3.put("manifest.json", new byte[0]);
+        respond =
+                body -> {
+                    if (posts.size() == 1) {
+                        change("WITHDRAWN");
+                        assertThat(run("concurrent")).isTrue();
+                    }
+                    return accepted(body);
+                };
+        assertThat(run("bad")).isFalse();
+        assertThat(notified()).isEqualTo("2 WITHDRAWN");
+        assertThat(posts).hasSize(2);
+        assertThat(posts.getLast()).contains("REVOKE");
+        assertThat(sent()).isZero();
+        assertThat(last("result #>> '{stages,1,status}'")).isEqualTo("DONE");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM venfit.task_run", Integer.class))
+                .isEqualTo(2);
+    }
+
+    @Test
+    void missingVersionAndMismatchedConsentNeverAdvance() throws Exception {
+        publish(1, Map.of(), null);
+        receipts(1);
+        change("APPROVED");
+        change("WITHDRAWN");
+        change("APPROVED");
+        respond = body -> "{\"status\":\"REVOKED\"}";
+        assertThat(run("wrong")).isFalse();
+        assertThat(notified()).isNull();
+        jdbc.update("DELETE FROM venfit.work_record WHERE detail->>'version' = '2'");
+        respond = MirrorSyncTests::accepted;
+        assertThat(run("gap")).isFalse();
+        assertThat(notified()).isEqualTo("1 APPROVED");
+        assertThat(posts).hasSize(2);
+        assertThat(sent()).isZero();
+    }
+
+    @Test
+    void onlyConfirmedLocalReceiptsAndAllowedFieldsLeaveTheDatabase() throws Exception {
+        publish(1, Map.of(), null);
+        receipts(0);
+        change("APPROVED");
+        assertThat(run("empty")).isTrue();
+        assertThat(posts).hasSize(1);
+        assertThat(last("result->>'sentCount'")).isEqualTo("0");
+        jdbc.update(
+                """
+                INSERT INTO venfit.receipt_record(tenant_id, confirmed_at, sent_at, spec)
+                SELECT tenant_id, now(), null, '[{"axis":"지름","value":1.25,"unit":"mm"},{"axis":"A","value":false},{"axis":"B","value":"08"}]'
+                FROM venfit.app_config WHERE config_key='tenant';
+                INSERT INTO venfit.receipt_record(tenant_id, confirmed_at, sent_at)
+                SELECT tenant_id, null, null FROM venfit.app_config WHERE config_key='tenant'
+                UNION ALL SELECT tenant_id, now(), now() FROM venfit.app_config WHERE config_key='tenant'
+                UNION ALL SELECT gen_random_uuid(), now(), null;
+                """);
+        assertThat(run("one")).isTrue();
+        assertThat(posts).hasSize(2);
+        assertThat(JSON.readTree(posts.getLast()))
+                .isEqualTo(
+                        JSON.readTree(
+                                """
+                                {"signals":[{"business_no":"0011223344","item_name":"  품목 A ","evidence":"goods_received",
+                                    "base_month":"2025-04","spec":[{"axis":"지름","value":1.25,"unit":"mm"},
+                                    {"axis":"A","value":false},{"axis":"B","value":"08"}]}]}
+                                """));
+        assertThat(sent()).isEqualTo(2);
+    }
+
+    @Test
+    void commitsOnlyAcknowledgedBatchesAndRetriesUnsentRows() throws Exception {
+        publish(1, Map.of(), null);
+        receipts(501);
+        change("APPROVED");
+        respond = body -> posts.size() == 3 ? "{\"received\":0}" : accepted(body);
+        assertThat(run("partial")).isFalse();
+        assertThat(sent()).isEqualTo(500);
+        assertThat(last("result->>'sentCount'")).isEqualTo("500");
+        assertThat(
+                        jdbc.queryForObject(
+                                """
+                                SELECT count(*) FROM venfit.app_config c JOIN venfit.receipt_record r
+                                ON c.value->>'receipt_record_id' = r.receipt_record_id::text
+                                WHERE c.config_key = 'signal/last_sent' AND r.sent_at IS NOT NULL
+                                """,
+                                Integer.class))
+                .isOne();
+        assertThat(run("partial")).isTrue();
+        assertThat(sent()).isEqualTo(501);
+        assertThat(posts).hasSize(4);
+        assertThat(posts.getLast()).isEqualTo(posts.get(2));
+    }
+
+    @Test
+    void limitsUtf8BytesAndKeepsInvalidSpecsLocal() throws Exception {
+        publish(1, Map.of(), null);
+        receipts(2);
+        change("APPROVED");
+        jdbc.update("UPDATE venfit.receipt_record SET item_name = repeat('한', 50000)");
+        jdbc.execute(
+                """
+                INSERT INTO venfit.receipt_record(tenant_id, spec)
+                SELECT tenant_id, bad::jsonb FROM venfit.app_config CROSS JOIN (VALUES
+                    ('[{"axis":"a","value":1,"unit_price":3}]'),
+                    ('[{"axis":"a","value":{"item_code":"private"}}]'),
+                    ('[{"axis":"a","value":1},{"axis":" a ","value":2}]')
+                ) s(bad) WHERE config_key='tenant';
+                INSERT INTO venfit.receipt_record(tenant_id, item_name)
+                SELECT tenant_id, repeat('한', 90000) FROM venfit.app_config WHERE config_key='tenant';
+                """);
+        assertThat(run("size")).isFalse();
+        assertThat(posts).hasSize(3);
+        assertThat(sent()).isEqualTo(2);
+        assertThat(posts.get(1)).contains("한").doesNotContain("unit_price", "item_code");
+        assertThat(posts.get(2)).contains("한").doesNotContain("unit_price", "item_code");
+        assertThat(last("result->>'failedSide'")).isEqualTo("LOCAL");
+    }
+
+    @Test
+    void withdrawalWaitingForFirstBatchStopsSecondBatchUntilReapproval() throws Exception {
+        publish(1, Map.of(), null);
+        receipts(501);
+        change("APPROVED");
+        respond =
+                body -> {
+                    if (posts.size() == 2) {
+                        var withdrawal = CompletableFuture.runAsync(() -> change("WITHDRAWN"));
+                        org.awaitility.Awaitility.await()
+                                .atMost(5, TimeUnit.SECONDS)
+                                .until(() ->
+                                        withdrawal.isDone()
+                                                || jdbc.queryForObject(
+                                                        "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted)",
+                                                        Boolean.class));
+                        assertThat(withdrawal).isNotDone();
+                    }
+                    return accepted(body);
+                };
+        assertThat(run("withdraw")).isTrue();
+        assertThat(sent()).isEqualTo(500);
+        assertThat(posts).hasSize(3);
+        assertThat(posts.getLast()).contains("REVOKE");
+        assertThat(notified()).isEqualTo("2 WITHDRAWN");
+        assertThat(run("withdrawn")).isTrue();
+        assertThat(posts).hasSize(3);
+        change("APPROVED");
+        assertThat(run("again")).isTrue();
+        assertThat(last("result->>'sentCount'")).isEqualTo("1");
+        assertThat(sent()).isEqualTo(501);
     }
 
     private boolean run(String job) {

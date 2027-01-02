@@ -54,16 +54,19 @@ public class Quotes {
     private static final Pattern NUMBER_TOKEN =
             Pattern.compile("(?<!\\d)\\d+(?:[,\\s]\\d{3})*(?:\\.\\d+)?(?!\\d)");
     private static final String POUND_OR_DOLLAR =
-            "(?:영국\\h*+|미국\\h*+|미)?(?:파운드(?!리|\\h*+\\(?\\h*+lbs?\\b)|달러)";
+            "(?:영국\\h*+|미국\\h*+|미\\h*+)?(?:파운드(?!리|\\h*+\\(?\\h*+lbs?\\b)|달러)";
     // shortcut: 원화(KRW)와 기존 외화(USD·EUR·JPY·CNY)에 파운드(GBP)·달러 표기만 추가함, 기타 외화가 필요할 때 확장
     private static final Pattern FOREIGN_CURRENCY =
             Pattern.compile(
                     "(?i)(?<![A-Z-])(?:USD|EUR|JPY|CNY|GBP)(?![A-Z-])"
                             + "|[$€¥£￡]"
                             + "|\\b(?:pounds?\\h++sterling|british\\h++pounds?|us\\h++dollars?)\\b"
-                            + "|(?:\\d\\h*+|\\(\\h*+|(?:통화|단위|단가|공급가액|공급가|금액|합계|총액)"
-                            + "(?:\\h*+(?:코드|단위))?\\h*+[:：=]?\\s*+)"
+                            + "|(?:\\d\\h*+|(?:통화|단위|단가|공급가액|공급가|금액|합계|총액)"
+                            + "(?:\\h*+(?:코드|단위))?\\h*+(?:[:：=]\\s*+|\\h*+))"
                             + POUND_OR_DOLLAR
+                            + "|\\(\\h*+"
+                            + POUND_OR_DOLLAR
+                            + "\\h*+\\)"
                             + "|[|]\\h*+"
                             + POUND_OR_DOLLAR
                             + "\\h*+[|]"

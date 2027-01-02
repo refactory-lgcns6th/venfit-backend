@@ -749,6 +749,63 @@ class FinalReviewTests {
     }
 
     @Test
+    void reviewWithoutExplanationsHasNoFallbackFlagUntilTheFirstExplanationIsSaved()
+            throws Exception {
+        var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now().minusDays(1));
+        extractFromResource(setup.v14(), "reply_V14.json", OffsetDateTime.now().minusDays(2));
+        UUID basis = createBasis();
+        UUID run = finalReviewRun();
+        UUID fallback = usage(run, QuoteFixtures.TENANT, true, "PASS", 0);
+
+        UUID review = prepareReview(run, run, basis);
+        assertThat(linkedUsage(review)).isNull();
+        assertThat(finalReviews.detailForBuyer(review).isFallbackModel()).isFalse();
+
+        var explanation =
+                new FinalReviews.ExplanationInput(setup.v14(), "Quote reviewed", List.of());
+        assertThat(prepareReview(run, run, basis, explanation)).isEqualTo(review);
+        assertThat(linkedUsage(review)).isEqualTo(fallback);
+        expectSelectionConflict(review, setup.v14(), "FALLBACK_ACK_REQUIRED");
+
+        UUID cleared =
+                prepareReview(
+                        run,
+                        run,
+                        basis,
+                        new FinalReviews.ExplanationInput(setup.v14(), null, List.of()));
+        assertThat(cleared).isNotEqualTo(review);
+        assertThat(linkedUsage(cleared)).isNull();
+    }
+
+    @Test
+    void blankAndMissingTextAreTheSameEmptyExplanation() throws Exception {
+        var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now().minusDays(1));
+        extractFromResource(setup.v14(), "reply_V14.json", OffsetDateTime.now().minusDays(2));
+        UUID basis = createBasis();
+        UUID run = finalReviewRun();
+
+        UUID review =
+                prepareReview(
+                        run,
+                        run,
+                        basis,
+                        new FinalReviews.ExplanationInput(setup.v14(), "", List.of()));
+        // 정규화 전에 빈 문자열로 저장된 행도 빈 설명으로 본다.
+        jdbc.sql("UPDATE venfit.quote_comparison_row SET reason = '' WHERE quote_comparison_id = ?")
+                .param(review)
+                .update();
+        for (String text : new String[] {null, " ", ""}) {
+            assertThat(
+                            prepareReview(
+                                    run,
+                                    run,
+                                    basis,
+                                    new FinalReviews.ExplanationInput(setup.v14(), text, null)))
+                    .isEqualTo(review);
+        }
+    }
+
+    @Test
     void revisionKeepsOtherExplanationsEarlyDecisionAndFallbackButRequiresItsOwnAcknowledgement()
             throws Exception {
         var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now().plusDays(1));

@@ -313,17 +313,20 @@ public class FinalReviews {
             UUID previousId = latestReady.quoteComparisonId();
             FinalReviewResponse previous = loadDetailById(previousId, tenantId);
             Map<UUID, ExplanationPayload> saved = new LinkedHashMap<>();
-            ExplanationPayload empty = new ExplanationPayload(null, List.of());
             for (FinalReviewRow row : previous.rows()) {
                 ExplanationPayload explanation =
                         new ExplanationPayload(row.reason(), row.reasonEvidenceIds());
-                if (!empty.equals(explanation)) {
+                if (!ExplanationPayload.EMPTY.equals(explanation)) {
                     saved.put(row.rfqVendorId(), explanation);
                 }
             }
             explanationMap
                     .entrySet()
-                    .removeIf(e -> e.getValue().equals(saved.getOrDefault(e.getKey(), empty)));
+                    .removeIf(e ->
+                            e.getValue()
+                                    .equals(
+                                            saved.getOrDefault(
+                                                    e.getKey(), ExplanationPayload.EMPTY)));
             if (explanationMap.isEmpty()) {
                 return new PrepareResponse(previousId, latestReady.versionNo());
             }
@@ -734,6 +737,9 @@ public class FinalReviews {
         UUID tenantId = support.tenantId();
         List<BasisRow> basisRows = loadBasisRows(basis.quoteComparisonId());
         List<RankedRow> ranked = rankRows(basisRows, basis, pref.basis(), explanations);
+        // 설명이 없는 판에 대체 모델 표시를 켜면 담당자가 읽지 않은 첫 설명까지 재확인한 것이 된다.
+        boolean explained =
+                explanations.values().stream().anyMatch(e -> !ExplanationPayload.EMPTY.equals(e));
 
         jdbc.sql(
                         """
@@ -787,7 +793,7 @@ public class FinalReviews {
                                 basis.calendarKey(),
                                 support.toJson(rankingBasisJson),
                                 support.toJson(earlyDecision),
-                                usage == null ? null : usage.id(),
+                                explained && usage != null ? usage.id() : null,
                                 actor)
                         .query(UUID.class)
                         .single();
@@ -1179,7 +1185,13 @@ public class FinalReviews {
             String earlyReason,
             boolean confirmed) {}
 
-    record ExplanationPayload(String text, List<String> evidenceIds) {}
+    record ExplanationPayload(String text, List<String> evidenceIds) {
+        static final ExplanationPayload EMPTY = new ExplanationPayload(null, List.of());
+
+        ExplanationPayload {
+            text = text == null || text.isBlank() ? null : text;
+        }
+    }
 
     private record UsageLink(UUID id, boolean fallback) {}
 

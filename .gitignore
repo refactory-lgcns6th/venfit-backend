@@ -12,3 +12,4 @@ bin/
 src/test/resources/db/migration/*__temp_*.sql
 src/test/resources/db/migration/*_v5*.sql
 src/test/resources/db/migration/V202612300001__quote_snapshot.sql
+src/test/resources/db/migration/V202701020001__llm_usage_idempotency.sql

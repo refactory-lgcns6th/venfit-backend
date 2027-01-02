@@ -31,6 +31,7 @@ class ChatHistoryTests {
     @Autowired MockMvc mvc;
     @Autowired JdbcClient jdbc;
     @Autowired JsonMapper json;
+    @Autowired ChatTurns turns;
 
     record Reply(int status, JsonNode body) {
 
@@ -277,7 +278,7 @@ class ChatHistoryTests {
     void cancelledRequestLeavesAReadOnlyConversation() {
         UUID conversation = conversation("M77", 1);
         UUID request = request(conversation, "DRAFTING", null);
-        // 아직 품목행이 없는 초안도 진행 중인 업무다.
+        line(request, 1, null, "볼트", "NEEDS_ANSWER");
         assertThat(get("").data().path(0).path("hasActiveWork").asBoolean()).isTrue();
         jdbc.sql(
                         "UPDATE venfit.purchase_request SET status = 'CANCELLED' WHERE purchase_request_id = ?")
@@ -365,6 +366,7 @@ class ChatHistoryTests {
     void resumeDoesNotChooseBetweenActiveRequests() {
         UUID conversation = conversation("M77", 1);
         UUID first = request(conversation, "DRAFTING", null);
+        line(first, 1, null, "와셔", "NEEDS_ANSWER");
         UUID second = request(conversation, "REGISTERED", "PR-77");
         UUID line = line(second, 1, "MAT-1", "볼트", "REGISTERED");
         line(second, 2, "MAT-2", "너트", "REGISTERED"); // 품목행이 여럿이어도 구매요청은 하나다
@@ -404,29 +406,54 @@ class ChatHistoryTests {
 
         // 메시지를 더 보낼 수 없는 대화는 업무가 남아 있어도 이어 쓸 수 없다.
         UUID closed = conversation("M77", 1);
-        request(closed, "DRAFTING", null);
+        line(request(closed, "DRAFTING", null), 1, null, "볼트", "NEEDS_ANSWER");
         jdbc.sql("UPDATE venfit.conversation SET status = 'CLOSED' WHERE conversation_id = ?")
                 .param(closed)
                 .update();
         assertNotResumable(closed);
 
         UUID expired = conversation("M77", 90 * 24);
-        request(expired, "DRAFTING", null);
+        line(request(expired, "DRAFTING", null), 1, null, "볼트", "NEEDS_ANSWER");
         var reply = resume(expired);
         assertThat(reply.status()).isEqualTo(410);
         assertThat(reply.code()).isEqualTo("RETENTION_EXPIRED");
+    }
+
+    /** 메시지를 보낼 때마다 생길 수 있는 빈 초안은 이어 쓸 업무가 아니고, 다른 업무의 답도 바꾸지 않는다. */
+    @Test
+    void chattingAloneIsNotWorkToResume() {
+        UUID greeting = conversation("M77", 1);
+        turns.begin(greeting, "key-1", "안녕하세요", null);
+        assertNotResumable(greeting);
+
+        UUID cancelled = conversation("M77", 1);
+        request(cancelled, "CANCELLED", null);
+        turns.begin(cancelled, "key-1", "취소됐나요", null);
+        assertNotResumable(cancelled);
+
+        UUID registered = conversation("M77", 1);
+        UUID request = request(registered, "REGISTERED", "PR-77");
+        record(line(request, 1, "MAT-1", "볼트", "REGISTERED"), "RECOMMEND_DONE");
+        turns.begin(registered, "key-1", "어떻게 됐나요", null);
+        var resumed = resume(registered).data();
+        assertThat(resumed.path("stage").asString()).isEqualTo("RECOMMEND");
+        assertThat(resumed.path("purchaseRequestId").asString()).isEqualTo(request.toString());
     }
 
     @Test
     void onlyTheCurrentBuyerResumesALineConversation() {
         UUID request = request(conversation("M78", 1), "REGISTERED", "PR-78");
         UUID line = line(request, 1, "MAT-1", "볼트", "REGISTERED");
+        record(line, "MAIL_SENT");
+        record(line(request, 2, "MAT-2", "너트", "REGISTERED"), "RECOMMEND_DONE");
         UUID buyers = lineConversation("P77", line);
         assertThat(resume(buyers).status()).isEqualTo(404);
 
         login("P77", Role.BUYER);
         var resumed = resume(buyers);
         assertThat(resumed.status()).isEqualTo(200);
+        // 다른 품목행이 더 늦어도 이 대화의 품목행 단계를 준다.
+        assertThat(resumed.data().path("stage").asString()).isEqualTo("RFQ");
         assertThat(resumed.data().path("purchaseRequestId").asString())
                 .isEqualTo(request.toString());
 

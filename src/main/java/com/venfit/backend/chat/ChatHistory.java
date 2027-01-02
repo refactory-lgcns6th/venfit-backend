@@ -41,10 +41,13 @@ class ChatHistory {
                   WHERE l.purchase_request_line_id = c.purchase_request_line_id AND p.tenant_id = c.tenant_id AND p.buyer_emp_no = :emp))
             """;
 
-    /** 대화 c와 이어진 업무. 본문에 적힌 번호로는 잇지 않는다. 품목행이 아직 없는 구매요청도 한 줄이다. */
+    /**
+     * 대화 c와 이어진 업무. 본문에 적힌 번호로는 잇지 않는다. 품목행이 아직 없는 구매요청도 한 줄이다. 채팅만 하면 생기는 빈 초안(empty)은 진행 중인 업무가
+     * 아니다.
+     */
     private static final String WORK =
             """
-            SELECT p.purchase_request_id, p.status, p.erp_pr_no, p.status IN ('SUBMITTING', 'RESULT_WAIT') AS submitted, p.created_at, l.purchase_request_line_id, l.line_no, l.erp_item_code, l.item_name,
+            SELECT p.purchase_request_id, p.status, p.status = 'DRAFTING' AND l.purchase_request_line_id IS NULL AS empty, p.erp_pr_no, p.status IN ('SUBMITTING', 'RESULT_WAIT') AS submitted, p.created_at, l.purchase_request_line_id, l.line_no, l.erp_item_code, l.item_name,
                    COALESCE(l.closed_reason, l.line_status) AS line_status,
                    p.status IN ('CANCELLED', 'DELETED') OR l.closed_at IS NOT NULL AS ended,
                    EXISTS (SELECT 1 FROM venfit.draft d WHERE d.purchase_request_line_id = l.purchase_request_line_id
@@ -63,10 +66,11 @@ class ChatHistory {
 
     private static final String SUMMARY =
             """
-            SELECT c.conversation_id, c.active_at, c.status, c.expired, s.*
+            SELECT c.conversation_id, c.active_at, c.status, c.expired, c.purchase_request_line_id AS line_id, s.*
             FROM found c CROSS JOIN LATERAL (
                 SELECT COALESCE(bool_and(w.ended), false) AS ended,
-                       COALESCE(bool_or(NOT w.ended AND NOT w.transferred), false) AS active,
+                       COALESCE(array_agg(DISTINCT w.purchase_request_id) FILTER (WHERE w.active), '{}') AS active_requests,
+                       max(w.status) FILTER (WHERE w.active) AS active_status,
                        CASE WHEN count(w.erp_pr_no) > 0 THEN 'LINKED'
                             WHEN COALESCE(bool_or(w.submitted), false) OR c.channel = 'BUYER' AND c.purchase_request_line_id IS NULL THEN 'UNVERIFIED'
                             WHEN count(w.purchase_request_line_id) > 0 AND count(w.erp_item_code) = 0 THEN 'ITEM_UNIDENTIFIED'
@@ -74,10 +78,10 @@ class ChatHistory {
                        COALESCE(array_agg(DISTINCT w.erp_pr_no) FILTER (WHERE w.erp_pr_no IS NOT NULL), '{}') AS pr_nos,
                        COALESCE(jsonb_agg(jsonb_build_object('itemCode', w.erp_item_code, 'itemName', w.item_name) ORDER BY w.created_at, w.line_no)
                            FILTER (WHERE w.item_name IS NOT NULL), '[]')::text AS items
-                FROM (\
+                FROM (SELECT k.*, NOT k.empty AND NOT k.ended AND NOT k.transferred AS active FROM (\
             """
                     + WORK
-                    + ") w) s ORDER BY c.active_at DESC, c.conversation_id DESC";
+                    + ") k) w) s ORDER BY c.active_at DESC, c.conversation_id DESC";
 
     private final Access access;
     private final JdbcClient jdbc;
@@ -131,8 +135,8 @@ class ChatHistory {
             boolean resumable) {}
 
     /**
-     * taskRunId는 이 대화의 가장 최근 채팅 실행이다. stage는 등록 전이면 구매요청 status, 등록 뒤면 U-021의 stage다. 진행 중인 구매요청이
-     * 여럿이면 어느 것인지 정할 수 없어 stage는 null이고 purchaseRequestId는 없다.
+     * taskRunId는 이 대화의 가장 최근 채팅 실행이다. stage는 등록 전이면 구매요청 status, 등록 뒤면 U-021의 stage이며 담당자의 품목별 대화면
+     * 그 품목행의 것이다. 진행 중인 구매요청이 여럿이면 어느 것인지 정할 수 없어 stage는 null이고 purchaseRequestId는 없다.
      */
     record Resumed(
             UUID conversationId,
@@ -143,15 +147,20 @@ class ChatHistory {
     /** 검색 조건. from과 to는 마지막 활동 시각의 한국 날짜이며 그날을 포함한다. */
     record Filter(String itemCode, String itemName, String prNo, LocalDate from, LocalDate to) {}
 
-    private record Found(Summary summary, boolean ended, boolean expired) {
+    /** activeRequests는 진행 중인 구매요청이고, activeStatus는 그것이 하나일 때만 뜻이 있다. lineId는 담당자의 품목별 대화에만 있다. */
+    private record Found(
+            Summary summary,
+            boolean ended,
+            boolean expired,
+            List<UUID> activeRequests,
+            String activeStatus,
+            UUID lineId) {
 
         /** 메시지를 더 보낼 수 있고 진행 중인 업무가 있다. */
         boolean resumable() {
             return summary.hasActiveWork() && !summary.isReadOnly();
         }
     }
-
-    private record ActiveRequest(UUID purchaseRequestId, String status) {}
 
     private record Cursor(OffsetDateTime activeAt, UUID id) {
 
@@ -252,18 +261,10 @@ class ChatHistory {
 
     /** U-005. 이어 쓸 수 있는지 확인만 한다. 업무는 사용자가 다음 메시지를 보낼 때 이어진다. */
     Resumed resume(UUID conversationId) {
-        if (!mine(conversationId).resumable()) {
+        Found found = mine(conversationId);
+        if (!found.resumable()) {
             throw new ApiException(ErrorCode.NOT_RESUMABLE, "이어 쓸 진행 중인 업무가 없습니다.");
         }
-        var active =
-                jdbc.sql(
-                                "SELECT DISTINCT w.purchase_request_id, w.status FROM venfit.conversation c CROSS JOIN LATERAL ("
-                                        + WORK
-                                        + ") w WHERE c.conversation_id = ? AND NOT w.ended AND NOT w.transferred")
-                        .param(conversationId)
-                        .query(ActiveRequest.class)
-                        .list();
-        ActiveRequest only = active.size() == 1 ? active.getFirst() : null;
         UUID taskRunId =
                 jdbc.sql(
                                 """
@@ -275,18 +276,22 @@ class ChatHistory {
                         .query(UUID.class)
                         .optional()
                         .orElse(null);
+        boolean one = found.activeRequests().size() == 1;
         return new Resumed(
                 conversationId,
                 taskRunId,
-                only == null ? null : stage(only),
-                only == null ? null : only.purchaseRequestId());
+                one ? stage(found) : null,
+                one ? found.activeRequests().getFirst() : null);
     }
 
-    private String stage(ActiveRequest request) {
-        if (!"REGISTERED".equals(request.status())) {
-            return request.status();
+    private String stage(Found found) {
+        if (!"REGISTERED".equals(found.activeStatus())) {
+            return found.activeStatus();
         }
-        var stage = requests.requestStage(request.purchaseRequestId());
+        var stage =
+                found.lineId() == null
+                        ? requests.requestStage(found.activeRequests().getFirst())
+                        : requests.stage(found.lineId());
         return stage == null ? null : stage.name();
     }
 
@@ -335,6 +340,7 @@ class ChatHistory {
     private Found found(ResultSet rs) throws SQLException {
         boolean ended = rs.getBoolean("ended");
         boolean expired = rs.getBoolean("expired");
+        var active = List.of((UUID[]) rs.getArray("active_requests").getArray());
         return new Found(
                 new Summary(
                         rs.getObject("conversation_id", UUID.class),
@@ -343,9 +349,12 @@ class ChatHistory {
                         LinkStatus.valueOf(rs.getString("link_status")),
                         List.of((String[]) rs.getArray("pr_nos").getArray()),
                         json.readValue(rs.getString("items"), ITEMS).stream().distinct().toList(),
-                        rs.getBoolean("active")),
+                        !active.isEmpty()),
                 ended,
-                expired);
+                expired,
+                active,
+                rs.getString("active_status"),
+                rs.getObject("line_id", UUID.class));
     }
 
     private static String text(String field, String value) {

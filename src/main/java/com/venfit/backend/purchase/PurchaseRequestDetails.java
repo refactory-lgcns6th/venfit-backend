@@ -592,7 +592,7 @@ public class PurchaseRequestDetails {
     }
 
     /** 품목행 하나의 단계. 추천이 끝나기 전이면 null이다. */
-    Stage stage(UUID purchaseRequestLineId) {
+    public Stage stage(UUID purchaseRequestLineId) {
         return jdbc.sql(
                         "SELECT s.stage FROM "
                                 + LINES

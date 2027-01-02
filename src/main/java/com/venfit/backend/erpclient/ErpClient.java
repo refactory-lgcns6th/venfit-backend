@@ -14,7 +14,7 @@ import org.springframework.web.service.annotation.GetExchange;
 import org.springframework.web.service.annotation.PostExchange;
 
 /**
- * ERP·메일 어댑터 내부 규격(API 명세서 v0.6의 A-01~07·09~13). 쓰기에서 ERP_UNAVAILABLE이나 MAIL_UNAVAILABLE이 나면 처리됐는지
+ * ERP·메일 어댑터 내부 규격(API 명세서 v0.6의 A-01~07·09~14). 쓰기에서 ERP_UNAVAILABLE이나 MAIL_UNAVAILABLE이 나면 처리됐는지
  * 모르는 상태다. 다시 보내지 말고 먼저 조회한다. 단, details에 NOT_PROCESSED가 있으면 ERP가 인증에서 거절해 처리하지 않은 것이 분명하다.
  */
 public interface ErpClient {
@@ -105,6 +105,24 @@ public interface ErpClient {
     /** A-13. message/rfc822 원문 */
     @GetExchange("/mail/v1/messages/{messageId}/raw")
     byte[] rawMail(@RequestHeader(TOKEN) String token, @PathVariable String messageId);
+
+    /** A-14 */
+    @GetExchange("/erp/v1/completed-receipts")
+    Data<CompletedReceipts> completedReceipts(
+            @RequestHeader(TOKEN) String token,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate since,
+            @RequestParam(required = false) String cursor);
+
+    record CompletedReceipts(List<CompletedReceipt> receipts, String nextCursor) {}
+
+    record CompletedReceipt(
+            String siteCode,
+            String orderNo,
+            String lineNo,
+            String supplierCode,
+            String businessRegNo,
+            String itemCode,
+            LocalDate completedOn) {}
 
     record Items(String result, List<Item> items) {}
 

@@ -127,6 +127,11 @@ public class FakeAdapter {
     /** A-01에 답하기 전에 부른다. */
     public volatile Runnable duringItems;
 
+    /** A-14의 검색 조건별 응답. 값이 "503 ERP_UNAVAILABLE"이면 조회 실패다. */
+    public final Map<String, String> receiptPages = new ConcurrentHashMap<>();
+
+    public final List<String> receiptQueries = new CopyOnWriteArrayList<>();
+
     private final HttpServer server;
 
     FakeAdapter() {
@@ -152,6 +157,8 @@ public class FakeAdapter {
 
     void reset() {
         calls.clear();
+        receiptPages.clear();
+        receiptQueries.clear();
         sent.clear();
         inbox.clear();
         send = "SENT";
@@ -231,6 +238,15 @@ public class FakeAdapter {
                             : "{\"result\":\"SINGLE\",\"items\":[{\"itemCode\":\"MAT-100110\",\"orderUnit\":\""
                                     + orderUnit
                                     + "\"}]}");
+        } else if (path.equals("/erp/v1/completed-receipts")) {
+            String query = ex.getRequestURI().getQuery();
+            receiptQueries.add(query);
+            String page = receiptPages.getOrDefault(query, "{\"receipts\":[]}");
+            if (page.startsWith("{")) {
+                data(ex, page);
+            } else {
+                error(ex, Integer.parseInt(page.substring(0, 3)), page.substring(4));
+            }
         } else if (last.equals("transactions")) {
             tradeQuery = ex.getRequestURI().getQuery();
             if (forbidden.contains(

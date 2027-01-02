@@ -493,6 +493,7 @@ class ToolAccessTests {
                 .containsExactlyInAnyOrderEntriesOf(
                         Map.ofEntries(
                                 Map.entry("[GET] [/tools/v1/runs/{taskRunId}/budget]", MODEL_TASKS),
+                                Map.entry("[POST] [/tools/v1/runs/{taskRunId}/usage]", MODEL_TASKS),
                                 Map.entry(
                                         "[POST] [/tools/v1/runs/{taskRunId}/finish]",
                                         List.of(
@@ -653,7 +654,7 @@ class ToolAccessTests {
     static final List<String> MODEL_TASKS =
             List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE", "QUOTE_EXTRACT");
 
-    /** T-24는 모델을 부르는 실행이면 채팅 종류나 작업과 관계없이 쓰지만, 대상 확인은 그대로 한다. */
+    /** T-24, T-33은 모델을 부르는 실행이면 채팅 종류나 작업과 관계없이 쓰지만, 대상 확인은 그대로 한다. */
     @Test
     void everyRunThatCallsAModelChecksItsBudget() throws Exception {
         jdbc.sql(
@@ -717,6 +718,104 @@ class ToolAccessTests {
         } finally {
             jdbc.sql("DELETE FROM venfit.app_config WHERE config_key = 'limits'").update();
         }
+    }
+
+    /** 다른 예약이 한도에 걸려 실행이 멈춰도, 진행 중이던 호출의 실제 사용량은 남는다. */
+    @Test
+    void aCallInFlightIsRecordedAfterTheRunStops() throws Exception {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.app_config (config_key, tenant_id, value) VALUES ('limits', '00000000-0000-4000-8000-0000000000c1',
+                          '{"perModel": {"m": {"calls": 1, "tokens": 100, "costUsd": "1"}}, "totalCostUsd": "1", "recommendationTimeSec": 900, "concurrentCalls": 3, "maxInputTokensPerCall": 100, "metadataCalls": 3}')
+                        ON CONFLICT (config_key) DO UPDATE SET value = EXCLUDED.value
+                        """)
+                .update();
+        String reservation =
+                "{\"status\":\"STARTED\",\"agent\":\"quotation\",\"judgmentName\":\"mail_draft\",\"modelId\":\"m\",\"modelTier\":\"MID\",\"modelPolicyVersion\":1,\"region\":\"r\",\"promptVersion\":\"1\",\"inputHash\":\"h\",\"fieldsUsed\":[\"unitPrice\"],\"estimatedCostUsd\":0.1,\"estimatedInputTokens\":10,\"maxOutputTokens\":10}";
+        try {
+            UUID run = run("RUNNING", "P20101", LINE, "USER_ACTION", "RFQ_DRAFT");
+            // 예약(STARTED)에는 Idempotency-Key가 필수다
+            rejected(usage(run, null, reservation), 422, "VALIDATION_FAILED");
+            String firstKey = UUID.randomUUID().toString();
+            String id = JsonPath.read(body(usage(run, firstKey, reservation)), "$.data.llmUsageId");
+            // 같은 키로 재전송하면 한도가 찬 뒤에도 최초 응답을 돌려준다
+            assertThat(
+                            (String)
+                                    JsonPath.read(
+                                            body(usage(run, firstKey, reservation)),
+                                            "$.data.llmUsageId"))
+                    .isEqualTo(id);
+            rejected(
+                    usage(
+                            run,
+                            firstKey,
+                            reservation.replace(
+                                    "\"estimatedInputTokens\":10", "\"estimatedInputTokens\":11")),
+                    409,
+                    "IDEMPOTENCY_CONFLICT");
+            rejected(
+                    usage(run, UUID.randomUUID().toString(), reservation),
+                    429,
+                    "USAGE_LIMIT_REACHED");
+            // 멈춘 실행으로 새로 예약할 수는 없다
+            rejected(
+                    usage(run, UUID.randomUUID().toString(), reservation),
+                    403,
+                    "ACTION_NOT_ALLOWED");
+            usage(
+                            run,
+                            null,
+                            "{\"status\":\"PASS\",\"llmUsageId\":\""
+                                    + id
+                                    + "\",\"inputTokens\":70,\"outputTokens\":5,\"costUsd\":0.3}")
+                    .andExpect(status().isOk());
+            // 정산 후에도 같은 예약 키 재전송은 최초 응답을 돌려주고 정산 결과를 유지한다
+            assertThat(
+                            (String)
+                                    JsonPath.read(
+                                            body(usage(run, firstKey, reservation)),
+                                            "$.data.llmUsageId"))
+                    .isEqualTo(id);
+            assertThat(
+                            jdbc.sql(
+                                            "SELECT status || input_tokens || fields_used[1] FROM venfit.llm_usage WHERE cost_usd = 0.3")
+                                    .query(String.class)
+                                    .single())
+                    .isEqualTo("PASS70unitPrice");
+
+            // 품목별 구매 담당자 채팅에서 X-Pr-Line-Id를 생략해도 대화의 품목행으로 구매요청 한도를 검사한다
+            UUID lineChat = chat("BUYER", null, LINE, "P20101");
+            rejected(
+                    mvc.perform(
+                            onToolPort(
+                                    post("/tools/v1/runs/" + lineChat + "/usage")
+                                            .header("Authorization", "Bearer agent-token")
+                                            .header("X-Run-Id", lineChat)
+                                            .header("X-Agent-Id", "buyer")
+                                            .header("Idempotency-Key", UUID.randomUUID().toString())
+                                            .contentType("application/json")
+                                            .content(reservation))),
+                    429,
+                    "USAGE_LIMIT_REACHED");
+        } finally {
+            jdbc.sql("DELETE FROM venfit.llm_usage").update();
+            jdbc.sql("DELETE FROM venfit.app_config WHERE config_key = 'limits'").update();
+        }
+    }
+
+    private ResultActions usage(UUID run, String idempotencyKey, String body) throws Exception {
+        var request =
+                post("/tools/v1/runs/" + run + "/usage")
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", "quotation")
+                        .header("X-Pr-Line-Id", LINE)
+                        .contentType("application/json")
+                        .content(body);
+        if (idempotencyKey != null) {
+            request.header("Idempotency-Key", idempotencyKey);
+        }
+        return mvc.perform(onToolPort(request));
     }
 
     private ResultActions budget(UUID run, String agent, Object... headers) throws Exception {

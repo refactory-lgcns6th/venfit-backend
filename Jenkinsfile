@@ -1,7 +1,7 @@
-// 이 레포의 이미지 셋을 검사하고 만들어 ECR에 올린다. 어느 이미지를 만들지는 Jenkins 작업 이름으로 정한다.
+// 이 레포의 이미지 넷을 검사하고 만들어 ECR에 올린다. 어느 이미지를 만들지는 Jenkins 작업 이름으로 정한다.
 // 파드 틀(venfit-build, venfit-push)과 단계 설명은 venfit-infra-customer의 docs/ci-build.md에 있다. 단위·통합 시험은 DB가 필요해 GitHub 검사(check)에서 돌린다.
 // 작업 이름(= ECR 저장소 이름): Dockerfile이 있는 폴더
-def folders = [backend: '.', 'erp-adapter': 'erp-adapter', mirror: 'sync']
+def folders = [backend: '.', 'erp-adapter': 'erp-adapter', mirror: 'sync', crawler: 'crawler']
 
 pipeline {
   agent none

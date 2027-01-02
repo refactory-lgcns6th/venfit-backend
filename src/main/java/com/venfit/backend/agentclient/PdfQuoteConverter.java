@@ -51,7 +51,10 @@ public class PdfQuoteConverter implements QuoteConverter {
                     .exchange((req, res) -> {
                         int status = res.getStatusCode().value();
                         if (status == 422) {
-                            // 오류 응답 본문에는 원문이나 변환 내용이 담길 수 있어 읽지 않는다.
+                            String notice = failureNotice(res.getBody());
+                            if (notice != null) {
+                                throw new UnreadablePdf(notice);
+                            }
                             return Optional.empty();
                         }
                         if (status != 200) {
@@ -63,6 +66,37 @@ public class PdfQuoteConverter implements QuoteConverter {
             throw e;
         } catch (ResourceAccessException e) {
             throw QuoteCallException.transport(e);
+        }
+    }
+
+    // R-05의 고정 안내와 쪽 번호만 허용한다. 원문이나 내부 오류가 섞이면 전체를 버린다.
+    private String failureNotice(InputStream body) {
+        try {
+            byte[] raw = body.readNBytes(4097);
+            if (raw.length > 4096) {
+                return null;
+            }
+            JsonNode message = json.readTree(raw).path("error").path("message");
+            if (!message.isString()) {
+                return null;
+            }
+            String text = message.asString();
+            return switch (text) {
+                case "20MB를 넘는 파일입니다.",
+                        "내용이 없는 PDF입니다.",
+                        "PDF의 내용을 읽지 못했습니다.",
+                        "20쪽을 넘는 PDF입니다.",
+                        "쪽 크기가 너무 큰 PDF입니다.",
+                        "암호나 보안 설정이 걸린 PDF입니다.",
+                        "PDF가 아니거나 손상된 파일입니다." ->
+                        text;
+                default ->
+                        text.matches("글자를 읽지 못한 쪽이 있습니다: [1-9][0-9]?(?:, [1-9][0-9]?){0,100}쪽")
+                                ? (text.length() <= 100 ? text : text.substring(0, 99) + "…")
+                                : null;
+            };
+        } catch (IOException | tools.jackson.core.JacksonException ignored) {
+            return null;
         }
     }
 

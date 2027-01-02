@@ -102,9 +102,11 @@ class QuoteExtractions {
                 } else {
                     fail(task, refused);
                 }
+            } catch (QuoteConverter.UnreadablePdf e) {
+                fail(task, new Failure("UNREADABLE_PDF", e.notice));
             } catch (ApiException e) {
                 if (e.code() == ErrorCode.LINE_CLOSED) {
-                    end(task, "FAILED", e.code().name()); // 끝난 품목행의 견적은 그대로 둔다
+                    end(task, "FAILED", new Failure(e.code().name(), null)); // 끝난 품목행의 견적은 그대로 둔다
                 } else {
                     fail(task, e.code().name());
                 }
@@ -219,21 +221,27 @@ class QuoteExtractions {
     }
 
     private void fail(Task task, String reason) {
-        endUnread(task, "FAILED", reason);
+        fail(task, new Failure(reason, null));
+    }
+
+    private record Failure(String reason, String message) {}
+
+    private void fail(Task task, Failure failure) {
+        endUnread(task, "FAILED", failure);
         log.warn(
                 "견적 추출 작업 실패로 종료 task_run_id={} attempt={} reason={}",
                 task.taskRunId(),
                 task.attemptCount(),
-                reason);
+                failure.reason());
     }
 
     /**
      * 담당자가 PDF를 다시 고를 수 있게 견적도 추출 실패로 바꾼다. 다른 파드가 작업을 다시 가져갔거나 그사이 PDF를 바꿨으면 건드리지 않는다. 변환만 못 했고 다시
      * 시도할 견적은 그대로 둔다.
      */
-    private void endUnread(Task task, String status, String reason) {
+    private void endUnread(Task task, String status, Failure failure) {
         tx.executeWithoutResult(ignored -> {
-            if (end(task, status, reason)) {
+            if (end(task, status, failure)) {
                 int updated =
                         jdbc.sql(
                                         """
@@ -252,16 +260,17 @@ class QuoteExtractions {
     }
 
     /** 다른 파드가 다시 가져간 작업이면 바꾸지 않고 false. */
-    private boolean end(Task task, String status, String reason) {
+    private boolean end(Task task, String status, Failure failure) {
         return jdbc.sql(
                                 """
                                 UPDATE venfit.task_run SET status = :status, updated_at = now(),
                                     ended_at = CASE WHEN :status <> 'PENDING' THEN now() END,
-                                    result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END
+                                    result = CASE WHEN :status = 'FAILED' THEN jsonb_strip_nulls(jsonb_build_object('reason', :reason::text, 'message', :message::text)) ELSE result END
                                 WHERE task_run_id = :id AND status = 'RUNNING' AND attempt_count = :attempt\
                                 """)
                         .param("status", status)
-                        .param("reason", reason)
+                        .param("reason", failure == null ? null : failure.reason())
+                        .param("message", failure == null ? null : failure.message())
                         .param("id", task.taskRunId())
                         .param("attempt", task.attemptCount())
                         .update()

@@ -401,6 +401,137 @@ class QuoteExtractionsTests {
         assertThat(reason(pending)).isEqualTo("LINE_CLOSED");
     }
 
+    /** 첨부 없이 본문에만 적은 견적은 변환 없이 본문만 읽는다(E-04, R-04). */
+    @Test
+    void aQuoteWrittenInTheMailIsReadWithoutConversion() {
+        UUID quote = quotes.open(mailOnly(MARKDOWN));
+        var markdown = new java.util.ArrayList<String>();
+        TestQuoteSupport.overrideExtractor =
+                (mail, md) -> {
+                    markdown.add(md);
+                    return new QuoteExtractor.Extracted(TestQuoteSupport.parse(mail, "mail"), null);
+                };
+        var extractions = with(NO_PDF);
+
+        assertThat(extractions.runNext()).isTrue();
+
+        assertThat(markdown).containsExactly((String) null);
+        assertThat(quotes.detail(quote).finalAmount()).isEqualTo("196000.00");
+        assertThat(state(quote)).isEqualTo("VALID/CONVERTED DONE/1");
+        assertThat(extractions.runNext()).isFalse();
+    }
+
+    @Test
+    void mailWithoutTextOrWithABlockedOrUnchosenAttachmentIsNotRead() throws Exception {
+        quotes.open(mailOnly(" \n"));
+        quotes.open(
+                reply(
+                        MARKDOWN,
+                        "[{\"name\":\"견적서.xlsx\",\"scanStatus\":\"BLOCKED\",\"allowed\":false}]"));
+        quotes.open(reply(pdf("사업자등록증"), pdf("견적서")));
+        quotes.enqueueUnreadMails();
+        assertThat(extractTasks()).isZero();
+    }
+
+    /** 본문만 있는 견적을 끝내 읽지 못하면 담당자가 원문을 보고 값을 채운다(U-127). 변환에 실패한 것으로 남기지 않는다. */
+    @Test
+    void theBuyerFillsInAMailThatCouldNotBeRead() throws Exception {
+        UUID quote = quotes.open(mailOnly(MARKDOWN));
+        TestQuoteSupport.overrideExtractor =
+                (mail, md) -> {
+                    throw new IllegalStateException("모델 응답 없음");
+                };
+        var extractions = with(NO_PDF);
+        extractions.runNext();
+        assertThat(state(quote)).isEqualTo("REVIEWING/CONVERTED PENDING/1");
+        for (int i = 1; i < 5; i++) {
+            later();
+            assertThat(extractions.runNext()).isTrue();
+        }
+        assertThat(state(quote)).isEqualTo("EXTRACT_FAILED/CONVERTED FAILED/5");
+        assertThat(QuoteFixtures.validationAlerts(jdbc, quote)).containsExactly("HUMAN_REVIEW");
+
+        assertThatThrownBy(() -> quotes.patchFields(quote, fields("MISMATCH")))
+                .isInstanceOf(ApiException.class);
+        assertThat(quotes.patchFields(quote, fields("BUYER_CONFIRMED")).status())
+                .isEqualTo("VALID");
+
+        UUID unreadPdf = quotes.open(reply(pdf("깨진 견적서")));
+        with(content -> Optional.empty()).runNext();
+        assertThatThrownBy(() -> quotes.patchFields(unreadPdf, fields("BUYER_CONFIRMED")))
+                .as("PDF를 읽지 못했으면 PDF를 다시 고른다(U-146)")
+                .isInstanceOf(ApiException.class);
+    }
+
+    /** 모델 사용 한도로 멈춘 본문 견적도 담당자에게 넘긴다. */
+    @Test
+    void aMailStoppedByTheModelLimitIsHandedToTheBuyer() {
+        UUID quote = quotes.open(mailOnly(MARKDOWN));
+        UUID task =
+                jdbc.sql(
+                                "UPDATE venfit.task_run SET status = 'STOPPED', stop_reason = 'TOKEN_LIMIT', ended_at = now() WHERE task = 'QUOTE_EXTRACT' RETURNING task_run_id")
+                        .query(UUID.class)
+                        .single();
+        QuoteSupport.stopExtraction(jdbc, QuoteFixtures.TENANT, task);
+        assertThat(state(quote)).isEqualTo("EXTRACT_FAILED/CONVERTED STOPPED/0");
+    }
+
+    /** 작업 없이 멈춰 있던 본문 견적은 서버가 뜰 때 한 번만 등록한다. */
+    @Test
+    void mailsLeftUnreadAreEnqueuedOnce() {
+        UUID stuck = quotes.open(mailOnly(MARKDOWN));
+        UUID replaced = quotes.open(mailOnly(MARKDOWN));
+        jdbc.sql("DELETE FROM venfit.task_run WHERE task = 'QUOTE_EXTRACT'").update();
+        jdbc.sql("UPDATE venfit.quote SET status = 'SUPERSEDED' WHERE quote_id = ?")
+                .param(replaced)
+                .update();
+
+        var extractions = with(NO_PDF);
+        extractions.enqueueUnreadMails();
+        extractions.enqueueUnreadMails();
+
+        assertThat(extractTasks()).isEqualTo(1);
+        assertThat(extractions.runNext()).isTrue();
+        assertThat(state(stuck)).isEqualTo("VALID/CONVERTED DONE/1");
+        extractions.enqueueUnreadMails();
+        assertThat(extractTasks()).isEqualTo(1);
+    }
+
+    private static final QuoteConverter NO_PDF =
+            content -> {
+                throw new AssertionError("PDF가 없으면 변환하지 않는다");
+            };
+
+    private static Quotes.PatchFieldsRequest fields(String status) {
+        return new Quotes.PatchFieldsRequest(
+                java.util.Map.<String, Object>of(
+                                "itemMatch",
+                                true,
+                                "quotedQty",
+                                2,
+                                "uom",
+                                "EA",
+                                "finalAmount",
+                                196000,
+                                "deliveryDate",
+                                "2027-01-20")
+                        .entrySet()
+                        .stream()
+                        .map(e ->
+                                new Quotes.FieldPatch(
+                                        e.getKey(),
+                                        status,
+                                        "MISMATCH".equals(status) ? null : e.getValue(),
+                                        "메일 본문 확인"))
+                        .toList());
+    }
+
+    private long extractTasks() {
+        return jdbc.sql("SELECT count(*) FROM venfit.task_run WHERE task = 'QUOTE_EXTRACT'")
+                .query(Long.class)
+                .single();
+    }
+
     private String reason(UUID quote) {
         return jdbc.sql(
                         "SELECT result ->> 'reason' FROM venfit.task_run WHERE task = 'QUOTE_EXTRACT' AND payload ->> 'quoteId' = ?")
@@ -458,16 +589,24 @@ class QuoteExtractionsTests {
                     "{\"name\":\"%s.pdf\",\"scanStatus\":\"ALLOWED\",\"allowed\":true,\"blockedReason\":null,\"rawDocId\":\"%s\"}"
                             .formatted(id, id));
         }
+        return reply("견적서 첨부드립니다.", attachments.toString());
+    }
+
+    private UUID mailOnly(String body) {
+        return reply(body, "[]");
+    }
+
+    private UUID reply(String body, String attachments) {
         return QuoteFixtures.insertReply(
                 jdbc,
                 vendor,
                 "<" + UUID.randomUUID() + "@test>",
                 "sales@v14.example",
                 "RE",
-                "견적서 첨부드립니다.",
+                body,
                 "QUOTE",
                 OffsetDateTime.now(ZoneOffset.UTC),
                 false,
-                attachments.toString());
+                attachments);
     }
 }

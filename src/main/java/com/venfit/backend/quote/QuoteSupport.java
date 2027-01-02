@@ -286,13 +286,13 @@ public class QuoteSupport {
         jdbc.sql(
                         """
                         UPDATE venfit.quote q SET status = 'EXTRACT_FAILED',
-                            convert_status = CASE WHEN q.md_raw_doc_id IS NULL THEN 'FAILED' ELSE q.convert_status END,
+                            convert_status = CASE WHEN q.raw_doc_id IS NOT NULL AND q.md_raw_doc_id IS NULL THEN 'FAILED' ELSE q.convert_status END,
                             updated_at = clock_timestamp()
                         FROM venfit.task_run t
                         WHERE t.tenant_id = ? AND t.task_run_id = ? AND t.task = 'QUOTE_EXTRACT' AND t.status = 'STOPPED'
                           AND t.stop_reason IN ('MODEL_CALL_LIMIT', 'TOKEN_LIMIT', 'COST_LIMIT', 'PR_BUDGET', 'TIME_LIMIT')
                           AND q.tenant_id = t.tenant_id AND q.quote_id::text = t.payload ->> 'quoteId'
-                          AND q.raw_doc_id::text = t.payload ->> 'rawDocId' AND q.status = 'REVIEWING'
+                          AND q.raw_doc_id::text IS NOT DISTINCT FROM t.payload ->> 'rawDocId' AND q.status = 'REVIEWING'
                           -- A → B → A로 다시 선택했으면 처음 A의 늦은 중단을 무시한다.
                           AND NOT EXISTS (
                               SELECT 1 FROM venfit.task_run newer

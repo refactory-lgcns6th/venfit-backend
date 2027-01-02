@@ -33,6 +33,8 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -49,6 +51,8 @@ import tools.jackson.databind.annotation.JsonDeserialize;
 /** 견적판 생성(open), 추출·검증(T-16), 상세 조회(U-070). */
 @Service
 public class Quotes {
+
+    private static final Logger log = LoggerFactory.getLogger(Quotes.class);
 
     private static final Pattern NUMBER_TOKEN =
             Pattern.compile("(?<!\\d)\\d+(?:[,\\s]\\d{3})*(?:\\.\\d+)?(?!\\d)");
@@ -323,7 +327,7 @@ public class Quotes {
             if (blocked) {
                 support.notifyValidation(created, tenantId);
             }
-            if (rawDocId != null) {
+            if (rawDocId != null || "CONVERTED".equals(convertStatus) && hasBody(mailMessageId)) {
                 enqueueExtract(
                         "MAIL_RECEIVED",
                         created.toString(),
@@ -337,6 +341,60 @@ public class Quotes {
             }
         }
         return firstQuoteId;
+    }
+
+    /** 첨부가 없는 회신을 읽지 않던 때(#328) 작업 없이 멈춘 견적을 등록한다. 같은 견적은 eventId가 같아 한 번만 등록된다. */
+    // shortcut: 뜰 때마다 본다, 멈춘 견적이 없는 것을 확인하면 지운다
+    @Transactional
+    public void enqueueUnreadMails() {
+        record Unread(UUID quoteId, UUID mailMessageId, UUID lineId) {}
+        // 견적을 바꾸는 다른 처리와 같은 순서로 품목행을 먼저 잠근다.
+        jdbc
+                .sql(
+                        """
+                        SELECT q.quote_id, q.mail_message_id, l.purchase_request_line_id AS line_id
+                        FROM venfit.quote q
+                        JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = q.rfq_vendor_id
+                        JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+                        JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = r.purchase_request_line_id
+                        WHERE q.tenant_id = ? AND q.status = 'REVIEWING' AND q.convert_status = 'CONVERTED' AND q.raw_doc_id IS NULL
+                          AND l.closed_at IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM venfit.task_run t WHERE t.tenant_id = q.tenant_id AND t.task = 'QUOTE_EXTRACT'
+                                          AND t.payload ->> 'quoteId' = q.quote_id::text)
+                        ORDER BY l.purchase_request_line_id, q.quote_id
+                        FOR UPDATE OF l, q\
+                        """)
+                .param(support.tenantId())
+                .query(Unread.class)
+                .list()
+                .stream()
+                .filter(u -> hasBody(u.mailMessageId()))
+                .forEach(u ->
+                        enqueueExtract(
+                                "MAIL_RECEIVED",
+                                u.quoteId().toString(),
+                                u.quoteId(),
+                                null,
+                                u.lineId(),
+                                "SYSTEM"));
+    }
+
+    /** 원문을 지금 읽지 못하면 회신 연결을 막지 않고 작업으로 등록한다. 작업이 다시 시도하고, 끝내 못 읽으면 담당자에게 넘긴다. */
+    private boolean hasBody(UUID mailMessageId) {
+        MailTexts mailTexts = mailTextsProvider.getIfAvailable();
+        if (mailTexts == null) {
+            return false;
+        }
+        try {
+            String body = mailTexts.body(mailMessageId);
+            return body != null && !body.isBlank();
+        } catch (RuntimeException e) {
+            log.warn(
+                    "회신 본문을 읽지 못함 mail_message_id={} error={}",
+                    mailMessageId,
+                    e.getClass().getSimpleName());
+            return true;
+        }
     }
 
     private void enqueueExtract(
@@ -353,7 +411,13 @@ public class Quotes {
                         "QUOTE_EXTRACT",
                         lineId,
                         actor,
-                        Map.of("quoteId", quoteId.toString(), "rawDocId", rawDocId.toString())));
+                        rawDocId == null
+                                ? Map.of("quoteId", quoteId.toString())
+                                : Map.of(
+                                        "quoteId",
+                                        quoteId.toString(),
+                                        "rawDocId",
+                                        rawDocId.toString())));
     }
 
     /** T-16: 견적 추출 및 코드 검증. */
@@ -1314,7 +1378,12 @@ public class Quotes {
 
         QuoteTarget target = loadQuoteTarget(quoteId, ref.rfqVendorId(), tenantId);
         QuoteRow row = target.row();
-        if (!isExtracted(row.status()) || "SUPERSEDED".equals(row.status())) {
+        // 본문만 있는 견적은 다시 고를 PDF가 없으므로, 읽지 못했으면 담당자가 원문을 보고 값을 채운다.
+        boolean unreadMail =
+                "EXTRACT_FAILED".equals(row.status())
+                        && patches.stream().allMatch(p -> "BUYER_CONFIRMED".equals(p.status()))
+                        && isMailOnly(loadSource(quoteId, tenantId));
+        if (!isExtracted(row.status()) && !unreadMail || "SUPERSEDED".equals(row.status())) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "값을 보완하거나 불일치로 표시할 수 없는 견적 상태입니다.");
         }
 
@@ -3275,6 +3344,10 @@ public class Quotes {
                                 allowedPdfs(rs.getString("attachments")),
                                 blockedDocuments(rs.getString("attachments"))))
                 .single();
+    }
+
+    private static boolean isMailOnly(Source source) {
+        return source.rawDocId() == null && source.pdfs().isEmpty() && source.blocked().isEmpty();
     }
 
     private static String firstString(Map<?, ?> map, String... keys) {

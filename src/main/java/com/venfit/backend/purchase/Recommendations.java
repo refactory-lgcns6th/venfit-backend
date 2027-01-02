@@ -1,5 +1,6 @@
 package com.venfit.backend.purchase;
 
+import com.venfit.backend.agentclient.ModelUsage;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
@@ -44,6 +45,7 @@ class Recommendations {
     private final JdbcClient jdbc;
     private final JsonMapper json;
     private final Tasks tasks;
+    private final ModelUsage usage;
 
     Recommendations(
             RfqLines lines,
@@ -51,13 +53,15 @@ class Recommendations {
             Access access,
             JdbcClient jdbc,
             JsonMapper json,
-            Tasks tasks) {
+            Tasks tasks,
+            ModelUsage usage) {
         this.lines = lines;
         this.targets = targets;
         this.access = access;
         this.jdbc = jdbc;
         this.json = json;
         this.tasks = tasks;
+        this.usage = usage;
     }
 
     record Recommendation(List<JsonNode> runs, List<Long> selectedVendorIds, Long mirrorVersion) {}
@@ -295,6 +299,8 @@ class Recommendations {
             throw stillInProgress();
         }
         Base base = base(lineId);
+        String criteria = changed(base.criteria(), request);
+        usage.requireRerunBudget(line.purchaseRequestId());
         UUID evalRunId =
                 jdbc.sql(
                                 """
@@ -307,7 +313,7 @@ class Recommendations {
                                 lineId,
                                 base.evalRunId(),
                                 key,
-                                changed(base.criteria(), request),
+                                criteria,
                                 base.producedResult() ? base.mirrorVersion() : null,
                                 base.producedResult() ? base.mirrorSyncedAt() : null)
                         .query(UUID.class)

@@ -15,8 +15,10 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -147,18 +149,50 @@ class LegalReviews {
                 .param(mail.draftVersionId())
                 .update();
         status(draftId, "LEGAL_REVIEW");
+        // created_at은 트랜잭션 시작 시각이므로 품목행을 잠근 순서로 요청 번호를 매긴다.
+        var input = new HashMap<>(payload);
+        input.put(
+                "reviewRequestNo",
+                latestRun(draftId, mail).map(ReviewRun::requestNo).orElse(0L) + 1);
         return new ReviewRequested(
-                tasks.enqueue(new TaskCommand("USER_ACTION", key, TASK, lineId, buyer, payload)));
+                tasks.enqueue(new TaskCommand("USER_ACTION", key, TASK, lineId, buyer, input)));
+    }
+
+    private record ReviewRun(UUID id, long requestNo) {}
+
+    private Optional<ReviewRun> latestRun(UUID draftId, Mail mail) {
+        return jdbc.sql(
+                        """
+                        SELECT task_run_id, COALESCE((payload ->> 'reviewRequestNo')::bigint, 0) AS request_no
+                        FROM venfit.task_run
+                        WHERE tenant_id = ? AND purchase_request_line_id = ? AND task = 'LEGAL_REVIEW'
+                          AND payload ->> 'draftId' = ? AND payload ->> 'versionNo' = ?
+                        ORDER BY request_no DESC, created_at DESC, task_run_id DESC
+                        LIMIT 1\
+                        """)
+                .params(
+                        access.tenantId(),
+                        mail.purchaseRequestLineId(),
+                        draftId.toString(),
+                        Integer.toString(mail.versionNo()))
+                .query((rs, i) ->
+                        new ReviewRun(
+                                rs.getObject("task_run_id", UUID.class), rs.getLong("request_no")))
+                .optional();
     }
 
     /** T-20. 인용한 조문의 내용과 출처, 거래 사실은 서버의 값으로 저장한다. */
     @Transactional
-    ReviewSaved save(UUID headerLineId, UUID draftId, ReviewSave request) {
+    ReviewSaved save(UUID taskRunId, UUID headerLineId, UUID draftId, ReviewSave request) {
         UUID lineId = mail(draftId).purchaseRequestLineId();
         RfqLines.requireSameLine(headerLineId, lineId);
         var line = lines.lock(lineId);
         Mail mail = mail(draftId);
         requireVersion(mail, request.versionNo(), request.payloadHash());
+        var latest = latestRun(draftId, mail);
+        if (latest.isPresent() && !latest.get().id().equals(taskRunId)) {
+            throw new ApiException(ErrorCode.VERSION_MISMATCH, "다시 요청한 법률 검토가 있습니다.");
+        }
         if (mail.legalReview() != null) {
             Review saved = json.readValue(mail.legalReview(), Review.class);
             if (saved.reviewRating().equals(request.reviewRating())

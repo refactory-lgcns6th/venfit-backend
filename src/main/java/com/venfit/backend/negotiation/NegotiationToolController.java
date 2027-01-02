@@ -64,9 +64,10 @@ class NegotiationToolController {
     @ToolCallers(Agent.NEGOTIATION)
     @PostMapping("/mail-drafts/{draftId}/legal-reviews")
     Data<ReviewSaved> saveReview(
+            @RequestAttribute(ToolRun.NAME) ToolRun run,
             @RequestHeader(LINE) UUID lineId,
             @PathVariable UUID draftId,
             @Valid @RequestBody ReviewSave request) {
-        return new Data<>(reviews.save(lineId, draftId, request));
+        return new Data<>(reviews.save(run.taskRunId(), lineId, draftId, request));
     }
 }

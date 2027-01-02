@@ -39,7 +39,9 @@ class ToolLineHeaderTests {
         "POST, metadata/collect",
         "POST, vendors/candidates",
         "POST, graph/query",
+        "GET, specs/bearing/schema",
         "GET, vendors/1014/meta",
+        "POST, vendors/1014/observations",
         "PUT, eval-runs/{id}/vendors/1014"
     })
     void lineHeaderIsRequired(String method, String path) throws Exception {

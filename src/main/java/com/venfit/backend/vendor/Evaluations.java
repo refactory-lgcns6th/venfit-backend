@@ -276,7 +276,7 @@ class Evaluations {
     }
 
     /** T-34와 같은 순서(실행, 평가)로 잠근다. 먼저 끝났으면 저장하지 않고, 저장 중이면 T-34가 기다린다. */
-    private void lock(ToolRun run, UUID lineId, UUID evalRunId) {
+    void lock(ToolRun run, UUID lineId, UUID evalRunId) {
         String runStatus =
                 jdbc.sql(
                                 "SELECT status FROM venfit.task_run WHERE tenant_id = ? AND task_run_id = ? AND payload ->> 'evalRunId' = ? FOR SHARE")

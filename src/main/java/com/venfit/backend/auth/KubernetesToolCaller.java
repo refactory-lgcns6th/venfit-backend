@@ -19,7 +19,9 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
 /** 쿠버네티스 TokenReview로 에이전트 파드의 서비스 계정 토큰인지 확인한다. */
 @Component
@@ -50,22 +52,7 @@ class KubernetesToolCaller implements ToolCaller {
     public boolean isAgent(String token) {
         Review review;
         try {
-            review =
-                    client().post()
-                            .uri("/apis/authentication.k8s.io/v1/tokenreviews")
-                            // 토큰은 kubelet이 바꾸므로 부를 때마다 읽는다
-                            .headers(h -> h.setBearerAuth(ownToken()))
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(
-                                    Map.of(
-                                            "apiVersion",
-                                            "authentication.k8s.io/v1",
-                                            "kind",
-                                            "TokenReview",
-                                            "spec",
-                                            Map.of("token", token, "audiences", List.of(AUDIENCE))))
-                            .retrieve()
-                            .body(Review.class);
+            review = reviewWithRetry(token);
         } catch (RuntimeException e) {
             // 메시지에는 응답 본문이 섞일 수 있어 종류만 남긴다
             log.error("TokenReview 실패 reason={}", e.getClass().getSimpleName());
@@ -78,6 +65,35 @@ class KubernetesToolCaller implements ToolCaller {
                 && status.audiences().contains(AUDIENCE)
                 && status.user() != null
                 && AGENT.equals(status.user().username());
+    }
+
+    /** 잠깐의 장애면 한 번만 더 확인한다. 4xx는 설정 문제라 다시 불러도 같다. */
+    private Review reviewWithRetry(String token) {
+        try {
+            return review(token);
+        } catch (HttpClientErrorException e) {
+            throw e;
+        } catch (RestClientException e) {
+            return review(token);
+        }
+    }
+
+    private Review review(String token) {
+        return client().post()
+                .uri("/apis/authentication.k8s.io/v1/tokenreviews")
+                // 토큰은 kubelet이 바꾸므로 부를 때마다 읽는다
+                .headers(h -> h.setBearerAuth(ownToken()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(
+                        Map.of(
+                                "apiVersion",
+                                "authentication.k8s.io/v1",
+                                "kind",
+                                "TokenReview",
+                                "spec",
+                                Map.of("token", token, "audiences", List.of(AUDIENCE))))
+                .retrieve()
+                .body(Review.class);
     }
 
     private String ownToken() {

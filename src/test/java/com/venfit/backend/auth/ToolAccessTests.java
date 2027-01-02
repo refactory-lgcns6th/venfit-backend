@@ -32,6 +32,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.catalina.connector.Connector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -82,7 +83,13 @@ class ToolAccessTests {
 
     static HttpServer kubernetes;
 
+    /** 0이면 답하지 않고, 1이면 본문을 보내다가 연결을 끊는다. */
     static volatile int reviewStatus;
+
+    /** 남은 수만큼 먼저 500으로 답한다. */
+    static final AtomicInteger reviewFailures = new AtomicInteger();
+
+    static final AtomicInteger reviews = new AtomicInteger();
 
     static volatile String review;
 
@@ -131,9 +138,17 @@ class ToolAccessTests {
                 x -> {
                     asked = new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                     askedBy = x.getRequestHeaders().getFirst("Authorization");
+                    reviews.incrementAndGet();
+                    boolean fails = reviewFailures.getAndUpdate(n -> Math.max(0, n - 1)) > 0;
+                    if (reviewStatus == 0) {
+                        x.close();
+                        return;
+                    }
                     byte[] body = review.getBytes(StandardCharsets.UTF_8);
                     x.getResponseHeaders().add("Content-Type", "application/json");
-                    x.sendResponseHeaders(reviewStatus, body.length);
+                    boolean cut = reviewStatus == 1;
+                    x.sendResponseHeaders(
+                            fails ? 500 : cut ? 201 : reviewStatus, body.length + (cut ? 1 : 0));
                     x.getResponseBody().write(body);
                     x.close();
                 });
@@ -165,6 +180,8 @@ class ToolAccessTests {
     void ready() {
         IDP.reset();
         reviewStatus = 201;
+        reviewFailures.set(0);
+        reviews.set(0);
         review = reviewed(true, AGENT, "venfit-backend-tools");
         jdbc.sql("DELETE FROM venfit_auth.login_session").update();
         login();
@@ -231,12 +248,22 @@ class ToolAccessTests {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {401, 403, 500})
-    void toolsStopWhenTheCallerCannotBeChecked(int status, CapturedOutput output) throws Exception {
+    @CsvSource({"401, 1", "403, 1", "500, 2", "0, 2", "1, 2"})
+    void toolsStopWhenTheCallerCannotBeChecked(int status, int calls, CapturedOutput output)
+            throws Exception {
         reviewStatus = status;
         review = "{\"message\":\"agent-token\"}";
         refused(call(run("RUNNING", "P20101", LINE)), 503, "POLICY_UNAVAILABLE");
+        assertThat(reviews).hasValue(calls);
         assertThat(output).contains("TokenReview").doesNotContain("agent-token");
+    }
+
+    @Test
+    void callerIsCheckedOnceMoreAfterATemporaryFailure() throws Exception {
+        reviewFailures.set(1);
+        UUID run = run("RUNNING", "P20101", LINE);
+        call(run).andExpect(request().attribute(ToolRun.NAME, new ToolRun(run, "CHAT", "P20101")));
+        assertThat(reviews).hasValue(2);
     }
 
     @ParameterizedTest

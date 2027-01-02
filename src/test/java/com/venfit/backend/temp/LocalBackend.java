@@ -26,6 +26,7 @@ class LocalBackend {
             System.setProperty("AGENT_API_URL", new MockAgent().url());
             System.setProperty("AGENT_API_TOKEN_FILE", MockAgent.tokenFile().toString());
         }
+        System.setProperty("springdoc.api-docs.enabled", "true");
         SpringApplication.from(BackendApplication::main)
                 .with(TempCommon.class, Extractor.class)
                 .run(args);

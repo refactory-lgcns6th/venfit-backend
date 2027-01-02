@@ -60,6 +60,7 @@ class HoldTests extends RfqApiTest {
 
     @Autowired Access access;
     @Autowired PlatformTransactionManager transactions;
+    @Autowired StaleRecommendationRuns staleRuns;
     @MockitoBean AgentTasks running;
     @MockitoSpyBean WorkRecords records;
     @TempDir Path directory;
@@ -80,6 +81,10 @@ class HoldTests extends RfqApiTest {
         UUID run = recommendation();
         tasks.startNext();
         verify(agent).start(any(), any(), any(), any(), any(), eq(false), any());
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET started_at = now() - interval '31 minutes' WHERE task_run_id = ?")
+                .param(run)
+                .update();
 
         var held = write(LINE_PATH + "/hold", key(), Map.of("reason", "규격 확인"));
         assertThat(held.status()).isEqualTo(200);
@@ -90,6 +95,8 @@ class HoldTests extends RfqApiTest {
         assertThat(held.data().has("createdAt")).isTrue();
         assertThat(held.data().has("reapprovalDraftIds")).isFalse();
         assertThat(state()).isEqualTo("STOPPED/BUYER_HOLD");
+        staleRuns.expire();
+        assertThat(state()).isEqualTo("STOPPED/BUYER_HOLD");
         // 에이전트가 같은 종료를 알려도 추천과 상태를 닫지 않는다
         finishes.finish(run, RunFinishes.Status.STOPPED, "BUYER_HOLD");
         assertThat(count("eval_run WHERE status = 'CANDIDATE_LOOKUP'")).isEqualTo(1);
@@ -98,6 +105,7 @@ class HoldTests extends RfqApiTest {
         assertThat(resumed.data().path("kind").asString()).isEqualTo("RESUME");
         assertThat(resumed.data().path("reapprovalDraftIds").isArray()).isTrue();
         assertThat(state()).isEqualTo("PENDING/null");
+        assertThat(count("task_run WHERE status = 'PENDING' AND started_at IS NULL")).isEqualTo(1);
         // 시작 응답을 잃어도 다시 재개로 보낸다
         doThrow(new ResourceAccessException("시간 초과"))
                 .doNothing()
@@ -106,6 +114,11 @@ class HoldTests extends RfqApiTest {
         tasks.startNext();
         jdbc.sql("UPDATE venfit.task_run SET updated_at = now() - interval '301 seconds'").update();
         tasks.startNext();
+        staleRuns.expire();
+        assertThat(
+                        count(
+                                "task_run WHERE status = 'RUNNING' AND started_at > now() - interval '30 minutes'"))
+                .isEqualTo(1);
         var input =
                 json.valueToTree(
                         Map.of(
@@ -472,6 +485,41 @@ class HoldTests extends RfqApiTest {
                 });
         assertThat(hold.get(10, TimeUnit.SECONDS).status()).isEqualTo(200);
         assertThat(state()).isEqualTo("STOPPED/BUYER_HOLD");
+    }
+
+    @Test
+    void rechecksTimeoutAfterAnOverlappingHoldAndResume() throws Exception {
+        UUID run = recommendation();
+        tasks.startNext();
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET started_at = now() - interval '31 minutes' WHERE task_run_id = ?")
+                .param(run)
+                .update();
+        var tx = new TransactionTemplate(transactions);
+        var timeout =
+                tx.execute(status -> {
+                    jdbc.sql(
+                                    "SELECT 1 FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?::uuid FOR UPDATE")
+                            .param(LINE)
+                            .query(Integer.class)
+                            .single();
+                    var waiting = CompletableFuture.runAsync(staleRuns::expire);
+                    assertThatThrownBy(() -> waiting.get(1, TimeUnit.SECONDS))
+                            .isInstanceOf(TimeoutException.class);
+
+                    assertThat(
+                                    write(LINE_PATH + "/hold", key(), Map.of("reason", "규격 확인"))
+                                            .status())
+                            .isEqualTo(200);
+                    assertThat(
+                                    write(LINE_PATH + "/resume", key(), Map.of("reason", "확인함"))
+                                            .status())
+                            .isEqualTo(200);
+                    return waiting;
+                });
+        timeout.get(10, TimeUnit.SECONDS);
+        assertThat(state()).isEqualTo("PENDING/null");
+        assertThat(count("eval_run WHERE status = 'CANDIDATE_LOOKUP'")).isEqualTo(1);
     }
 
     /** 대기 중인 실행을 고르는 사이에 커밋된 보류도 지킨다. */

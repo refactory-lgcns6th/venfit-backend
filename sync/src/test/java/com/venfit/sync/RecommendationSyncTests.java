@@ -93,6 +93,26 @@ class RecommendationSyncTests {
         assertThat(stores.calls).isEmpty();
     }
 
+    @Test
+    void appliesSchemaFromItsContentHashPathAndRejectsChangedBytes() throws Exception {
+        Path schema = files.remove(SCHEMA);
+        String key = "schema/sample/" + CentralApi.sha256(schema) + ".json";
+        files.put(key, schema);
+        payload =
+                new String(payload, StandardCharsets.UTF_8)
+                        .replace(SCHEMA, key)
+                        .getBytes(StandardCharsets.UTF_8);
+
+        String original = Files.readString(schema);
+        Files.writeString(schema, "damaged");
+        assertThatThrownBy(this::apply).hasMessageContaining("sha256");
+        assertThat(stores.calls).isEmpty();
+
+        Files.writeString(schema, original);
+        assertThat(apply()).isEqualTo(Step.CURRENT);
+        assertThat(stores.calls).containsExactly(BASE, DELTA, "schemas", "restart", "index");
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {DELTA, "schemas", "restart", "index"})
     void retriesFromFailure(String failure) {

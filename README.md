@@ -76,7 +76,7 @@
 ## 구매요청 등록 이벤트와 추천 시작
 
 - `PR_EVENTS_QUEUE_URL`에 `pr-events` 큐 URL을 설정하면 구매요청 등록 이벤트를 발행하고 받아 추천 작업을 등록한다. SQS는 AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
-- `AGENT_RUNS_ENABLED=true`면 등록된 작업(추천, 메일 초안, 견적 비교, 협상, 법률 검토)을 에이전트(R-02)에 넘긴다. 큐 URL이 없어도 켤 수 있다. `AGENT_RUN_TASKS`에 작업 이름을 쉼표로 적어 넘길 작업만 고를 수 있고(예: `QUOTE_COMPARE`), 비워 두면 모두 넘긴다. 목록에 없는 작업은 `PENDING`으로 남고, 모르는 이름이 있으면 앱이 뜨지 않는다. 에이전트 주소는 `AGENT_API_URL`(`/agent/v1` 없이 주소만), 마운트된 서비스 계정 토큰 경로는 `AGENT_API_TOKEN_FILE`로 넣는다. 에이전트가 R-02를 받기 전에 켜면 작업이 실패로 끝난다. 끝났다는 알림은 도구 API T-34로 받는다.
+- `AGENT_RUNS_ENABLED=true`면 등록된 작업(추천, 메일 초안, 견적 비교, 협상, 법률 검토)을 에이전트(R-02)에 넘긴다. 큐 URL이 없어도 켤 수 있다. `AGENT_RUN_TASKS`에 작업 이름을 쉼표로 적어 넘길 작업만 고를 수 있고(예: `QUOTE_COMPARE`), 비워 두면 `RECOMMEND_MORE`를 뺀 모두를 넘긴다. 목록에 없는 작업은 `PENDING`으로 남고, 모르는 이름이 있으면 앱이 뜨지 않는다. 에이전트 주소는 `AGENT_API_URL`(`/agent/v1` 없이 주소만), 마운트된 서비스 계정 토큰 경로는 `AGENT_API_TOKEN_FILE`로 넣는다. 에이전트가 R-02를 받기 전에 켜면 작업이 실패로 끝난다. 끝났다는 알림은 도구 API T-34로 받는다.
 - `PHOENIX_TRACE_URL`은 Phoenix에서 실행 하나를 여는 주소의 앞부분이다. 업무 실행 상세(U-111)가 뒤에 `trace_id`를 붙여 `traceUrl`로 준다. 비우면 `traceUrl`만 빠진다.
 - 품목행별 추천 실행을 DB에 저장한 뒤 큐 메시지를 확인 처리한다. R-02 응답을 잃으면 같은 `taskRunId`로 시작을 다시 요청한다. 400·403·404·409·422는 바로, 그 밖의 실패는 5분 간격으로 5회 시도한 뒤 실행과 추천을 `FAILED`로 끝낸다.
 - 큐의 DLQ, 최대 수신 횟수 5회, DLQ 운영 알림은 인프라에서 설정한다. 이 처리기가 담당하지 않는 이벤트는 큐에 남긴다.
@@ -86,14 +86,55 @@
 - `DOCUMENTS_BUCKET`에 버킷 이름을 설정하면 S3에 저장하고, 첨부는 5분짜리 서명 URL로 302 응답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
 - 비워 두면 폴더(`venfit.files.dir`, 기본 `/tmp/venfit`)에 저장하고 백엔드가 직접 내려준다. 노트북에서만 쓴다.
 
-## 웹 페이지 읽기
+## 웹 검색과 페이지 읽기
 
 - T-12는 웹 탐색 서비스([`crawler/`](crawler/README.md))를 불러 페이지를 읽고, 원문과 뽑은 글을 위 "메일 원문과 첨부"와 같은 곳에 저장한다.
-- `CRAWLER_URL`에 웹 탐색 서비스 주소를 넣는다. 기본값은 `http://127.0.0.1:8092`이고, 서비스가 없으면 T-12만 503으로 답한다.
+- `CRAWLER_URL`에 웹 탐색 서비스 주소를 넣는다. 기본값은 `http://127.0.0.1:8092`이고, 서비스가 없으면 T-11과 T-12만 503으로 답한다.
+- T-11은 같은 서비스로 웹을 검색한다. 작업 실행 하나에 `WEB_SEARCH_LIMIT`번(기본 20)까지이고, 실패한 검색도 센다. 횟수는 `task_run.result`의 `webSearchCount`에 둔다.
+- T-11의 로그에는 작업 번호, 결과, 건수, 찾은 사이트의 호스트만 남긴다.
+
+## 후보 업체 조회
+
+- T-07은 Elasticsearch에서 상품을 찾고, 업체와 영업 상태는 미러 DB에서 읽는다. 색인이 없거나 답이 온전하지 않으면 T-07만 503으로 답한다.
+- 색인의 이름과 칸은 임시이고 `ItemSearch` 한곳에 있다. 색인을 채우는 코드는 아직 없다.
+- 요청의 임베딩 모델과 차원이 `TERM_EMBEDDING_MODEL_ID`, `TERM_EMBEDDING_DIMENSION`과 다르면 422 `EMBEDDING_MODEL_MISMATCH`다. 모델을 비워 두면 503으로 답한다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `ELASTICSEARCH_URL` | 기본값 `http://127.0.0.1:9200` |
+| `ELASTICSEARCH_USERNAME`, `ELASTICSEARCH_PASSWORD` | 색인을 읽기만 하는 계정. 비우면 계정 없이 부른다 |
+| `VENDOR_SEARCH_SIZE` | 검색어 하나로 품목명과 정의에서 각각 가져올 상품 수. 기본값 100 |
+
+실제 Elasticsearch와 맞는지는 노트북에서만 확인한다(검사 시간이 길어 CI에서는 건너뛴다).
+
+```sh
+docker run --rm -d --name venfit-es-test -p 127.0.0.1:19200:9200 -e discovery.type=single-node -e xpack.security.enabled=false -e ES_JAVA_OPTS="-Xms512m -Xmx512m" docker.elastic.co/elasticsearch/elasticsearch:9.6.0
+TEST_ELASTICSEARCH_URL=http://127.0.0.1:19200 ./gradlew test --tests '*ItemSearchTests'
+docker stop venfit-es-test
+```
+
+## 스펙 그래프 조회
+
+- T-25는 업체 추천이 보낸 읽기 Cypher를 Neo4j에서 실행한다. 쓰기 절, `CALL`, `LOAD CSV`, 여러 문장은 422 `GRAPH_QUERY_REJECTED`다.
+- 결과는 100행까지만 준다. Neo4j가 멈췄거나 10초를 넘기면 오류 대신 `verification: PENDING`으로 답한다. Neo4j가 없어도 앱은 뜬다.
+- 앱 로그에는 작업 번호, 판정, 행 수, 거절 이유만 남긴다. 쿼리와 파라미터에는 요청 규격이 들어 있어 남기지 않는다.
+
+| 환경 변수 | 값 |
+|---|---|
+| `NEO4J_URI` | 기본값 `bolt://127.0.0.1:7687`. `neo4j://`는 쓰지 않는다 |
+| `NEO4J_USER`, `NEO4J_PASSWORD` | 비우면 계정 없이 붙는다 |
+
+실제 Neo4j와 맞는지는 노트북에서만 확인한다(검사 시간이 길어 CI에서는 건너뛴다). 시험이 자료를 넣으므로 빈 Neo4j를 쓴다.
+
+```sh
+docker run --rm -d --name venfit-neo4j-test -p 127.0.0.1:17687:7687 -e NEO4J_AUTH=none neo4j:5.26.35-community
+TEST_NEO4J_URI=bolt://127.0.0.1:17687 ./gradlew test --tests '*GraphQueryTests'
+docker stop venfit-neo4j-test
+```
 
 ## 법령 검색
 
-- `TERM_EMBEDDING_MODEL_ID`에 Bedrock 임베딩 모델을 설정하면 T-19가 `legal_chunk`를 검색한다. 비워 두면 T-19만 503으로 답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
+- `TERM_EMBEDDING_MODEL_ID`에 Bedrock 임베딩 모델을 설정하면 T-19가 `legal_chunk`를 검색한다. 비워 두면 T-19와 T-07이 503으로 답한다. AWS SDK 기본 자격 증명 체인과 리전 설정을 사용한다.
 - `TERM_EMBEDDING_DIMENSION`(기본 1024)은 저장된 벡터와 같아야 하며, 다르면 T-19만 503으로 답한다. 두 값은 `graph-sync`와 같게 둔다.
 
 ## 로그인
@@ -135,7 +176,8 @@
 |---|---|
 | `AGENT_API_URL` | 에이전트 주소(`/agent/v1` 없이). 없으면 앱은 뜨고 채팅만 503이다. `AGENT_RUNS_ENABLED=true`면 없을 때 앱이 뜨지 않는다 |
 | `AGENT_API_TOKEN_FILE` | 마운트된 서비스 계정 토큰 경로. 부를 때마다 다시 읽는다 |
-| `AGENT_RUN_TASKS` | `AGENT_RUNS_ENABLED=true`일 때 넘길 작업 이름(쉼표 구분, 예: `QUOTE_COMPARE`). 비우면 모든 작업을 넘기고, 모르는 이름이 있으면 앱이 뜨지 않는다 |
+| `AGENT_RUN_TASKS` | `AGENT_RUNS_ENABLED=true`일 때 넘길 작업 이름(쉼표 구분, 예: `QUOTE_COMPARE`). 비우면 `RECOMMEND_MORE`를 뺀 모든 작업을 넘기고, 모르는 이름이 있으면 앱이 뜨지 않는다 |
+| `AGENT_RECOMMENDATION_TIMEOUT_MINUTES` | 추천·재추천·근거 보강이 시작된 뒤 종료 알림을 기다리는 시간(분). 기본값은 30이며 양의 정수만 받는다. 에이전트 작업 전달을 꺼도 마감은 계속한다 |
 
 - `bootTestRun`에서는 `AGENT_API_URL`이 없으면 시험 코드의 `MockAgent`가 답한다. 운영 이미지에는 들어가지 않는다.
 - 같은 `clientMessageId`를 다시 받으면 저장한 답변을 보낸다. 실패한 실행만 같은 `taskRunId`로 다시 시작한다.

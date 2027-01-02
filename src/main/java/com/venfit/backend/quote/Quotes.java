@@ -2682,7 +2682,7 @@ public class Quotes {
         fieldStatus.put(name, entry);
     }
 
-    private static boolean isQtyUomMatch(
+    static boolean isQtyUomMatch(
             BigDecimal quotedQty, String uom, BigDecimal basisQty, String basisUom) {
         return quotedQty != null
                 && uom != null

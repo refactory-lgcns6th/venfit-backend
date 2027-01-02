@@ -64,7 +64,7 @@ record RecommendationPlan(Step next, List<Manifest.Entry> datasetFiles) {
             }
         }
         if (neo4j.bundle() != target) {
-            RecommendationChecks.graph(graph, manifest.schemas());
+            RecommendationChecks.graph(graph);
             return new RecommendationPlan(
                     Step.GRAPH_SYNC, List.copyOf(graph.after(neo4j.dataset())));
         }

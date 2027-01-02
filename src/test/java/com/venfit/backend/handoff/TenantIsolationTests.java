@@ -80,6 +80,8 @@ abstract class TenantIsolationTests extends RfqApiTest {
     private static final String SAVE_EVALUATION =
             "/tools/v1/eval-runs/{evalRunId}/vendors/{vendorId}";
 
+    private static final String SAVE_OBSERVATION = "/tools/v1/vendors/{vendorId}/observations";
+
     /** 본문 검사에서 먼저 끝나지 않게 하는 본문. {이름}은 심은 자료의 ID다. */
     private static final Map<String, String> BODIES = new HashMap<>();
 
@@ -143,6 +145,9 @@ abstract class TenantIsolationTests extends RfqApiTest {
         BODIES.put(
                 SAVE_EVALUATION,
                 "{'status':'RECOMMENDABLE','erpTradingStatus':'TRADABLE','rank':1,'reason':'시험','reasonEvidenceIds':['900000001'],'specMatch':'VERIFIED','itemMatch':{'matchedSpecCount':1,'totalSpecCount':1,'matches':[]},'judgments':[]}");
+        BODIES.put(
+                SAVE_OBSERVATION,
+                "{'evalRunId':'{openEvalRunId}','callNo':1,'metaCode':'revenue','result':'UNRESOLVED','unresolvedReason':'NO_RESULT'}");
         BODIES.put("/api/v1/quotes/{quoteId}/source-selection", "{'rawDocId':'{rawDocId}'}");
         BODIES.put(
                 "/api/v1/quotes/{quoteId}/fields",
@@ -321,6 +326,12 @@ abstract class TenantIsolationTests extends RfqApiTest {
                 insert(
                         "task_run (tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor, payload)",
                         "'ERP_EVENT', 'recommend', 'VENDOR_RECOMMEND', 'RUNNING', '{purchaseRequestLineId}', 'SYSTEM', '{\"evalRunId\": \"{openEvalRunId}\"}'"));
+        insert(
+                "collection_call (tenant_id, purchase_request_line_id, eval_run_id, request_id, request_body, call_no, calls_remaining)",
+                "'{purchaseRequestLineId}', '{openEvalRunId}', gen_random_uuid(), '{}', 1, 2");
+        insert(
+                "eval_collect_item (tenant_id, eval_run_id, vendor_id, meta_code, trigger, call_no, status)",
+                "'{openEvalRunId}', {vendorId}, 'revenue', 'AUTO', 1, 'UPDATING'");
         ids.put(
                 "chatMessageId",
                 insert(
@@ -459,7 +470,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
         String agent = loginFor(requester);
         String key = key();
         ToolRun run =
-                api.equals(SAVE_EVALUATION)
+                api.equals(SAVE_EVALUATION) || api.equals(SAVE_OBSERVATION)
                         ? new ToolRun(
                                 UUID.fromString(ids.get("recommendRunId")),
                                 "VENDOR_RECOMMEND",
@@ -671,6 +682,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     .filteredOn(api -> replies.get(api).status() == 503)
                     .containsExactlyInAnyOrderElementsOf(NEEDS_SERVER);
             assertThat(replies.get("PUT " + SAVE_EVALUATION).status()).isEqualTo(200);
+            assertThat(replies.get("POST " + SAVE_OBSERVATION).status()).isEqualTo(200);
         }
 
         @Test

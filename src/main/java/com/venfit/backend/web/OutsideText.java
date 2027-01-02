@@ -34,6 +34,7 @@ class OutsideText {
         // 전각 글자나 보이지 않는 글자, 긴 공백을 끼워 피하지 못하게 한다. 정규화가 결합 문자를 새로 만들어 한 번 더 지운다
         String plain = HIDDEN.matcher(text).replaceAll("");
         plain = HIDDEN.matcher(Normalizer.normalize(plain, Normalizer.Form.NFKC)).replaceAll("");
+        plain = plain.replaceAll("[\\r\\n\\t]+", " ");
         plain = plain.replaceAll("\\s{11,}", " ");
         return COMMAND.matcher(plain).find() ? TrustLevel.SUSPICIOUS : TrustLevel.UNTRUSTED;
     }

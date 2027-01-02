@@ -618,6 +618,11 @@ class FinalReviewTests {
             assertThat(prepare(basis, setup.v14(), "최종 금액 1,100,000원입니다."))
                     .isEqualTo("VALIDATION_FAILED");
         }
+        // 글자가 섞인 번호(Q(1)+, X-1)는 구분자 뒤에 금액이 바로 붙어도 지운다.
+        for (String right :
+                List.of("견적 Q(1)+,1,200,000원", "견적 Q(1)+.1,200,000원", "품목 X-1,1,200,000원")) {
+            assertThat(prepare(basis, setup.v14(), right)).as(right).isEqualTo("OK");
+        }
     }
 
     @Test

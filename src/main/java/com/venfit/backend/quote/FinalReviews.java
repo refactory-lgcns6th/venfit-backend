@@ -426,10 +426,13 @@ public class FinalReviews {
         }
     }
 
-    /** 번호가 더 긴 숫자의 일부이면 두어 금액이 깨지지 않게 한다. */
+    /** 숫자로만 된 번호는 더 긴 숫자의 일부이면 두어 금액이 깨지지 않게 한다. */
     private static String eraseCode(String text, String code) {
         if (code == null || code.isBlank()) {
             return text;
+        }
+        if (!code.matches("[\\d,.]+")) {
+            return text.replace(code, " ");
         }
         return text.replaceAll("(?<!\\d[,.]?)" + Pattern.quote(code) + "(?![,.]?\\d)", " ");
     }

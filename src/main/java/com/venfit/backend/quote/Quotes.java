@@ -57,7 +57,7 @@ public class Quotes {
     private static final Pattern FOREIGN_CURRENCY =
             Pattern.compile(
                     "(?i)(?<![A-Z])(?:USD|EUR|JPY|CNY)(?![A-Z])|[$€¥]|\\d\\s*(?:달러|유로|엔|위안)");
-    // 단위·품번(ROL·CUP·GEL·TOP·ALL·PEN 등)과 겹치는 옛·희소 코드를 피해 실거래 외화만 둔다.
+    // 옆 칸은 단위·품번(ROL·CUP·GEL 등)일 수 있어 자주 쓰는 통화만 확인한다.
     private static final String FOREIGN_CURRENCY_CODE =
             "(?:USD|EUR|JPY|CNY|CNH|RMB|GBP|CHF|CAD|AUD|NZD|HKD|SGD|TWD|THB|VND|MYR|IDR|PHP|INR|PKR"
                     + "|SEK|NOK|DKK|PLN|CZK|HUF|RON|BGN|ISK|TRY|RUB|UAH|ILS|AED|SAR|QAR|KWD|BHD|OMR"
@@ -68,23 +68,40 @@ public class Quotes {
                     + "(?![a-z0-9_-])"
                     + "|[\\p{Sc}&&[^₩￦]]|pounds?\\h+sterling|(?:영국\\h*)?파운드(?!리|\\h*\\(?\\h*lbs?\\b)"
                     + "|루피|바트|링깃|페소|리라|프랑(?!스)|루블|베트남\\h*동|(?:호주|캐나다|싱가포르|미국|홍콩)\\h*달러";
-    // PDF 변환본의 표 구분자와 괄호는 금액과 통화 사이에 남을 수 있다.
-    private static final String CURRENCY_SEPARATOR = "[\\h\\p{Ps}\\p{Pe}|*_:：=·]";
-    private static final String CURRENCY_GAP = CURRENCY_SEPARATOR + "*+";
-    private static final Pattern FOREIGN_AMOUNT_PREFIX =
-            Pattern.compile("(?i)(?:" + FOREIGN_CURRENCY_TOKEN + ")" + CURRENCY_GAP + "$");
-    private static final Pattern FOREIGN_AMOUNT_SUFFIX =
-            Pattern.compile("(?i)" + CURRENCY_GAP + "(?:" + FOREIGN_CURRENCY_TOKEN + ")");
-    private static final String DECLARATION_SEPARATOR =
-            "(?:[\\h\\p{Ps}\\p{Pe}*_·]*+[:：=|][\\s\\p{Ps}\\p{Pe}|*_]*+|"
-                    + CURRENCY_SEPARATOR
-                    + "++)";
-    // 통화나 금액임이 명시된 곳에서는 품번·수량 단위와 겹치는 ISO 통화 코드도 확인한다.
-    private static final String DECLARED_FOREIGN_CODES =
+    private static final String FOREIGN_ISO_CODE =
             Currency.getAvailableCurrencies().stream()
                     .map(Currency::getCurrencyCode)
                     .filter(code -> !code.equals("KRW"))
-                    .collect(Collectors.joining("|", "(?:", ")(?![a-z0-9_-])"));
+                    .collect(Collectors.joining("|", "(?<![a-z0-9_-])(?:", ")(?![a-z0-9_-])"));
+    // PDF 변환본의 표 구분자와 괄호는 금액과 통화 사이에 남을 수 있다.
+    private static final String CELL_SEPARATOR = "[\\h\\p{Ps}\\p{Pe}*_:：=·]";
+    private static final String CELL_GAP = CELL_SEPARATOR + "*+";
+    private static final String CURRENCY_SEPARATOR = "[" + CELL_SEPARATOR + "|]";
+    private static final String CURRENCY_GAP = CURRENCY_SEPARATOR + "*+";
+    private static final Pattern FOREIGN_AMOUNT_PREFIX =
+            Pattern.compile(
+                    "(?i)"
+                            + FOREIGN_ISO_CODE
+                            + CELL_GAP
+                            + "$|(?:"
+                            + FOREIGN_CURRENCY_TOKEN
+                            + ")"
+                            + CURRENCY_GAP
+                            + "$");
+    private static final Pattern FOREIGN_AMOUNT_SUFFIX =
+            Pattern.compile(
+                    "(?i)"
+                            + CELL_GAP
+                            + FOREIGN_ISO_CODE
+                            + "|"
+                            + CURRENCY_GAP
+                            + "(?:"
+                            + FOREIGN_CURRENCY_TOKEN
+                            + ")");
+    private static final String DECLARATION_SEPARATOR =
+            "(?:[\\h\\p{Ps}\\p{Pe}*_·]*+[:：=][\\s\\p{Ps}\\p{Pe}|*_]*+|"
+                    + CURRENCY_SEPARATOR
+                    + "++)";
     private static final Pattern FOREIGN_CURRENCY_DECLARATION =
             Pattern.compile(
                     "(?im)(?:(?:통화|\\bcurrency)(?:\\h*(?:코드|단위|code|unit))?"
@@ -93,12 +110,14 @@ public class Quotes {
                             + "|단가|공급가액|공급가|총액|금액|합계|\\b(?:subtotal|total|price|amount))"
                             + DECLARATION_SEPARATOR
                             + "(?:"
-                            + DECLARED_FOREIGN_CODES
+                            + FOREIGN_ISO_CODE
                             + "|"
                             + FOREIGN_CURRENCY_TOKEN
                             + ")|(?:^[\\h|*•-]*+|[\\p{Ps}|]\\h*+)단위"
                             + DECLARATION_SEPARATOR
-                            + "(?:"
+                            + "(?:(?!ROL|CUP)"
+                            + FOREIGN_ISO_CODE
+                            + "|"
                             + FOREIGN_CURRENCY_TOKEN
                             + ")");
     private static final Pattern WON_PREFIX = Pattern.compile("(?i)(?:[₩￦]|\\bKRW)\\h*$");

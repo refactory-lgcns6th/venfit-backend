@@ -132,6 +132,7 @@ class Briefings {
                                 "CASE WHEN "
                                         + PurchaseRequestDetails.TRANSFER_DRAFT_READY
                                         + " THEN 'SELECT_VENDOR' END")
+                        + ", c.quote_comparison_id, c.created_at "
                         + PurchaseRequestDetails.VENDOR_SELECTION_PENDING),
         VENDOR_QUESTION(
                 item("v.vendor_id", "v.reply_deadline", "NULL")
@@ -201,11 +202,13 @@ class Briefings {
     private final RfqLines lines;
     private final Access access;
     private final JdbcClient jdbc;
+    private final QuoteComparisons comparisons;
 
-    Briefings(RfqLines lines, Access access, JdbcClient jdbc) {
+    Briefings(RfqLines lines, Access access, JdbcClient jdbc, QuoteComparisons comparisons) {
         this.lines = lines;
         this.access = access;
         this.jdbc = jdbc;
+        this.comparisons = comparisons;
     }
 
     /** 읽지 못한 종류가 있으면 meta에 적어, 업무가 없는 것과 구별하게 한다. */
@@ -254,7 +257,19 @@ class Briefings {
     }
 
     private List<Item> items(Type type, UUID tenant, String buyer) {
-        return jdbc.sql(
+        record Row(
+                UUID purchaseRequestId,
+                UUID lineId,
+                Long vendorId,
+                String vendorName,
+                Instant dueAt,
+                boolean onHold,
+                String nextAction,
+                UUID reviewId,
+                OffsetDateTime reviewCreatedAt) {}
+
+        return jdbc
+                .sql(
                         "WITH line AS ("
                                 + LINE
                                 + "), item AS ("
@@ -269,16 +284,39 @@ class Briefings {
                 .query((rs, n) -> {
                     var due = rs.getObject("due_at", OffsetDateTime.class);
                     boolean onHold = rs.getBoolean("on_hold");
-                    return new Item(
-                            type,
+                    String nextAction = onHold ? null : rs.getString("next_action");
+                    boolean checkReview =
+                            type == Type.VENDOR_SELECTION_PENDING
+                                    && "SELECT_VENDOR".equals(nextAction);
+                    return new Row(
                             rs.getObject("purchase_request_id", UUID.class),
                             rs.getObject("line_id", UUID.class),
                             rs.getObject("vendor_id", Long.class),
                             rs.getString("vendor_name"),
                             due == null ? null : due.toInstant(),
-                            onHold ? null : rs.getString("next_action"),
-                            onHold);
+                            onHold,
+                            nextAction,
+                            checkReview ? rs.getObject("quote_comparison_id", UUID.class) : null,
+                            checkReview ? rs.getObject("created_at", OffsetDateTime.class) : null);
                 })
-                .list();
+                .list()
+                .stream()
+                .map(row ->
+                        new Item(
+                                type,
+                                row.purchaseRequestId(),
+                                row.lineId(),
+                                row.vendorId(),
+                                row.vendorName(),
+                                row.dueAt(),
+                                row.reviewId() == null
+                                                || comparisons.areReviewQuotesFresh(
+                                                        row.lineId(),
+                                                        row.reviewId(),
+                                                        row.reviewCreatedAt())
+                                        ? row.nextAction()
+                                        : null,
+                                row.onHold()))
+                .toList();
     }
 }

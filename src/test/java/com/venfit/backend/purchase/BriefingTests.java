@@ -3,6 +3,7 @@ package com.venfit.backend.purchase;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -16,6 +17,7 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.purchase.Briefings.Group;
 import com.venfit.backend.purchase.Briefings.Item;
 import com.venfit.backend.purchase.Briefings.Type;
@@ -47,6 +49,7 @@ class BriefingTests {
     private static final UUID LINE = PurchaseRequestDetailsTests.LINE;
 
     @Autowired Briefings briefings;
+    @Autowired StatusToolController statusTool;
     @Autowired Quotes quotes;
     @Autowired QuoteComparisons comparisons;
     @Autowired RfqLines lines;
@@ -121,20 +124,10 @@ class BriefingTests {
         compare();
         assertThat(all()).noneMatch(i -> i.type() == Type.VENDOR_SELECTION_PENDING);
 
-        jdbc.sql("UPDATE venfit.quote_comparison SET kind = 'FINAL_REVIEW', status = 'READY'")
-                .update();
-        jdbc.sql(
-                        "UPDATE venfit.quote_comparison_row SET inclusion = 'INCLUDED', meets_required = true")
-                .update();
+        markFinalReview();
         assertThat(group(Group.NO_DUE)).contains(line(Type.VENDOR_SELECTION_PENDING, null, false));
 
-        jdbc.sql(
-                        """
-                        INSERT INTO venfit.draft (tenant_id, kind, purchase_request_line_id, quote_comparison_id, status, current_version_no)
-                        SELECT tenant_id, 'ERP_TRANSFER', purchase_request_line_id, quote_comparison_id, 'WRITING', 1
-                        FROM venfit.quote_comparison
-                        """)
-                .update();
+        transferDraftForFinalReview();
         assertThat(group(Group.NO_DUE))
                 .contains(line(Type.VENDOR_SELECTION_PENDING, "SELECT_VENDOR", false));
 
@@ -156,6 +149,57 @@ class BriefingTests {
                 .params(vendor, quote)
                 .update();
         assertThat(all()).noneMatch(i -> i.type() == Type.VENDOR_SELECTION_PENDING);
+    }
+
+    @Test
+    void aNewEffectiveQuoteHidesOnlyTheSelectionAction() {
+        UUID vendor = vendor(rfq(), 1014, "REPLY_WAIT", "3 days");
+        quote(vendor, "196,000");
+        compare();
+        markFinalReview();
+        transferDraftForFinalReview();
+
+        UUID revised = quote(vendor, "190,000");
+        assertThat(comparisons.activeQuoteByVendor(LINE)).containsEntry(vendor, revised);
+        assertThat(group(Group.NO_DUE)).contains(line(Type.VENDOR_SELECTION_PENDING, null, false));
+    }
+
+    @Test
+    void anEditedQuoteHidesOnlyTheSelectionAction() {
+        UUID quote = quote(vendor(rfq(), 1014, "REPLY_WAIT", "3 days"), "196,000");
+        compare();
+        markFinalReview();
+        transferDraftForFinalReview();
+
+        jdbc.sql(
+                        "UPDATE venfit.quote SET updated_at = clock_timestamp(), final_amount = 190000 WHERE quote_id = ?")
+                .param(quote)
+                .update();
+        assertThat(group(Group.NO_DUE)).contains(line(Type.VENDOR_SELECTION_PENDING, null, false));
+    }
+
+    @Test
+    void theBriefingToolChecksFreshnessWithoutALoggedInBuyer() {
+        UUID vendor = vendor(rfq(), 1014, "REPLY_WAIT", "3 days");
+        quote(vendor, "196,000");
+        compare();
+        markFinalReview();
+        transferDraftForFinalReview();
+        ToolRun run = new ToolRun(UUID.randomUUID(), "CHAT", "P20101");
+        TempCommon.user = null;
+
+        var fresh = statusTool.briefing(run);
+        assertThat(fresh.meta()).isNull();
+        assertThat(fresh.data().groups().get(Group.NO_DUE))
+                .contains(line(Type.VENDOR_SELECTION_PENDING, "SELECT_VENDOR", false));
+
+        login("P20101", Role.BUYER);
+        quote(vendor, "190,000");
+        TempCommon.user = null;
+        var stale = statusTool.briefing(run);
+        assertThat(stale.meta()).isNull();
+        assertThat(stale.data().groups().get(Group.NO_DUE))
+                .contains(line(Type.VENDOR_SELECTION_PENDING, null, false));
     }
 
     @Test
@@ -369,11 +413,31 @@ class BriefingTests {
         doThrow(new QueryTimeoutException("시험"))
                 .when(flaky)
                 .sql(contains("AND v.needs_buyer_reply"));
-        var read = new Briefings(lines, access, flaky).read("P20101");
+        var read = new Briefings(lines, access, flaky, comparisons).read("P20101");
         assertThat(read.meta().partial()).isTrue();
         assertThat(read.meta().failedSources()).containsExactly("VENDOR_QUESTION");
         assertThat(read.data().groups().get(Group.NO_DUE))
                 .containsExactly(line(Type.RECOMMENDATION_DONE, "SELECT_RFQ_TARGET", false));
+    }
+
+    @Test
+    void aFailedFreshnessCheckIsReportedAsAPartialBriefing() {
+        quote(vendor(rfq(), 1014, "REPLY_WAIT", "3 days"), "196,000");
+        compare();
+        markFinalReview();
+        transferDraftForFinalReview();
+        draft("RFQ_MAIL", 1014);
+        QuoteComparisons flaky = mock(QuoteComparisons.class);
+        doThrow(new QueryTimeoutException("시험"))
+                .when(flaky)
+                .areReviewQuotesFresh(any(), any(), any());
+
+        var read = new Briefings(lines, access, jdbc, flaky).read("P20101");
+        assertThat(read.meta().partial()).isTrue();
+        assertThat(read.meta().failedSources()).containsExactly("VENDOR_SELECTION_PENDING");
+        assertThat(read.data().groups().values().stream().flatMap(List::stream).map(Item::type))
+                .contains(Type.APPROVAL_PENDING)
+                .doesNotContain(Type.VENDOR_SELECTION_PENDING);
     }
 
     private List<Item> group(Group group) {
@@ -404,6 +468,24 @@ class BriefingTests {
 
     private void compare() {
         comparisons.compareForBuyer(LINE, new QuoteComparisons.CompareRequest(null, null));
+    }
+
+    private void markFinalReview() {
+        jdbc.sql("UPDATE venfit.quote_comparison SET kind = 'FINAL_REVIEW', status = 'READY'")
+                .update();
+        jdbc.sql(
+                        "UPDATE venfit.quote_comparison_row SET inclusion = 'INCLUDED', meets_required = true")
+                .update();
+    }
+
+    private void transferDraftForFinalReview() {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.draft (tenant_id, kind, purchase_request_line_id, quote_comparison_id, status, current_version_no)
+                        SELECT tenant_id, 'ERP_TRANSFER', purchase_request_line_id, quote_comparison_id, 'WRITING', 1
+                        FROM venfit.quote_comparison
+                        """)
+                .update();
     }
 
     private UUID quote(UUID vendor, String amount) {

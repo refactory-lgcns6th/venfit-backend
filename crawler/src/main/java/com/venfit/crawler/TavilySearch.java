@@ -6,7 +6,6 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.net.IDN;
-import java.net.MalformedURLException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
@@ -18,10 +17,12 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.slf4j.Logger;
@@ -41,6 +42,11 @@ class TavilySearch {
     record Results(List<Hit> results) {}
 
     static final int MAX_BYTES = 1024 * 1024;
+    // java.net.URI는 공백이나 |가 든 정상 주소를 읽지 못해 백엔드(WebSearches)와 같은 식으로 호스트와 포트만 확인한다
+    private static final Pattern ADDRESS =
+            Pattern.compile(
+                    "https?://([\\p{L}\\p{M}\\p{N}._-]+|\\[[0-9a-f:.]+])(?::(\\d{0,5}))?(?:[/?#].*)?",
+                    Pattern.CASE_INSENSITIVE);
     private static final Logger log = LoggerFactory.getLogger(TavilySearch.class);
 
     private final JsonMapper json;
@@ -50,6 +56,10 @@ class TavilySearch {
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final CloseableHttpClient client =
             HttpClients.custom()
+                    .setConnectionManager(
+                            PoolingHttpClientConnectionManagerBuilder.create()
+                                    .setMaxConnPerRoute(FetchLimit.MAX_ACTIVE)
+                                    .build())
                     .setDefaultRequestConfig(
                             RequestConfig.custom().setAuthenticationEnabled(false).build())
                     .disableRedirectHandling()
@@ -196,25 +206,22 @@ class TavilySearch {
         }
     }
 
+    /** 쓸 수 없는 주소면 null. */
     private static String host(String url) {
-        if (url == null) {
+        var address = ADDRESS.matcher(url == null ? "" : url);
+        if (!address.matches()) {
+            return null;
+        }
+        String host = address.group(1);
+        String port = address.group(2);
+        if (port != null && !port.isEmpty() && Integer.parseInt(port) > 65535) {
             return null;
         }
         try {
-            URI uri = URI.create(url);
-            if (!"https".equalsIgnoreCase(uri.getScheme())
-                    && !"http".equalsIgnoreCase(uri.getScheme())) {
-                return null;
-            }
-            var address = uri.toURL();
-            if (address.getUserInfo() != null
-                    || address.getPort() > 65535
-                    || address.getPort() < -1) {
-                return null;
-            }
-            String host = address.getHost();
-            return host.startsWith("[") ? uri.getHost() : asciiDomain(host);
-        } catch (IllegalArgumentException | MalformedURLException e) {
+            return host.startsWith("[")
+                    ? URI.create("http://" + host).getHost()
+                    : asciiDomain(host);
+        } catch (IllegalArgumentException e) {
             return null;
         }
     }

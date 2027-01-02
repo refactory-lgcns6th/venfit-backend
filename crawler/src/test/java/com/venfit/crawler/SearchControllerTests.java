@@ -1,6 +1,7 @@
 package com.venfit.crawler;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -13,10 +14,17 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,12 +45,14 @@ class SearchControllerTests {
     private final AtomicInteger calls = new AtomicInteger();
     private HttpServer server;
     private String url;
+    private final ExecutorService threads = Executors.newCachedThreadPool();
     private TavilySearch tavily;
     private MockMvc mvc;
 
     @BeforeEach
     void startServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(threads);
         server.start();
         url = "http://127.0.0.1:" + server.getAddress().getPort();
     }
@@ -55,6 +65,7 @@ class SearchControllerTests {
         if (server != null) {
             server.stop(0);
         }
+        threads.shutdownNow();
     }
 
     @Test
@@ -118,6 +129,60 @@ class SearchControllerTests {
                                 {"query":"볼 밸브","max_results":10,"search_depth":"basic",
                                  "country":"south korea","include_domains":["a.com","xn--or3b643b.xn--3e0b707e"]}
                                 """));
+    }
+
+    @Test
+    void addressesThatJavaUriCannotReadAreKept() throws Exception {
+        var usable =
+                List.of(
+                        "https://a.com/list?f=a|b",
+                        "https://a.com/p[1].html",
+                        "https://a.com/제품 소개",
+                        "https://a.com/x?q=100%",
+                        "HTTP://한글회사.한국:8080",
+                        "http://[2001:db8::1]/a");
+        var unusable =
+                List.of(
+                        "https://a b.com/",
+                        "https://id:pw@a.com/",
+                        "https://[1:2]/",
+                        "https://a.com:65536/",
+                        "https://a..com/");
+        var results =
+                Stream.concat(usable.stream(), unusable.stream())
+                        .map(address -> Map.of("url", address))
+                        .toList();
+        replyWith(exchange ->
+                reply(exchange, 200, json.writeValueAsString(Map.of("results", results))));
+        start(KEY, "", Duration.ofSeconds(5));
+
+        search(REQUEST)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.results[*].url").value(equalTo(usable)));
+    }
+
+    @Test
+    void everyActiveSearchGetsItsOwnConnection() throws Exception {
+        var together = new CountDownLatch(FetchLimit.MAX_ACTIVE);
+        replyWith(exchange -> {
+            together.countDown();
+            try {
+                // 8건이 함께 도착해야만 답한다
+                boolean all = together.await(3, TimeUnit.SECONDS);
+                reply(exchange, all ? 200 : 500, EMPTY);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        start(KEY, "", Duration.ofSeconds(5));
+        var searches = new ArrayList<Future<Integer>>();
+        for (int i = 0; i < FetchLimit.MAX_ACTIVE; i++) {
+            searches.add(
+                    threads.submit(() -> search(REQUEST).andReturn().getResponse().getStatus()));
+        }
+        for (var search : searches) {
+            assertThat(search.get(10, TimeUnit.SECONDS)).isEqualTo(200);
+        }
     }
 
     @Test

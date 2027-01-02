@@ -82,6 +82,9 @@ class ReplyTests extends RfqApiTest {
                                         "SELECT mail_message_id::text FROM venfit.mail_message WHERE reply_type = 'QUOTE'")
                                 .query(String.class)
                                 .list());
+        assertThat(count("task_run WHERE task = 'QUOTE_EXTRACT'"))
+                .as("첨부 없이 본문에만 적은 견적도 추출한다(#328)")
+                .isEqualTo(2);
         assertThat(ADAPTER.calls)
                 .filteredOn(c -> c.path().contains("mailboxes"))
                 .allMatch(c -> c.token().equals("token-VENFIT_COMM"));

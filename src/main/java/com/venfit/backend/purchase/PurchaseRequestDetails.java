@@ -12,6 +12,7 @@ import com.venfit.backend.common.Page;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.erpclient.ErpClient.PrDetail;
+import com.venfit.backend.quote.QuoteComparisons;
 import com.venfit.backend.rfq.RfqLines;
 import com.venfit.backend.rfq.RfqTargets;
 import java.sql.ResultSet;
@@ -44,12 +45,19 @@ public class PurchaseRequestDetails {
     private final ErpClient erp;
     private final JdbcClient jdbc;
     private final JsonMapper json;
+    private final QuoteComparisons comparisons;
 
-    PurchaseRequestDetails(Access access, ErpClient erp, JdbcClient jdbc, JsonMapper json) {
+    PurchaseRequestDetails(
+            Access access,
+            ErpClient erp,
+            JdbcClient jdbc,
+            JsonMapper json,
+            QuoteComparisons comparisons) {
         this.access = access;
         this.erp = erp;
         this.jdbc = jdbc;
         this.json = json;
+        this.comparisons = comparisons;
     }
 
     /** 등록 뒤 진행 단계. 순서는 SLOWEST_FIRST가 정한다. */
@@ -331,7 +339,7 @@ public class PurchaseRequestDetails {
     static final String VENDOR_SELECTION_PENDING =
             """
             FROM line l JOIN LATERAL (
-                SELECT c.quote_comparison_id, c.status FROM venfit.quote_comparison c
+                SELECT c.quote_comparison_id, c.status, c.created_at FROM venfit.quote_comparison c
                 WHERE c.purchase_request_line_id = l.id AND c.kind = 'FINAL_REVIEW' ORDER BY c.version_no DESC LIMIT 1) c ON true
             WHERE l.open AND NOT l.selected AND c.status = 'READY'
               AND EXISTS (SELECT 1 FROM venfit.quote_comparison_row w
@@ -665,7 +673,9 @@ public class PurchaseRequestDetails {
      * 각 승인 API가 한다.
      */
     List<NextAction> nextActions(UUID purchaseRequestId) {
-        return jdbc.sql(
+        record Candidate(NextAction action, UUID reviewId, OffsetDateTime reviewCreatedAt) {}
+        return jdbc
+                .sql(
                         """
                         WITH line AS (\
                         """
@@ -678,7 +688,8 @@ public class PurchaseRequestDetails {
                                 + """
                                 ),
                                 action AS (
-                                    SELECT 1 AS step, 'SELECT_RFQ_TARGET' AS type, l.id AS target, l.id, l.line_no, NULL::timestamptz AS created_at
+                                    SELECT 1 AS step, 'SELECT_RFQ_TARGET' AS type, l.id AS target, l.id, l.line_no,
+                                           NULL::timestamptz AS created_at, NULL::uuid AS review_id, NULL::timestamptz AS review_created_at
                                     FROM line l
                                     WHERE l.open AND NOT l.selected AND\s\
                                 """
@@ -693,21 +704,37 @@ public class PurchaseRequestDetails {
                                 + Approvals.ACTION
                                 + """
                                 ,
-                                           CASE kind WHEN 'NEGO_TARGET' THEN draft_version_id ELSE draft_id END, id, line_no, created_at
+                                           CASE kind WHEN 'NEGO_TARGET' THEN draft_version_id ELSE draft_id END, id, line_no, created_at, NULL, NULL
                                     FROM waiting
                                     UNION ALL
-                                    SELECT 4, 'SELECT_VENDOR', l.id, l.id, l.line_no, NULL\s\
+                                    SELECT 4, 'SELECT_VENDOR', l.id, l.id, l.line_no, NULL, c.quote_comparison_id, c.created_at\s\
                                 """
                                 + VENDOR_SELECTION_PENDING
                                 + " AND "
                                 + TRANSFER_DRAFT_READY
                                 + """
                                 )
-                                SELECT type, target, id AS purchase_request_line_id FROM action ORDER BY line_no, step, created_at, target\
+                                SELECT type, target, id, review_id, review_created_at FROM action ORDER BY line_no, step, created_at, target\
                                 """)
                 .params(access.tenantId(), purchaseRequestId)
-                .query(NextAction.class)
-                .list();
+                .query((rs, i) ->
+                        new Candidate(
+                                new NextAction(
+                                        rs.getString("type"),
+                                        rs.getObject("target", UUID.class),
+                                        rs.getObject("id", UUID.class)),
+                                rs.getObject("review_id", UUID.class),
+                                rs.getObject("review_created_at", OffsetDateTime.class)))
+                .list()
+                .stream()
+                .filter(candidate ->
+                        candidate.reviewId() == null
+                                || comparisons.areReviewQuotesFresh(
+                                        candidate.action().purchaseRequestLineId(),
+                                        candidate.reviewId(),
+                                        candidate.reviewCreatedAt()))
+                .map(Candidate::action)
+                .toList();
     }
 
     private BuyerLine buyerLine(ResultSet rs) throws SQLException {

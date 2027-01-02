@@ -282,10 +282,29 @@ public class QuoteComparisons {
             throw new ApiException(
                     ErrorCode.REVIEW_VERSION_STALE, "최신 비교표가 아닙니다. 비교표를 다시 확인해 주세요.");
         }
+        String change = quoteChangeSince(lineId, quoteComparisonId, latest.createdAt());
+        if (change != null) {
+            throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "비교표 생성 이후 " + change);
+        }
+    }
+
+    /** 최종 검토판의 업체별 견적과 견적 내용이 생성 시점 그대로인지 조회한다. */
+    public boolean areReviewQuotesFresh(UUID lineId, UUID reviewId, OffsetDateTime createdAt) {
+        return quoteChangeSince(lineId, reviewId, createdAt) == null;
+    }
+
+    public void requireFreshReviewQuotes(UUID lineId, UUID reviewId, OffsetDateTime createdAt) {
+        String change = quoteChangeSince(lineId, reviewId, createdAt);
+        if (change != null) {
+            throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "검토판 생성 이후 " + change);
+        }
+    }
+
+    private String quoteChangeSince(UUID lineId, UUID comparisonId, OffsetDateTime createdAt) {
         Map<UUID, UUID> basisQuotes = new LinkedHashMap<>();
         jdbc.sql(
                         "SELECT rfq_vendor_id, quote_id FROM venfit.quote_comparison_row WHERE quote_comparison_id = ?")
-                .param(quoteComparisonId)
+                .param(comparisonId)
                 .query((rs, i) -> {
                     basisQuotes.put(
                             rs.getObject("rfq_vendor_id", UUID.class),
@@ -294,11 +313,9 @@ public class QuoteComparisons {
                 })
                 .list();
         if (!basisQuotes.equals(activeQuoteByVendor(lineId))) {
-            throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "비교표 생성 이후 견적이 변경되었습니다.");
+            return "견적이 변경되었습니다.";
         }
-        if (hasQuoteUpdatedSince(quoteComparisonId, latest.createdAt())) {
-            throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "비교표 생성 이후 견적 내용이 갱신되었습니다.");
-        }
+        return hasQuoteUpdatedSince(comparisonId, createdAt) ? "견적 내용이 갱신되었습니다." : null;
     }
 
     private ComparisonResponse compareLocked(

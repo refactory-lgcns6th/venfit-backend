@@ -394,11 +394,11 @@ class PurchaseRequestDetailsTests {
     void firstTransferIsApprovedWithTheSelection() {
         UUID vendor = rfqVendor(rfq(), 1014, "QUOTED");
         sent(vendor);
-        UUID review = review(vendor);
+        UUID review = review(vendor, quote(vendor, 1), 1);
         assertThat(actions()).isEmpty();
         UUID bundle = transfer("APPROVAL_WAIT");
         assertThat(actions()).isEmpty();
-        jdbc.sql("UPDATE venfit.draft SET quote_comparison_id = ?").param(review).update();
+        linkReview(bundle, review);
         assertThat(actions()).containsExactly(action("SELECT_VENDOR", LINE));
         assertThat(details.lines(PR).lines().getFirst().selection()).isNull();
 
@@ -433,6 +433,50 @@ class PurchaseRequestDetailsTests {
                 .param(bundle)
                 .update();
         assertThat(actions()).containsExactly(action("APPROVE_ERP_TRANSFER", bundle));
+    }
+
+    @Test
+    void selectingVendorRequiresTheActiveQuoteInTheReview() {
+        UUID vendor = rfqVendor(rfq(), 1014, "QUOTED");
+        sent(vendor);
+        UUID review = review(vendor, quote(vendor, 1), 1);
+        UUID bundle = transfer("WRITING");
+        linkReview(bundle, review);
+        assertThat(actions()).containsExactly(action("SELECT_VENDOR", LINE));
+
+        jdbc.sql(
+                        "UPDATE venfit.quote SET is_latest = false, status = 'SUPERSEDED' WHERE rfq_vendor_id = ?")
+                .param(vendor)
+                .update();
+        UUID newQuote = quote(vendor, 2);
+        assertThat(actions()).isEmpty();
+
+        linkReview(bundle, review(vendor, newQuote, 2));
+        assertThat(actions()).containsExactly(action("SELECT_VENDOR", LINE));
+    }
+
+    @Test
+    void selectingVendorRequiresTheReviewedQuoteContent() {
+        UUID vendor = rfqVendor(rfq(), 1014, "QUOTED");
+        sent(vendor);
+        UUID quote = quote(vendor, 1);
+        UUID review = review(vendor, quote, 1);
+        UUID bundle = transfer("WRITING");
+        linkReview(bundle, review);
+        assertThat(actions()).containsExactly(action("SELECT_VENDOR", LINE));
+
+        jdbc.sql(
+                        """
+                        UPDATE venfit.quote SET unit_price = 12,
+                            updated_at = (SELECT created_at FROM venfit.quote_comparison WHERE quote_comparison_id = ?)
+                        WHERE quote_id = ?\
+                        """)
+                .params(review, quote)
+                .update();
+        assertThat(actions()).isEmpty();
+
+        linkReview(bundle, review(vendor, quote, 2));
+        assertThat(actions()).containsExactly(action("SELECT_VENDOR", LINE));
     }
 
     @Test
@@ -900,25 +944,52 @@ class PurchaseRequestDetailsTests {
                 .single();
     }
 
-    /** 고를 수 있는 업체 한 곳이 있는 최종 검토판. */
-    private UUID review(UUID rfqVendorId) {
+    private UUID quote(UUID rfqVendorId, int version) {
         return jdbc.sql(
                         """
-                        WITH m AS (INSERT INTO venfit.mail_message (tenant_id, direction, mailbox_id, message_id, process_status)
-                                   VALUES (:tenant, 'IN', 'IC', 'review', 'LINKED') RETURNING mail_message_id),
-                             q AS (INSERT INTO venfit.quote (tenant_id, rfq_vendor_id, version_no, relation, mail_message_id, convert_status, source_locations, field_status, status)
-                                   SELECT :tenant, :vendor, 1, 'ORIGINAL', mail_message_id, 'CONVERTED', '{}', '{}', 'REVIEWING' FROM m RETURNING quote_id),
-                             c AS (INSERT INTO venfit.quote_comparison (tenant_id, purchase_request_line_id, version_no, kind, basis_qty, basis_uom,
-                                                                        assumed_order_date, calendar_key, status)
-                                   VALUES (:tenant, :line, 1, 'FINAL_REVIEW', 2, 'EA', '2026-12-25', 'KR_DEFAULT:v1', 'READY') RETURNING quote_comparison_id)
+                        WITH m AS (INSERT INTO venfit.mail_message (tenant_id, direction, mailbox_id, message_id, rfq_vendor_id, received_at, process_status, reply_type)
+                                   VALUES (:tenant, 'IN', 'IC', gen_random_uuid()::text, :vendor, now(), 'LINKED', 'QUOTE') RETURNING mail_message_id),
+                             q AS (INSERT INTO venfit.quote (tenant_id, rfq_vendor_id, version_no, relation, mail_message_id, convert_status,
+                                                             vendor_quote_no, raw_item_text, item_match, quoted_qty, uom, final_amount, unit_price,
+                                                             lead_time_days, lead_time_basis, valid_until, source_locations, field_status, status, is_latest)
+                                   SELECT :tenant, :vendor, :version, :relation, mail_message_id, 'CONVERTED',
+                                          :number, '핀', '{"matched":true}', 2, 'EA', 20, 10,
+                                          4, 'CALENDAR_DAYS', current_date + 30, '{}', '{}', 'VALID', true FROM m RETURNING quote_id)
+                        UPDATE venfit.rfq_vendor SET latest_quote_id = q.quote_id FROM q
+                        WHERE rfq_vendor_id = :vendor RETURNING q.quote_id\
+                        """)
+                .param("tenant", TENANT)
+                .param("vendor", rfqVendorId)
+                .param("version", version)
+                .param("relation", version == 1 ? "ORIGINAL" : "REVISED")
+                .param("number", "Q-" + version)
+                .query(UUID.class)
+                .single();
+    }
+
+    private UUID review(UUID rfqVendorId, UUID quoteId, int version) {
+        return jdbc.sql(
+                        """
+                        WITH c AS (INSERT INTO venfit.quote_comparison (tenant_id, purchase_request_line_id, version_no, kind, basis_qty, basis_uom,
+                                                                        assumed_order_date, calendar_key, status, created_at)
+                                   SELECT :tenant, :line, :version, 'FINAL_REVIEW', 2, 'EA', '2026-12-25', 'KR_DEFAULT:v1', 'READY',
+                                          updated_at + interval '1 second' FROM venfit.quote WHERE quote_id = :quote RETURNING quote_comparison_id)
                         INSERT INTO venfit.quote_comparison_row (tenant_id, quote_comparison_id, rfq_vendor_id, quote_id, inclusion, meets_required)
-                        SELECT :tenant, quote_comparison_id, :vendor, quote_id, 'INCLUDED', true FROM c, q RETURNING quote_comparison_id\
+                        SELECT :tenant, quote_comparison_id, :vendor, :quote, 'INCLUDED', true FROM c RETURNING quote_comparison_id\
                         """)
                 .param("tenant", TENANT)
                 .param("line", LINE)
                 .param("vendor", rfqVendorId)
+                .param("quote", quoteId)
+                .param("version", version)
                 .query(UUID.class)
                 .single();
+    }
+
+    private void linkReview(UUID bundle, UUID review) {
+        jdbc.sql("UPDATE venfit.draft SET quote_comparison_id = ? WHERE draft_id = ?")
+                .params(review, bundle)
+                .update();
     }
 
     private UUID transfer(String status) {

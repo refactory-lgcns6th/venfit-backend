@@ -1211,7 +1211,8 @@ public class Handoffs {
         }
 
         // 검토판 이후 견적판 변경 여부 확인
-        verifyReviewQuotesFresh(lineId, tenantId, review);
+        comparisons.requireFreshReviewQuotes(
+                lineId, review.quoteComparisonId(), review.createdAt());
 
         // 전송 묶음(draft) 및 판·해시 검증
         String draftSql =
@@ -1266,40 +1267,6 @@ public class Handoffs {
         }
 
         return new PreCheckResult(null, line, review, picked, draft, targets);
-    }
-
-    private void verifyReviewQuotesFresh(UUID lineId, UUID tenantId, ReviewRow review) {
-        Map<UUID, UUID> reviewQuotes = new LinkedHashMap<>();
-        List<UUID> quoteIds = new ArrayList<>();
-        jdbc.sql(
-                        "SELECT rfq_vendor_id, quote_id FROM venfit.quote_comparison_row WHERE quote_comparison_id = ?")
-                .param(review.quoteComparisonId())
-                .query((rs, i) -> {
-                    UUID rvId = rs.getObject("rfq_vendor_id", UUID.class);
-                    UUID qId = rs.getObject("quote_id", UUID.class);
-                    reviewQuotes.put(rvId, qId);
-                    if (qId != null) {
-                        quoteIds.add(qId);
-                    }
-                    return 0;
-                })
-                .list();
-
-        if (!reviewQuotes.equals(comparisons.activeQuoteByVendor(lineId))) {
-            throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "검토판 생성 이후 견적이 변경되었습니다.");
-        }
-        if (!quoteIds.isEmpty()) {
-            // 비교표와 같은 규칙: 같은 시각이면 바뀐 것으로 본다.
-            int changed =
-                    jdbc.sql(
-                                    "SELECT count(*) FROM venfit.quote WHERE quote_id = ANY(?) AND updated_at >= ?")
-                            .params(quoteIds.toArray(UUID[]::new), review.createdAt())
-                            .query(Integer.class)
-                            .single();
-            if (changed > 0) {
-                throw new ApiException(ErrorCode.REVIEW_VERSION_STALE, "검토판 생성 이후 견적 내용이 갱신되었습니다.");
-            }
-        }
     }
 
     static ErrorCode blockedBy(LineInfo line) {

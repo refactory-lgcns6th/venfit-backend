@@ -392,6 +392,93 @@ class VdfAdapterTckTests extends AbstractErpAdapterTck {
                 .andExpect(jsonPath("$.error.code").value("ERP_UNAVAILABLE"));
     }
 
+    /** VDF의 대체 단위 환산은 BaseUnit 기준이므로 구매 단위가 다르면 packageRule을 생략한다. */
+    @Test
+    void omitsPackageRuleWhenPurchaseOrderUnitDiffersFromBaseUnit() throws Exception {
+        erp.stubFor(
+                get(urlPathEqualTo("/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"))
+                        .willReturn(
+                                aResponse()
+                                        .withStatus(200)
+                                        .withHeader("Content-Type", "application/json")
+                                        .withBody(
+                                                """
+                                                {"d":{"results":[
+                                                    {"Product":"MAT-DIFF","BaseUnit":"EA"},
+                                                    {"Product":"MAT-SAME","BaseUnit":"EA"},
+                                                    {"Product":"MAT-EMPTY","BaseUnit":"EA"}
+                                                ]}}
+                                                """)));
+        erp.stubFor(
+                get(urlPathEqualTo("/sap/opu/odata/sap/API_PRODUCT_SRV/A_ProductDescription"))
+                        .willReturn(
+                                aResponse()
+                                        .withStatus(200)
+                                        .withHeader("Content-Type", "application/json")
+                                        .withBody(
+                                                """
+                                                {"d":{"results":[
+                                                    {"Product":"MAT-DIFF","ProductDescription":"단위 다름 품목"},
+                                                    {"Product":"MAT-SAME","ProductDescription":"단위 같음 품목"},
+                                                    {"Product":"MAT-EMPTY","ProductDescription":"구매 단위 비어 있음 품목"}
+                                                ]}}
+                                                """)));
+        erp.stubFor(
+                get(urlPathEqualTo(
+                                "/sap/opu/odata/sap/ZMOCK_PROCUREMENT_SRV/A_ProductSpecification"))
+                        .willReturn(
+                                aResponse()
+                                        .withStatus(200)
+                                        .withHeader("Content-Type", "application/json")
+                                        .withBody("{\"d\":{\"results\":[]}}")));
+        erp.stubFor(
+                get(urlPathEqualTo("/sap/opu/odata/sap/API_PRODUCT_SRV/A_ProductProcurement"))
+                        .willReturn(
+                                aResponse()
+                                        .withStatus(200)
+                                        .withHeader("Content-Type", "application/json")
+                                        .withBody(
+                                                """
+                                                {"d":{"results":[
+                                                    {"Product":"MAT-DIFF","PurchaseOrderQuantityUnit":"BOX"},
+                                                    {"Product":"MAT-SAME","PurchaseOrderQuantityUnit":"EA"},
+                                                    {"Product":"MAT-EMPTY","PurchaseOrderQuantityUnit":" "}
+                                                ]}}
+                                                """)));
+        erp.stubFor(
+                get(urlPathEqualTo("/sap/opu/odata/sap/API_PRODUCT_SRV/A_ProductUnitsOfMeasure"))
+                        .willReturn(
+                                aResponse()
+                                        .withStatus(200)
+                                        .withHeader("Content-Type", "application/json")
+                                        .withBody(
+                                                """
+                                                {"d":{"results":[
+                                                    {"Product":"MAT-DIFF","AlternativeUnit":"PALLET","QuantityNumerator":"100","QuantityDenominator":"1"},
+                                                    {"Product":"MAT-SAME","AlternativeUnit":"BOX","QuantityNumerator":"10","QuantityDenominator":"1"},
+                                                    {"Product":"MAT-EMPTY","AlternativeUnit":"BOX","QuantityNumerator":"5","QuantityDenominator":"1"}
+                                                ]}}
+                                                """)));
+
+        mvc.perform(
+                        MockMvcRequestBuilders.get("/erp/v1/items")
+                                .param("name", "품목")
+                                .header("X-ERP-Access-Token", SECRET_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.result").value("MULTIPLE"))
+                .andExpect(jsonPath("$.data.items[0].itemCode").value("MAT-DIFF"))
+                .andExpect(jsonPath("$.data.items[0].orderUnit").value("BOX"))
+                .andExpect(jsonPath("$.data.items[0].packageRule").doesNotExist())
+                .andExpect(jsonPath("$.data.items[1].itemCode").value("MAT-SAME"))
+                .andExpect(jsonPath("$.data.items[1].orderUnit").value("EA"))
+                .andExpect(jsonPath("$.data.items[1].packageRule.unit").value("BOX"))
+                .andExpect(jsonPath("$.data.items[1].packageRule.qty").value("10.000"))
+                .andExpect(jsonPath("$.data.items[2].itemCode").value("MAT-EMPTY"))
+                .andExpect(jsonPath("$.data.items[2].orderUnit").value("EA"))
+                .andExpect(jsonPath("$.data.items[2].packageRule.unit").value("BOX"))
+                .andExpect(jsonPath("$.data.items[2].packageRule.qty").value("5.000"));
+    }
+
     private void stubCsrf(String servicePath) {
         erp.stubFor(
                 get(urlPathEqualTo(servicePath))

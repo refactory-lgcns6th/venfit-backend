@@ -10,6 +10,7 @@ import com.venfit.backend.quote.QuoteExtractor.Fields;
 import com.venfit.backend.quote.QuoteSupport.LineInfo;
 import com.venfit.backend.quote.QuoteSupport.Mismatch;
 import com.venfit.backend.rfq.Documents;
+import com.venfit.backend.rfq.Replies;
 import com.venfit.backend.rfq.ReplyCollector;
 import com.venfit.backend.rfq.RfqLines;
 import java.math.BigDecimal;
@@ -33,8 +34,6 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -51,8 +50,6 @@ import tools.jackson.databind.annotation.JsonDeserialize;
 /** 견적판 생성(open), 추출·검증(T-16), 상세 조회(U-070). */
 @Service
 public class Quotes {
-
-    private static final Logger log = LoggerFactory.getLogger(Quotes.class);
 
     private static final Pattern NUMBER_TOKEN =
             Pattern.compile("(?<!\\d)\\d+(?:[,\\s]\\d{3})*(?:\\.\\d+)?(?!\\d)");
@@ -126,8 +123,14 @@ public class Quotes {
     }
 
     /** LINKED이고 QUOTE/SUPPLEMENT/REVISED_QUOTE인 회신마다 연결된 업체별로 quote 한 행을 만든다. */
-    @Transactional
     public UUID open(UUID mailMessageId) {
+        boolean hasBody = hasBody(mailMessageId);
+        return tx.execute(status -> open(mailMessageId, hasBody));
+    }
+
+    /** 부르는 쪽이 잠금을 쥐고 있을 수 있어 본문이 있는지는 미리 읽어 넘긴다. */
+    @Transactional
+    public UUID open(UUID mailMessageId, boolean hasBody) {
         UUID tenantId = support.tenantId();
         MailRow mail =
                 jdbc.sql(
@@ -327,7 +330,7 @@ public class Quotes {
             if (blocked) {
                 support.notifyValidation(created, tenantId);
             }
-            if (rawDocId != null || "CONVERTED".equals(convertStatus) && hasBody(mailMessageId)) {
+            if (rawDocId != null || "CONVERTED".equals(convertStatus) && hasBody) {
                 enqueueExtract(
                         "MAIL_RECEIVED",
                         created.toString(),
@@ -345,56 +348,52 @@ public class Quotes {
 
     /** 첨부가 없는 회신을 읽지 않던 때(#328) 작업 없이 멈춘 견적을 등록한다. 같은 견적은 eventId가 같아 한 번만 등록된다. */
     // shortcut: 뜰 때마다 본다, 멈춘 견적이 없는 것을 확인하면 지운다
-    @Transactional
     public void enqueueUnreadMails() {
-        record Unread(UUID quoteId, UUID mailMessageId, UUID lineId) {}
-        // 견적을 바꾸는 다른 처리와 같은 순서로 품목행을 먼저 잠근다.
-        jdbc
-                .sql(
+        // 잠금을 잡고 저장소를 기다리지 않게 원문을 먼저 읽고, 견적마다 다시 확인하며 등록한다.
+        unreadMails(null, "").stream()
+                .filter(u ->
+                        isMailOnly(loadSource(u.quoteId(), support.tenantId()))
+                                && hasBody(u.mailMessageId()))
+                .forEach(u ->
+                        tx.executeWithoutResult(status ->
+                                // 견적을 바꾸는 다른 처리와 같은 순서로 품목행을 먼저 잠근다.
+                                unreadMails(u.quoteId(), " FOR UPDATE OF l, q")
+                                        .forEach(locked ->
+                                                enqueueExtract(
+                                                        "MAIL_RECEIVED",
+                                                        locked.quoteId().toString(),
+                                                        locked.quoteId(),
+                                                        null,
+                                                        locked.lineId(),
+                                                        "SYSTEM"))));
+    }
+
+    private record Unread(UUID quoteId, UUID mailMessageId, UUID lineId) {}
+
+    private List<Unread> unreadMails(UUID quoteId, String lock) {
+        return jdbc.sql(
                         """
                         SELECT q.quote_id, q.mail_message_id, l.purchase_request_line_id AS line_id
                         FROM venfit.quote q
                         JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = q.rfq_vendor_id
                         JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
                         JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = r.purchase_request_line_id
-                        WHERE q.tenant_id = ? AND q.status = 'REVIEWING' AND q.convert_status = 'CONVERTED' AND q.raw_doc_id IS NULL
+                        WHERE q.tenant_id = :tenant AND q.status = 'REVIEWING' AND q.convert_status = 'CONVERTED' AND q.raw_doc_id IS NULL
+                          AND (CAST(:quoteId AS uuid) IS NULL OR q.quote_id = :quoteId)
                           AND l.closed_at IS NULL
                           AND NOT EXISTS (SELECT 1 FROM venfit.task_run t WHERE t.tenant_id = q.tenant_id AND t.task = 'QUOTE_EXTRACT'
-                                          AND t.payload ->> 'quoteId' = q.quote_id::text)
-                        ORDER BY l.purchase_request_line_id, q.quote_id
-                        FOR UPDATE OF l, q\
-                        """)
-                .param(support.tenantId())
+                                          AND t.payload ->> 'quoteId' = q.quote_id::text)\
+                        """
+                                + lock)
+                .param("tenant", support.tenantId())
+                .param("quoteId", quoteId)
                 .query(Unread.class)
-                .list()
-                .stream()
-                .filter(u -> hasBody(u.mailMessageId()))
-                .forEach(u ->
-                        enqueueExtract(
-                                "MAIL_RECEIVED",
-                                u.quoteId().toString(),
-                                u.quoteId(),
-                                null,
-                                u.lineId(),
-                                "SYSTEM"));
+                .list();
     }
 
-    /** 원문을 지금 읽지 못하면 회신 연결을 막지 않고 작업으로 등록한다. 작업이 다시 시도하고, 끝내 못 읽으면 담당자에게 넘긴다. */
     private boolean hasBody(UUID mailMessageId) {
         MailTexts mailTexts = mailTextsProvider.getIfAvailable();
-        if (mailTexts == null) {
-            return false;
-        }
-        try {
-            String body = mailTexts.body(mailMessageId);
-            return body != null && !body.isBlank();
-        } catch (RuntimeException e) {
-            log.warn(
-                    "회신 본문을 읽지 못함 mail_message_id={} error={}",
-                    mailMessageId,
-                    e.getClass().getSimpleName());
-            return true;
-        }
+        return mailTexts != null && Replies.hasBody(mailMessageId, mailTexts::body);
     }
 
     private void enqueueExtract(

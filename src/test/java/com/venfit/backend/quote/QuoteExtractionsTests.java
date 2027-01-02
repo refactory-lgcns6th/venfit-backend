@@ -487,13 +487,13 @@ class QuoteExtractionsTests {
                 .update();
 
         var extractions = with(NO_PDF);
-        extractions.enqueueUnreadMails();
-        extractions.enqueueUnreadMails();
+        quotes.enqueueUnreadMails();
+        quotes.enqueueUnreadMails();
 
         assertThat(extractTasks()).isEqualTo(1);
         assertThat(extractions.runNext()).isTrue();
         assertThat(state(stuck)).isEqualTo("VALID/CONVERTED DONE/1");
-        extractions.enqueueUnreadMails();
+        quotes.enqueueUnreadMails();
         assertThat(extractTasks()).isEqualTo(1);
     }
 

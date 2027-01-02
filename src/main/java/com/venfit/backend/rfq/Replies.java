@@ -15,6 +15,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -30,6 +33,10 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @Service
 public class Replies {
+
+    private static final Logger log = LoggerFactory.getLogger(Replies.class);
+
+    private static final List<String> QUOTE_TYPES = List.of("QUOTE", "SUPPLEMENT", "REVISED_QUOTE");
 
     private static final int MAX_TEXT = 20_000;
 
@@ -222,14 +229,25 @@ public class Replies {
     LinkedView link(UUID mailMessageId, LinkRequest request) {
         String buyer = lines.buyer();
         var readable = collector.readable(mailMessageId);
-        return tx.execute(status -> link(mailMessageId, request, buyer, readable));
+        Received mail =
+                visible("AND m.mail_message_id = :id", Map.of("id", mailMessageId), readable)
+                        .stream()
+                        .findFirst()
+                        .orElseThrow(RfqLines::notFound);
+        // 분류(T-31)처럼 잠금을 잡기 전에 원문을 읽는다.
+        boolean hasBody =
+                QUOTE_TYPES.contains(request.replyType())
+                        && attachments(mail.attachments()).stream().noneMatch(Attachment::allowed)
+                        && hasBody(mailMessageId, this::bodyText);
+        return tx.execute(status -> link(mailMessageId, request, buyer, readable, hasBody));
     }
 
     private LinkedView link(
-            UUID mailMessageId, LinkRequest request, String buyer, List<String> readable) {
-        visible("AND m.mail_message_id = :id", Map.of("id", mailMessageId), readable).stream()
-                .findFirst()
-                .orElseThrow(RfqLines::notFound);
+            UUID mailMessageId,
+            LinkRequest request,
+            String buyer,
+            List<String> readable,
+            boolean hasBody) {
         collector.lockMailbox();
         // 기다리는 동안 다른 담당자가 연결했으면 더는 보이지 않는다.
         Received mail =
@@ -280,7 +298,7 @@ public class Replies {
         vendors.forEach(
                 v -> lines.requireOpen(lines.get(v.purchaseRequestLineId()), v.rfqVendorId()));
         collector.link(mailMessageId, vendors, buyer);
-        classified(mailMessageId, request.replyType());
+        classified(mailMessageId, request.replyType(), hasBody);
         return new LinkedView(mailMessageId, ids, "LINKED");
     }
 
@@ -478,6 +496,20 @@ public class Replies {
                 .text();
     }
 
+    /** 원문을 지금 읽지 못하면 있는 것으로 본다. 회신 연결을 막지 않고, 추출 작업이 다시 시도해 끝내 못 읽으면 담당자에게 넘긴다. */
+    public static boolean hasBody(UUID mailMessageId, Function<UUID, String> reader) {
+        try {
+            String body = reader.apply(mailMessageId);
+            return body != null && !body.isBlank();
+        } catch (RuntimeException e) {
+            log.warn(
+                    "회신 본문을 읽지 못함 mail_message_id={} error={}",
+                    mailMessageId,
+                    e.getClass().getSimpleName());
+            return true;
+        }
+    }
+
     /** T-15. 이 견적요청에 연결된 회신만 준다. 저장소에서 원문을 읽는 동안 DB 연결을 잡지 않게 트랜잭션을 열지 않는다. */
     List<ToolReply> forAgent(
             UUID headerLineId, UUID rfqId, UUID rfqVendorId, OffsetDateTime since) {
@@ -534,11 +566,13 @@ public class Replies {
         // 저장소가 느려도 잠금을 쥐고 기다리지 않게 원문을 먼저 읽는다. 받은 원문은 바뀌지 않는다.
         // shortcut: 허용된 PDF나 본문의 낱말로 QUOTE와 OTHER만 가른다. 분류 주체가 정해지면 나머지 종류까지 그 결과를 쓴다.
         boolean pdf = attachments(mail.attachments()).stream().anyMatch(Attachment::allowed);
-        String type = pdf || quoteWords(bodyText(mailMessageId)) ? "QUOTE" : "OTHER";
-        return tx.execute(t -> classify(headerLineId, mailMessageId, type));
+        String body = pdf ? "" : bodyText(mailMessageId);
+        String type = pdf || quoteWords(body) ? "QUOTE" : "OTHER";
+        return tx.execute(t -> classify(headerLineId, mailMessageId, type, !body.isBlank()));
     }
 
-    private Classified classify(UUID headerLineId, UUID mailMessageId, String type) {
+    private Classified classify(
+            UUID headerLineId, UUID mailMessageId, String type, boolean hasBody) {
         // 연결(U-062)·선정과 같은 순서로 메일함 → 품목행 → 메일을 잠근다. 회신 하나가 여러 품목행에 연결될 수 있다.
         collector.lockMailbox();
         linkedLines(headerLineId, mailMessageId).forEach(lines::lock);
@@ -546,7 +580,7 @@ public class Replies {
         if (mail.replyType() != null) {
             return new Classified(mailMessageId, mail.replyType());
         }
-        classified(mailMessageId, type);
+        classified(mailMessageId, type, hasBody);
         return new Classified(mailMessageId, type);
     }
 
@@ -588,13 +622,13 @@ public class Replies {
     }
 
     /** 견적은 견적 쪽으로 넘기고, 질문은 연결된 업체에 담당자 답변이 필요하다고 표시한다. */
-    private void classified(UUID mailMessageId, String type) {
+    private void classified(UUID mailMessageId, String type, boolean hasBody) {
         jdbc.sql(
                         "UPDATE venfit.mail_message SET reply_type = ?, updated_at = now() WHERE mail_message_id = ?")
                 .params(type, mailMessageId)
                 .update();
-        if (List.of("QUOTE", "SUPPLEMENT", "REVISED_QUOTE").contains(type)) {
-            events.publishEvent(new QuoteReplyClassified(mailMessageId));
+        if (QUOTE_TYPES.contains(type)) {
+            events.publishEvent(new QuoteReplyClassified(mailMessageId, hasBody));
         } else if ("QUESTION".equals(type)) {
             jdbc.sql(
                             """

@@ -67,9 +67,16 @@ class QuoteExtractions {
             String traceId,
             int attemptCount) {}
 
+    /** 원문을 읽는 동안 서버가 요청을 받기 시작하는 것을 늦추지 않게 따로 돌린다. */
     @EventListener(ApplicationReadyEvent.class)
     void enqueueUnreadMails() {
-        quotes.enqueueUnreadMails();
+        executor.execute(() -> {
+            try {
+                quotes.enqueueUnreadMails();
+            } catch (RuntimeException e) {
+                log.error("읽지 않은 본문 견적 등록 실패 error={}", e.getClass().getSimpleName());
+            }
+        });
     }
 
     /** 변환이 몇 분 걸릴 수 있어, 하나뿐인 예약 스레드를 막지 않게 따로 돌린다. */

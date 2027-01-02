@@ -20,7 +20,7 @@ class QuoteReplies implements MailTexts {
 
     @EventListener
     void open(QuoteReplyClassified reply) {
-        quotes.open(reply.mailMessageId());
+        quotes.open(reply.mailMessageId(), reply.hasBody());
     }
 
     @Override

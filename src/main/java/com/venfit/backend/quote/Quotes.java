@@ -65,21 +65,25 @@ public class Quotes {
     private static final String FOREIGN_CURRENCY_TOKEN =
             "(?<![a-z0-9_-])"
                     + FOREIGN_CURRENCY_CODE
-                    + "(?![a-z0-9_-])|£|파운드(?!\\h*\\(\\h*lbs?\\b)";
+                    + "(?![a-z0-9_-])"
+                    + "|[\\p{Sc}&&[^₩￦]]|파운드(?!\\h*\\(?\\h*lbs?\\b)|루피|바트|링깃|페소|리라|프랑|루블|베트남\\h*동"
+                    + "|(?:호주|캐나다|싱가포르|미국|홍콩)\\h*달러|영국\\h*파운드";
+    // PDF 변환본의 표 구분자와 괄호는 금액과 통화 사이에 남을 수 있다.
+    private static final String CURRENCY_GAP = "[\\h|*:：()]*";
     private static final Pattern FOREIGN_AMOUNT_PREFIX =
-            Pattern.compile("(?i)(?:" + FOREIGN_CURRENCY_TOKEN + ")\\h*$");
+            Pattern.compile("(?i)(?:" + FOREIGN_CURRENCY_TOKEN + ")" + CURRENCY_GAP + "$");
     private static final Pattern FOREIGN_AMOUNT_SUFFIX =
-            Pattern.compile(
-                    "(?i)\\h*(?:(?:"
-                            + FOREIGN_CURRENCY_TOKEN
-                            + ")|\\(\\h*"
-                            + FOREIGN_CURRENCY_CODE
-                            + "\\h*\\))");
+            Pattern.compile("(?i)" + CURRENCY_GAP + "(?:" + FOREIGN_CURRENCY_TOKEN + ")");
     private static final Pattern FOREIGN_CURRENCY_DECLARATION =
             Pattern.compile(
-                    "(?im)(?:^\\h*|\\(\\h*)(?:통화|currency|금액\\h*단위|(?:amount|price)\\h+unit)\\h*[:：]\\h*(?:"
+                    "(?im)(?:^[\\h|*•-]*|\\(\\h*|\\|\\h*)(?:(?:결제\\h*)?통화|(?:quote\\h+)?currency|(?:금액\\h*)?단위|(?:amount|price)\\h+unit|금액|합계|total)"
+                            + "[\\h*]*(?:[:：|(])"
+                            + CURRENCY_GAP
+                            + "(?:"
                             + FOREIGN_CURRENCY_TOKEN
                             + ")");
+    private static final Pattern WON_PREFIX = Pattern.compile("(?i)(?:[₩￦]|\\bKRW)\\h*$");
+    private static final Pattern WON_SUFFIX = Pattern.compile("(?i)\\h*(?:원|KRW\\b)");
     private static final Pattern WON_UNIT =
             Pattern.compile("(?:단위\\s*[:：]?|\\()\\s*(?:천|만|백만|억)\\s*원");
     private static final Pattern SCALED = Pattern.compile("\\s*(?:[천백만억]|[KkMm](?![A-Za-z]))");
@@ -3025,12 +3029,10 @@ public class Quotes {
 
     /** 원문에서 그 금액이 적힌 줄을 보고 원화 금액인지 확인한다. 외화, 천원·만원 단위, 0원, 단가만 적힌 줄은 받지 않는다. */
     private static boolean isWon(String name, BigDecimal value, Field field, String source) {
-        if (value == null
-                || value.signum() <= 0
-                || WON_UNIT.matcher(source).find()
-                || FOREIGN_CURRENCY_DECLARATION.matcher(source).find()) {
+        if (value == null || value.signum() <= 0 || WON_UNIT.matcher(source).find()) {
             return false;
         }
+        boolean foreignDocument = FOREIGN_CURRENCY_DECLARATION.matcher(source).find();
         boolean isFinal = "finalAmount".equals(name);
         if (isFinal && value.stripTrailingZeros().scale() > 0) {
             return false;
@@ -3055,9 +3057,13 @@ public class Quotes {
                 }
                 String before = line.substring(0, m.start());
                 String after = line.substring(m.end());
-                if (FOREIGN_AMOUNT_PREFIX.matcher(before).find()
-                        || FOREIGN_AMOUNT_SUFFIX.matcher(after).lookingAt()
-                        || SCALED.matcher(after).lookingAt()) {
+                boolean explicitWon =
+                        WON_PREFIX.matcher(before).find() || WON_SUFFIX.matcher(after).lookingAt();
+                if (SCALED.matcher(after).lookingAt()
+                        || !explicitWon
+                                && (foreignDocument
+                                        || FOREIGN_AMOUNT_PREFIX.matcher(before).find()
+                                        || FOREIGN_AMOUNT_SUFFIX.matcher(after).lookingAt())) {
                     return false;
                 }
                 if (labelledAsUnitPrice(before)) {

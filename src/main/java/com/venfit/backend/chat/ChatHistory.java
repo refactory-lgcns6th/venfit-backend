@@ -1,11 +1,13 @@
 package com.venfit.backend.chat;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonRawValue;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Page;
+import com.venfit.backend.purchase.PurchaseRequestDetails;
 import com.venfit.backend.rfq.RfqLines;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -24,7 +26,7 @@ import org.springframework.util.StringUtils;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
-/** U-003 과거 대화 목록과 U-004 상세. 읽기만 하며 대화의 활동 시각도 바꾸지 않는다. */
+/** U-003 과거 대화 목록, U-004 상세, U-005 이어쓰기. 읽기만 하며 대화의 활동 시각도 바꾸지 않는다. */
 @Service
 class ChatHistory {
 
@@ -39,10 +41,13 @@ class ChatHistory {
                   WHERE l.purchase_request_line_id = c.purchase_request_line_id AND p.tenant_id = c.tenant_id AND p.buyer_emp_no = :emp))
             """;
 
-    /** 대화 c와 이어진 업무. 본문에 적힌 번호로는 잇지 않는다. 품목행이 아직 없는 구매요청도 한 줄이다. */
+    /**
+     * 대화 c와 이어진 업무. 본문에 적힌 번호로는 잇지 않는다. 품목행이 아직 없는 구매요청도 한 줄이다. 채팅만 하면 생기는 빈 초안(empty)은 진행 중인 업무가
+     * 아니다.
+     */
     private static final String WORK =
             """
-            SELECT p.erp_pr_no, p.status IN ('SUBMITTING', 'RESULT_WAIT') AS submitted, p.created_at, l.purchase_request_line_id, l.line_no, l.erp_item_code, l.item_name,
+            SELECT p.purchase_request_id, p.status, p.status = 'DRAFTING' AND l.purchase_request_line_id IS NULL AS empty, p.erp_pr_no, p.status IN ('SUBMITTING', 'RESULT_WAIT') AS submitted, p.created_at, l.purchase_request_line_id, l.line_no, l.erp_item_code, l.item_name,
                    COALESCE(l.closed_reason, l.line_status) AS line_status,
                    p.status IN ('CANCELLED', 'DELETED') OR l.closed_at IS NOT NULL AS ended,
                    EXISTS (SELECT 1 FROM venfit.draft d WHERE d.purchase_request_line_id = l.purchase_request_line_id
@@ -61,10 +66,11 @@ class ChatHistory {
 
     private static final String SUMMARY =
             """
-            SELECT c.conversation_id, c.active_at, c.status, c.expired, s.*
+            SELECT c.conversation_id, c.active_at, c.status, c.expired, c.purchase_request_line_id AS line_id, s.*
             FROM found c CROSS JOIN LATERAL (
                 SELECT COALESCE(bool_and(w.ended), false) AS ended,
-                       COALESCE(bool_or(NOT w.ended AND NOT w.transferred), false) AS active,
+                       COALESCE(array_agg(DISTINCT w.purchase_request_id) FILTER (WHERE w.active), '{}') AS active_requests,
+                       max(w.status) FILTER (WHERE w.active) AS active_status,
                        CASE WHEN count(w.erp_pr_no) > 0 THEN 'LINKED'
                             WHEN COALESCE(bool_or(w.submitted), false) OR c.channel = 'BUYER' AND c.purchase_request_line_id IS NULL THEN 'UNVERIFIED'
                             WHEN count(w.purchase_request_line_id) > 0 AND count(w.erp_item_code) = 0 THEN 'ITEM_UNIDENTIFIED'
@@ -72,19 +78,21 @@ class ChatHistory {
                        COALESCE(array_agg(DISTINCT w.erp_pr_no) FILTER (WHERE w.erp_pr_no IS NOT NULL), '{}') AS pr_nos,
                        COALESCE(jsonb_agg(jsonb_build_object('itemCode', w.erp_item_code, 'itemName', w.item_name) ORDER BY w.created_at, w.line_no)
                            FILTER (WHERE w.item_name IS NOT NULL), '[]')::text AS items
-                FROM (\
+                FROM (SELECT k.*, NOT k.empty AND NOT k.ended AND NOT k.transferred AS active FROM (\
             """
                     + WORK
-                    + ") w) s ORDER BY c.active_at DESC, c.conversation_id DESC";
+                    + ") k) w) s ORDER BY c.active_at DESC, c.conversation_id DESC";
 
     private final Access access;
     private final JdbcClient jdbc;
     private final JsonMapper json;
+    private final PurchaseRequestDetails requests;
 
-    ChatHistory(Access access, JdbcClient jdbc, JsonMapper json) {
+    ChatHistory(Access access, JdbcClient jdbc, JsonMapper json, PurchaseRequestDetails requests) {
         this.access = access;
         this.jdbc = jdbc;
         this.json = json;
+        this.requests = requests;
     }
 
     enum LinkStatus {
@@ -126,10 +134,33 @@ class ChatHistory {
             List<LineStatus> currentStatus,
             boolean resumable) {}
 
+    /**
+     * taskRunId는 이 대화의 가장 최근 채팅 실행이다. stage는 등록 전이면 구매요청 status, 등록 뒤면 U-021의 stage이며 담당자의 품목별 대화면
+     * 그 품목행의 것이다. 진행 중인 구매요청이 여럿이면 어느 것인지 정할 수 없어 stage는 null이고 purchaseRequestId는 없다.
+     */
+    record Resumed(
+            UUID conversationId,
+            UUID taskRunId,
+            String stage,
+            @JsonInclude(JsonInclude.Include.NON_NULL) UUID purchaseRequestId) {}
+
     /** 검색 조건. from과 to는 마지막 활동 시각의 한국 날짜이며 그날을 포함한다. */
     record Filter(String itemCode, String itemName, String prNo, LocalDate from, LocalDate to) {}
 
-    private record Found(Summary summary, boolean ended, boolean expired) {}
+    /** activeRequests는 진행 중인 구매요청이고, activeStatus는 그것이 하나일 때만 뜻이 있다. lineId는 담당자의 품목별 대화에만 있다. */
+    private record Found(
+            Summary summary,
+            boolean ended,
+            boolean expired,
+            List<UUID> activeRequests,
+            String activeStatus,
+            UUID lineId) {
+
+        /** 메시지를 더 보낼 수 있고 진행 중인 업무가 있다. */
+        boolean resumable() {
+            return summary.hasActiveWork() && !summary.isReadOnly();
+        }
+    }
 
     private record Cursor(OffsetDateTime activeAt, UUID id) {
 
@@ -195,15 +226,7 @@ class ChatHistory {
 
     /** U-004. 대화는 저장된 그대로, 품목행 상태는 지금 값을 준다. */
     Detail detail(UUID conversationId) {
-        Found found =
-                find(access.currentUser(), "WHERE c.conversation_id = :id")
-                        .param("id", conversationId)
-                        .query((rs, i) -> found(rs))
-                        .optional()
-                        .orElseThrow(RfqLines::notFound);
-        if (found.expired()) {
-            throw new ApiException(ErrorCode.RETENTION_EXPIRED, "보존 기간이 지나 대화 내용을 볼 수 없습니다.");
-        }
+        Found found = mine(conversationId);
         var messages =
                 jdbc.sql(
                                 """
@@ -226,7 +249,6 @@ class ChatHistory {
                 !summary.isReadOnly()
                         ? null
                         : found.ended() ? "끝났거나 삭제된 업무의 대화입니다." : "끝난 대화입니다. 새 대화를 시작해 주세요.";
-        // shortcut: 이어쓰기 API(U-005)가 없어 언제나 false다, U-005를 만들 때 같은 조건으로 바꾼다
         return new Detail(
                 conversationId,
                 summary.isReadOnly(),
@@ -234,7 +256,56 @@ class ChatHistory {
                 summary.linkStatus(),
                 messages,
                 lines,
-                false);
+                found.resumable());
+    }
+
+    /** U-005. 이어 쓸 수 있는지 확인만 한다. 업무는 사용자가 다음 메시지를 보낼 때 이어진다. */
+    Resumed resume(UUID conversationId) {
+        Found found = mine(conversationId);
+        if (!found.resumable()) {
+            throw new ApiException(ErrorCode.NOT_RESUMABLE, "이어 쓸 진행 중인 업무가 없습니다.");
+        }
+        UUID taskRunId =
+                jdbc.sql(
+                                """
+                                SELECT t.task_run_id FROM venfit.task_run t JOIN venfit.chat_message m ON m.chat_message_id = t.chat_message_id
+                                WHERE m.tenant_id = ? AND m.conversation_id = ? AND t.task = 'CHAT'
+                                ORDER BY t.started_at DESC NULLS LAST, t.task_run_id LIMIT 1\
+                                """)
+                        .params(access.tenantId(), conversationId)
+                        .query(UUID.class)
+                        .optional()
+                        .orElse(null);
+        boolean one = found.activeRequests().size() == 1;
+        return new Resumed(
+                conversationId,
+                taskRunId,
+                one ? stage(found) : null,
+                one ? found.activeRequests().getFirst() : null);
+    }
+
+    private String stage(Found found) {
+        if (!"REGISTERED".equals(found.activeStatus())) {
+            return found.activeStatus();
+        }
+        var stage =
+                found.lineId() == null
+                        ? requests.requestStage(found.activeRequests().getFirst())
+                        : requests.stage(found.lineId());
+        return stage == null ? null : stage.name();
+    }
+
+    private Found mine(UUID conversationId) {
+        Found found =
+                find(access.currentUser(), "WHERE c.conversation_id = :id")
+                        .param("id", conversationId)
+                        .query((rs, i) -> found(rs))
+                        .optional()
+                        .orElseThrow(RfqLines::notFound);
+        if (found.expired()) {
+            throw new ApiException(ErrorCode.RETENTION_EXPIRED, "보존 기간이 지나 대화 내용을 볼 수 없습니다.");
+        }
+        return found;
     }
 
     /** where는 user 본인의 대화 c에 더하는 조건이다. */
@@ -269,6 +340,7 @@ class ChatHistory {
     private Found found(ResultSet rs) throws SQLException {
         boolean ended = rs.getBoolean("ended");
         boolean expired = rs.getBoolean("expired");
+        var active = List.of((UUID[]) rs.getArray("active_requests").getArray());
         return new Found(
                 new Summary(
                         rs.getObject("conversation_id", UUID.class),
@@ -277,9 +349,12 @@ class ChatHistory {
                         LinkStatus.valueOf(rs.getString("link_status")),
                         List.of((String[]) rs.getArray("pr_nos").getArray()),
                         json.readValue(rs.getString("items"), ITEMS).stream().distinct().toList(),
-                        rs.getBoolean("active")),
+                        !active.isEmpty()),
                 ended,
-                expired);
+                expired,
+                active,
+                rs.getString("active_status"),
+                rs.getObject("line_id", UUID.class));
     }
 
     private static String text(String field, String value) {

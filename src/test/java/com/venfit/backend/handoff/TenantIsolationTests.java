@@ -511,7 +511,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
     }
 
     /**
-     * 주소나 본문으로 ID를 받는 API. 업체 상세(U-047)는 공통 업체라 404가 아니어서 따로 본다. 실행 종료(T-34)는 도구를 열기 전에 막혀
+     * 주소나 본문으로 ID를 받는 API. 업체 상세(U-047)는 공통 업체라 404가 아니어서 따로 본다. 실행 도구(T-24·T-34)는 도구를 열기 전에 막혀
      * ToolAccessTests가 본다.
      */
     Map<String, Reply> callWithIds() {
@@ -521,6 +521,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
             if ((path.contains("{") || method != HttpMethod.GET && !NO_ID.contains(api))
                     && !path.equals("/api/v1/vendors/{vendorId}")
                     && !api.equals("POST /tools/v1/runs/{taskRunId}/finish")
+                    && !api.equals("GET /tools/v1/runs/{taskRunId}/budget")
                     && !shared().contains(api)) {
                 prepare();
                 replies.put(api, callApi(method, path));

@@ -468,6 +468,7 @@ class ToolAccessTests {
         assertThat(open)
                 .containsExactlyInAnyOrderEntriesOf(
                         Map.ofEntries(
+                                Map.entry("[GET] [/tools/v1/runs/{taskRunId}/budget]", MODEL_TASKS),
                                 Map.entry(
                                         "[POST] [/tools/v1/runs/{taskRunId}/finish]",
                                         List.of(
@@ -596,6 +597,87 @@ class ToolAccessTests {
                                         .contentType("application/json")
                                         .content("{}")))
                 .andExpect(status().is(status));
+    }
+
+    static final List<String> MODEL_TASKS =
+            List.of("VENDOR_RECOMMEND", "REMINDER_DRAFT", "QUOTE_COMPARE", "QUOTE_EXTRACT");
+
+    /** T-24는 모델을 부르는 실행이면 채팅 종류나 작업과 관계없이 쓰지만, 대상 확인은 그대로 한다. */
+    @Test
+    void everyRunThatCallsAModelChecksItsBudget() throws Exception {
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.app_config (config_key, tenant_id, value) VALUES ('limits', '00000000-0000-4000-8000-0000000000c1',
+                          '{"perModel": {"m": {"calls": 5, "tokens": 100, "costUsd": "1"}}, "totalCostUsd": "1", "recommendationTimeSec": 900, "concurrentCalls": 3, "maxInputTokensPerCall": 100, "metadataCalls": 3}')
+                        ON CONFLICT (config_key) DO UPDATE SET value = EXCLUDED.value
+                        """)
+                .update();
+        try {
+            UUID differentRequest = otherRequest();
+            UUID work = run("RUNNING", "P20101", LINE, "USER_ACTION", "RFQ_DRAFT");
+            budget(work, "quotation", "X-Pr-Line-Id", LINE)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.remaining.calls").value(5))
+                    .andExpect(jsonPath("$.data.metadataCalls.purchaseRequestLineId").value(LINE));
+            refused(budget(work, "quotation"), 422, "VALIDATION_FAILED");
+            refused(budget(work, "negotiation", "X-Pr-Line-Id", LINE), 403, "ACTION_NOT_ALLOWED");
+            refused(
+                    budget(work, "quotation", "X-Pr-Line-Id", LINE, "X-Pr-Id", differentRequest),
+                    404,
+                    "NOT_FOUND");
+            budget(
+                            run("RUNNING", "SYSTEM", LINE, "MAIL_RECEIVED", "QUOTE_EXTRACT"),
+                            "event",
+                            "X-Pr-Line-Id",
+                            LINE)
+                    .andExpect(status().isOk());
+
+            // 품목별 대화는 실행이 아닌 대화에만 품목행이 연결된다.
+            UUID buyerChat = chat("BUYER", null, LINE, "P20101");
+            jdbc.sql(
+                            """
+                            INSERT INTO venfit.llm_usage (tenant_id, task_run_id, purchase_request_id, judgment_name, agent, model_id, model_tier, model_policy_version, region, prompt_version, input_hash, status, estimated_cost_usd)
+                            SELECT tenant_id, task_run_id, ?::uuid, 'comparison', 'quotation', 'm', 'MID', 1, 'local', '1', 'x', 'STARTED', 0.10
+                            FROM venfit.task_run WHERE task_run_id = ?
+                            """)
+                    .params(REQUEST, work)
+                    .update();
+            budget(buyerChat, "buyer")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.remaining.calls").value(4))
+                    .andExpect(jsonPath("$.data.metadataCalls.purchaseRequestLineId").value(LINE));
+            refused(budget(buyerChat, "buyer", "X-Pr-Id", differentRequest), 404, "NOT_FOUND");
+            refused(
+                    budget(buyerChat, "buyer", "X-Pr-Line-Id", UUID.randomUUID()),
+                    404,
+                    "NOT_FOUND");
+
+            requesterLogin("REQUESTER");
+            UUID chat = chat("REQUESTER", null, null);
+            budget(chat, "intake").andExpect(status().isOk());
+            budget(chat, "requester", "X-Pr-Id", REQUEST).andExpect(status().isOk());
+            refused(budget(chat("BUYER", null, null), "buyer"), 404, "NOT_FOUND");
+            jdbc.sql("UPDATE venfit.purchase_request SET requester_emp_no = 'M99999'").update();
+            refused(budget(chat, "requester", "X-Pr-Id", REQUEST), 404, "NOT_FOUND");
+
+            requesterLogin("BUYER");
+            budget(chat("BUYER", null, null), "buyer").andExpect(status().isOk());
+            refused(budget(chat, "requester"), 404, "NOT_FOUND");
+        } finally {
+            jdbc.sql("DELETE FROM venfit.app_config WHERE config_key = 'limits'").update();
+        }
+    }
+
+    private ResultActions budget(UUID run, String agent, Object... headers) throws Exception {
+        var request =
+                get("/tools/v1/runs/" + run + "/budget")
+                        .header("Authorization", "Bearer agent-token")
+                        .header("X-Run-Id", run)
+                        .header("X-Agent-Id", agent);
+        for (int i = 0; i < headers.length; i += 2) {
+            request.header((String) headers[i], headers[i + 1]);
+        }
+        return mvc.perform(onToolPort(request));
     }
 
     @Test

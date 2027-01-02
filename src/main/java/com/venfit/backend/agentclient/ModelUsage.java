@@ -5,13 +5,16 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.common.ToolRun;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
@@ -20,6 +23,10 @@ import tools.jackson.databind.json.JsonMapper;
 /** 구매요청별 모델 사용량과 한도. */
 @Service
 class ModelUsage {
+
+    /** 추천 누적 시간(recommendationTimeSec)에 넣는 작업. */
+    private static final Set<String> RECOMMENDATIONS =
+            Set.of("VENDOR_RECOMMEND", "RECOMMEND_MORE", "RECOMMEND_RERUN", "EVIDENCE_COLLECT");
 
     /** 한 호출의 누적 토큰. 캐시분은 input_tokens에 들어 있지 않다. */
     private static final String INPUT =
@@ -36,6 +43,16 @@ class ModelUsage {
         this.access = access;
         this.json = json;
     }
+
+    record Budget(
+            Remaining remaining, List<ModelRemaining> perModel, MetadataCalls metadataCalls) {}
+
+    record Remaining(long calls, long tokens, BigDecimal costUsd, long timeSec) {}
+
+    record ModelRemaining(String modelId, long calls, long tokens, BigDecimal costUsd) {}
+
+    // T-10은 설정 유무와 관계없이 품목행마다 세 번까지 허용한다.
+    private static final long METADATA_LIMIT = 3;
 
     record MetadataCalls(UUID purchaseRequestLineId, int used, Long limit) {}
 
@@ -55,7 +72,19 @@ class ModelUsage {
             boolean stopped,
             @JsonInclude(JsonInclude.Include.NON_NULL) String stopReason) {}
 
+    private record Scope(UUID requestId, UUID lineId) {}
+
     private record ModelLimit(long calls, long tokens, BigDecimal costUsd) {}
+
+    private record Limits(
+            Map<String, ModelLimit> perModel,
+            BigDecimal totalCostUsd,
+            long recommendationTimeSec) {}
+
+    private record Used(String modelId, long calls, long tokens, BigDecimal costUsd) {
+
+        static final Used NONE = new Used(null, 0, 0, BigDecimal.ZERO);
+    }
 
     private record Call(
             String modelId,
@@ -67,6 +96,43 @@ class ModelUsage {
             OffsetDateTime at) {}
 
     private record Line(UUID purchaseRequestLineId, int used) {}
+
+    /** T-24 */
+    Budget budget(ToolRun run, UUID requestId, UUID lineId) {
+        Scope scope = scope(run, requestId, lineId);
+        Limits limits = limits();
+        Map<String, Used> used = used(run, scope);
+        List<ModelRemaining> models =
+                limits.perModel().entrySet().stream()
+                        .map(e -> {
+                            ModelLimit limit = e.getValue();
+                            Used now = used.getOrDefault(e.getKey(), Used.NONE);
+                            return new ModelRemaining(
+                                    e.getKey(),
+                                    Math.max(0, limit.calls() - now.calls()),
+                                    Math.max(0, limit.tokens() - now.tokens()),
+                                    limit.costUsd().subtract(now.costUsd()).max(BigDecimal.ZERO));
+                        })
+                        .toList();
+        MetadataCalls metadata =
+                scope.lineId() == null
+                        ? null
+                        : jdbc.sql(
+                                        "SELECT meta_agent_calls FROM venfit.purchase_request_line WHERE purchase_request_line_id = ? AND tenant_id = ?")
+                                .params(scope.lineId(), access.tenantId())
+                                .query(Integer.class)
+                                .optional()
+                                .map(n -> new MetadataCalls(scope.lineId(), n, METADATA_LIMIT))
+                                .orElse(null);
+        return new Budget(
+                new Remaining(
+                        models.stream().mapToLong(ModelRemaining::calls).min().orElse(0),
+                        models.stream().mapToLong(ModelRemaining::tokens).min().orElse(0),
+                        limits.totalCostUsd().subtract(total(used)).max(BigDecimal.ZERO),
+                        Math.max(0, limits.recommendationTimeSec() - recommendationSeconds(scope))),
+                models,
+                metadata);
+    }
 
     /** U-112 */
     Summary summary(UUID requestId) {
@@ -128,8 +194,6 @@ class ModelUsage {
                                 .map(ModelTotal::costUsd)
                                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                         : null;
-        // T-10은 설정 유무와 관계없이 품목행마다 세 번까지 허용한다.
-        long metadataLimit = 3;
         List<MetadataCalls> metadata =
                 jdbc
                         .sql(
@@ -140,7 +204,7 @@ class ModelUsage {
                         .stream()
                         .map(l ->
                                 new MetadataCalls(
-                                        l.purchaseRequestLineId(), l.used(), metadataLimit))
+                                        l.purchaseRequestLineId(), l.used(), METADATA_LIMIT))
                         .toList();
         String reason = stopReason(requestId);
         return new Summary(
@@ -208,6 +272,92 @@ class ModelUsage {
                 .orElse(null);
     }
 
+    /** 실행에 연결된 대상이 먼저다. 헤더의 대상은 도구 앞단이 확인했다. */
+    private Scope scope(ToolRun run, UUID requestId, UUID lineId) {
+        return jdbc.sql(
+                        """
+                        SELECT COALESCE(t.purchase_request_id, l.purchase_request_id, :request::uuid) AS request_id, l.purchase_request_line_id AS line_id
+                        FROM venfit.task_run t LEFT JOIN venfit.purchase_request_line l
+                          ON l.purchase_request_line_id = COALESCE(t.purchase_request_line_id, :line::uuid) AND l.tenant_id = t.tenant_id
+                        WHERE t.task_run_id = :run AND t.tenant_id = :tenant
+                        """)
+                .param("request", requestId)
+                .param("line", lineId)
+                .param("run", run.taskRunId())
+                .param("tenant", access.tenantId())
+                .query(Scope.class)
+                .single();
+    }
+
+    private Map<String, Used> used(ToolRun run, Scope scope) {
+        return jdbc
+                .sql(
+                        "SELECT u.model_id, count(*) AS calls, sum("
+                                + INPUT
+                                + " + COALESCE(u.output_tokens, 0))::bigint AS tokens, sum("
+                                + COST
+                                + ") AS cost_usd"
+                                + " FROM venfit.llm_usage u"
+                                + " WHERE u.tenant_id = :tenant AND u.status <> 'BLOCKED' AND "
+                                + (scope.requestId() == null
+                                        ? "u.task_run_id = :id AND u.purchase_request_id IS NULL"
+                                        : "u.purchase_request_id = :id")
+                                + " GROUP BY u.model_id")
+                .param("tenant", access.tenantId())
+                .param("id", scope.requestId() == null ? run.taskRunId() : scope.requestId())
+                .query(Used.class)
+                .list()
+                .stream()
+                .collect(Collectors.toMap(Used::modelId, u -> u));
+    }
+
+    private static BigDecimal total(Map<String, Used> used) {
+        return used.values().stream().map(Used::costUsd).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private long recommendationSeconds(Scope scope) {
+        if (scope.requestId() == null) {
+            return 0;
+        }
+        return jdbc.sql(
+                        """
+                        SELECT COALESCE(sum(
+                            COALESCE((t.payload ->> 'elapsedSeconds')::double precision, 0) +
+                            CASE WHEN t.started_at IS NOT NULL
+                                THEN GREATEST(0, extract(epoch FROM COALESCE(t.ended_at, now()) - t.started_at))
+                                ELSE 0 END), 0)::bigint
+                        FROM venfit.task_run t
+                        WHERE t.tenant_id = :tenant AND t.task IN (:tasks)
+                          AND (t.purchase_request_id = :request
+                               OR t.purchase_request_line_id IN (SELECT l.purchase_request_line_id FROM venfit.purchase_request_line l WHERE l.purchase_request_id = :request))
+                        """)
+                .param("tenant", access.tenantId())
+                .param("tasks", RECOMMENDATIONS)
+                .param("request", scope.requestId())
+                .query(Long.class)
+                .single();
+    }
+
+    /** 값이 빠졌거나 형식이 다르면 한도를 알 수 없으므로 막는다. 초기 시험값으로 대신하지 않는다. */
+    private Limits limits() {
+        JsonNode value = config();
+        Map<String, ModelLimit> perModel = perModel(value);
+        BigDecimal total = money(value.path("totalCostUsd"));
+        Long seconds = count(value.path("recommendationTimeSec"));
+        Long concurrent = count(value.path("concurrentCalls"));
+        Long maxInput = count(value.path("maxInputTokensPerCall"));
+        Long metadata = count(value.path("metadataCalls"));
+        if (perModel.isEmpty()
+                || total == null
+                || seconds == null
+                || concurrent == null
+                || maxInput == null
+                || metadata == null) {
+            throw unavailable();
+        }
+        return new Limits(perModel, total, seconds);
+    }
+
     private JsonNode config() {
         return jdbc.sql(
                         "SELECT value::text FROM venfit.app_config WHERE config_key = 'limits' AND tenant_id = ?")
@@ -244,6 +394,10 @@ class ModelUsage {
         return node.isString() && node.stringValue().matches("\\d{1,12}(\\.\\d{1,12})?")
                 ? new BigDecimal(node.stringValue())
                 : null;
+    }
+
+    private static ApiException unavailable() {
+        return new ApiException(ErrorCode.POLICY_UNAVAILABLE, "모델 사용 한도가 설정되지 않아 부를 수 없습니다.");
     }
 
     private static ApiException notFound() {

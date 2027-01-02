@@ -32,7 +32,9 @@ class TermResolutions {
     private static final int MAX_TEXT_LENGTH = 4000;
     private static final Set<String> EXPRESSION_TYPES =
             Set.of("category", "item", "spec_name", "spec_value");
+    // #20에서 색인 매핑 확정 시 함께 대조할 필드.
     static final String TERM_ID = "term_id";
+    static final String EXPRESSION_TYPE = "expression_type";
     static final String VECTOR = "vector";
 
     record Request(String text, String context, String expressionType, Integer limit) {}
@@ -110,8 +112,7 @@ class TermResolutions {
         if (vector == null || vector.length != embeddings.dimension()) {
             throw new ApiException(ErrorCode.EMBEDDING_MODEL_MISMATCH, "임베딩 차원이 일치하지 않습니다.");
         }
-        int fetchK = type == null ? limit : Math.min(limit * 4, 200);
-        Map<UUID, Double> scores = searchKnn(vector, fetchK);
+        Map<UUID, Double> scores = searchKnn(vector, limit, type);
         if (scores.isEmpty()) {
             return new Resolved(meta.bundleVersion(), List.of());
         }
@@ -133,23 +134,16 @@ class TermResolutions {
         return new Resolved(meta.bundleVersion(), candidates);
     }
 
-    private Map<UUID, Double> searchKnn(double[] vector, int k) {
-        Map<String, Object> query =
-                Map.of(
-                        "size",
-                        k,
-                        "knn",
-                        Map.of(
-                                "field",
-                                VECTOR,
-                                "query_vector",
-                                vector,
-                                "k",
-                                k,
-                                "num_candidates",
-                                Math.max(k * 4, 100)),
-                        "_source",
-                        List.of(TERM_ID));
+    private Map<UUID, Double> searchKnn(double[] vector, int k, String type) {
+        var knn = new HashMap<String, Object>();
+        knn.put("field", VECTOR);
+        knn.put("query_vector", vector);
+        knn.put("k", k);
+        knn.put("num_candidates", Math.max(k * 4, 100));
+        if (type != null) {
+            knn.put("filter", Map.of("term", Map.of(EXPRESSION_TYPE, type)));
+        }
+        var query = Map.of("size", k, "knn", knn, "_source", List.of(TERM_ID));
         String lines = "{}\n" + json.writeValueAsString(query) + "\n";
         JsonNode answer;
         try {
@@ -232,8 +226,8 @@ class TermResolutions {
             }
         }
         Long version = longValue(es, "bundle_version");
-        if (version == null) {
-            version = longValue(aurora, "bundle_version");
+        if (version == null || !version.equals(longValue(aurora, "bundle_version"))) {
+            throw unavailable("표현과 검색 색인의 판본을 확인할 수 없음");
         }
         String modelId = textValue(es, "model_id");
         if (modelId == null) {

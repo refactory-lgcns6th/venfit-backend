@@ -3,6 +3,9 @@ package com.venfit.backend.search;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -12,9 +15,11 @@ import com.venfit.backend.IntegrationTest;
 import com.venfit.backend.common.ToolCallers;
 import com.venfit.backend.common.ToolCallers.Agent;
 import com.venfit.backend.rfq.RfqApiTest;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -57,10 +62,11 @@ class TermResolveTests extends RfqApiTest {
         jdbc.sql(
                         """
                         INSERT INTO venfit.app_config (config_key, tenant_id, value)
-                        VALUES ('mirror/applied/elasticsearch', ?, '{"bundle_version": 47, "model_id": "amazon.titan-embed-text-v2:0", "dimension": 4}'::jsonb)
+                        VALUES ('mirror/applied/elasticsearch', ?, '{"bundle_version": 47, "model_id": "amazon.titan-embed-text-v2:0", "dimension": 4}'::jsonb),
+                               ('mirror/applied/aurora', ?, '{"bundle_version": 47}'::jsonb)
                         ON CONFLICT (config_key) DO UPDATE SET value = EXCLUDED.value\
                         """)
-                .param(TENANT)
+                .params(TENANT, TENANT)
                 .update();
     }
 
@@ -99,11 +105,37 @@ class TermResolveTests extends RfqApiTest {
                                 run,
                                 "recommendation",
                                 """
-                                {"text":"구경","expressionType":"spec_name"}
+                                {"text":"구경","expressionType":"spec_name","limit":1}
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.candidates.length()").value(1))
                 .andExpect(jsonPath("$.data.candidates[0].termId").value(TERM_SPEC.toString()));
+
+        var requests = ArgumentCaptor.forClass(byte[].class);
+        verify(search, times(2)).search(eq("venfit-term-embedding"), requests.capture());
+        var queries =
+                requests.getAllValues().stream()
+                        .map(bytes ->
+                                json.readTree(
+                                                new String(bytes, StandardCharsets.UTF_8)
+                                                        .split("\n")[1])
+                                        .path("knn"))
+                        .toList();
+        assertThat(queries.getFirst().has("filter")).isFalse();
+        assertThat(queries.getLast().at("/filter/term/expression_type").asString())
+                .isEqualTo("spec_name");
+        assertThat(queries.getLast().path("k").asInt()).isOne();
+    }
+
+    @Test
+    void rejectsMixedBundlesBeforeEmbedding() throws Exception {
+        jdbc.sql(
+                        "UPDATE venfit.app_config SET value = '{\"bundle_version\":48}' WHERE config_key = 'mirror/applied/aurora'")
+                .update();
+        mvc.perform(resolveCall(systemRun("QUOTE_EXTRACT"), "quotation", "{\"text\":\"밸브\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("SEARCH_UNAVAILABLE"));
+        verify(embeddings, never()).embed(any());
     }
 
     @Test

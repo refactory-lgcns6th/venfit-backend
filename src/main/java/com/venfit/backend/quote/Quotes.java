@@ -75,12 +75,17 @@ public class Quotes {
             Pattern.compile("(?i)(?:" + FOREIGN_CURRENCY_TOKEN + ")" + CURRENCY_GAP + "$");
     private static final Pattern FOREIGN_AMOUNT_SUFFIX =
             Pattern.compile("(?i)" + CURRENCY_GAP + "(?:" + FOREIGN_CURRENCY_TOKEN + ")");
+    private static final String DECLARATION_SEPARATOR =
+            "(?:"
+                    + CURRENCY_SEPARATOR
+                    + "*[:：=|][\\s\\p{Ps}\\p{Pe}|*_]*|"
+                    + CURRENCY_SEPARATOR
+                    + "+)";
     private static final Pattern FOREIGN_CURRENCY_DECLARATION =
             Pattern.compile(
-                    "(?im)(?:(?:통화|\\bcurrency)(?:\\h*(?:코드|code))?"
+                    "(?im)(?:(?:통화|\\bcurrency)(?:\\h*(?:코드|단위|code|unit))?"
                             + "|(?:^[\\h|*•-]*|[\\p{Ps}|]\\h*)(?:(?:금액\\h*)?단위|(?:amount|price)\\h+unit|금액|합계|total))"
-                            + CURRENCY_SEPARATOR
-                            + "+"
+                            + DECLARATION_SEPARATOR
                             + "(?:"
                             + FOREIGN_CURRENCY_TOKEN
                             + ")");

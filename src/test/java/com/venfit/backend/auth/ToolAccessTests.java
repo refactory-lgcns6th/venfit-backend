@@ -484,6 +484,9 @@ class ToolAccessTests {
                                         "[POST] [/tools/v1/vendors/candidates]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
+                                        "[POST] [/tools/v1/terms/resolve]",
+                                        List.of("VENDOR_RECOMMEND", "QUOTE_EXTRACT")),
+                                Map.entry(
                                         "[POST] [/tools/v1/graph/query]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(

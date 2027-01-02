@@ -11,6 +11,7 @@ import com.venfit.backend.quote.QuoteExtractor.Fields;
 import com.venfit.backend.quote.QuoteSupport.LineInfo;
 import com.venfit.backend.quote.QuoteSupport.Mismatch;
 import com.venfit.backend.rfq.Documents;
+import com.venfit.backend.rfq.Replies;
 import com.venfit.backend.rfq.ReplyCollector;
 import com.venfit.backend.rfq.RfqLines;
 import java.math.BigDecimal;
@@ -141,8 +142,14 @@ public class Quotes {
     }
 
     /** LINKED이고 QUOTE/SUPPLEMENT/REVISED_QUOTE인 회신마다 연결된 업체별로 quote 한 행을 만든다. */
-    @Transactional
     public UUID open(UUID mailMessageId) {
+        boolean hasBody = hasBody(mailMessageId);
+        return tx.execute(status -> open(mailMessageId, hasBody));
+    }
+
+    /** 부르는 쪽이 잠금을 쥐고 있을 수 있어 본문이 있는지는 미리 읽어 넘긴다. */
+    @Transactional
+    public UUID open(UUID mailMessageId, boolean hasBody) {
         UUID tenantId = support.tenantId();
         MailRow mail =
                 jdbc.sql(
@@ -342,7 +349,7 @@ public class Quotes {
             if (blocked) {
                 support.notifyValidation(created, tenantId);
             }
-            if (rawDocId != null) {
+            if (rawDocId != null || "CONVERTED".equals(convertStatus) && hasBody) {
                 enqueueExtract(
                         "MAIL_RECEIVED",
                         created.toString(),
@@ -356,6 +363,56 @@ public class Quotes {
             }
         }
         return firstQuoteId;
+    }
+
+    /** 첨부가 없는 회신을 읽지 않던 때(#328) 작업 없이 멈춘 견적을 등록한다. 같은 견적은 eventId가 같아 한 번만 등록된다. */
+    // shortcut: 뜰 때마다 본다, 멈춘 견적이 없는 것을 확인하면 지운다
+    public void enqueueUnreadMails() {
+        // 잠금을 잡고 저장소를 기다리지 않게 원문을 먼저 읽고, 견적마다 다시 확인하며 등록한다.
+        unreadMails(null, "").stream()
+                .filter(u ->
+                        isMailOnly(loadSource(u.quoteId(), support.tenantId()))
+                                && hasBody(u.mailMessageId()))
+                .forEach(u ->
+                        tx.executeWithoutResult(status ->
+                                // 견적을 바꾸는 다른 처리와 같은 순서로 품목행을 먼저 잠근다.
+                                unreadMails(u.quoteId(), " FOR UPDATE OF l, q")
+                                        .forEach(locked ->
+                                                enqueueExtract(
+                                                        "MAIL_RECEIVED",
+                                                        locked.quoteId().toString(),
+                                                        locked.quoteId(),
+                                                        null,
+                                                        locked.lineId(),
+                                                        "SYSTEM"))));
+    }
+
+    private record Unread(UUID quoteId, UUID mailMessageId, UUID lineId) {}
+
+    private List<Unread> unreadMails(UUID quoteId, String lock) {
+        return jdbc.sql(
+                        """
+                        SELECT q.quote_id, q.mail_message_id, l.purchase_request_line_id AS line_id
+                        FROM venfit.quote q
+                        JOIN venfit.rfq_vendor v ON v.rfq_vendor_id = q.rfq_vendor_id
+                        JOIN venfit.rfq r ON r.rfq_id = v.rfq_id
+                        JOIN venfit.purchase_request_line l ON l.purchase_request_line_id = r.purchase_request_line_id
+                        WHERE q.tenant_id = :tenant AND q.status = 'REVIEWING' AND q.convert_status = 'CONVERTED' AND q.raw_doc_id IS NULL
+                          AND (CAST(:quoteId AS uuid) IS NULL OR q.quote_id = :quoteId)
+                          AND l.closed_at IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM venfit.task_run t WHERE t.tenant_id = q.tenant_id AND t.task = 'QUOTE_EXTRACT'
+                                          AND t.payload ->> 'quoteId' = q.quote_id::text)\
+                        """
+                                + lock)
+                .param("tenant", support.tenantId())
+                .param("quoteId", quoteId)
+                .query(Unread.class)
+                .list();
+    }
+
+    private boolean hasBody(UUID mailMessageId) {
+        MailTexts mailTexts = mailTextsProvider.getIfAvailable();
+        return mailTexts != null && Replies.hasBody(mailMessageId, mailTexts::body);
     }
 
     private void enqueueExtract(
@@ -372,7 +429,13 @@ public class Quotes {
                         "QUOTE_EXTRACT",
                         lineId,
                         actor,
-                        Map.of("quoteId", quoteId.toString(), "rawDocId", rawDocId.toString())));
+                        rawDocId == null
+                                ? Map.of("quoteId", quoteId.toString())
+                                : Map.of(
+                                        "quoteId",
+                                        quoteId.toString(),
+                                        "rawDocId",
+                                        rawDocId.toString())));
     }
 
     /** T-16: 견적 추출 및 코드 검증. */
@@ -1358,7 +1421,12 @@ public class Quotes {
 
         QuoteTarget target = loadQuoteTarget(quoteId, ref.rfqVendorId(), tenantId);
         QuoteRow row = target.row();
-        if (!isExtracted(row.status()) || "SUPERSEDED".equals(row.status())) {
+        // 본문만 있는 견적은 다시 고를 PDF가 없으므로, 읽지 못했으면 담당자가 원문을 보고 값을 채운다.
+        boolean unreadMail =
+                "EXTRACT_FAILED".equals(row.status())
+                        && patches.stream().allMatch(p -> "BUYER_CONFIRMED".equals(p.status()))
+                        && isMailOnly(loadSource(quoteId, tenantId));
+        if (!isExtracted(row.status()) && !unreadMail || "SUPERSEDED".equals(row.status())) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "값을 보완하거나 불일치로 표시할 수 없는 견적 상태입니다.");
         }
 
@@ -3319,6 +3387,10 @@ public class Quotes {
                                 allowedPdfs(rs.getString("attachments")),
                                 blockedDocuments(rs.getString("attachments"))))
                 .single();
+    }
+
+    private static boolean isMailOnly(Source source) {
+        return source.rawDocId() == null && source.pdfs().isEmpty() && source.blocked().isEmpty();
     }
 
     private static String firstString(Map<?, ?> map, String... keys) {

@@ -102,9 +102,21 @@ public class Quotes {
             "(?:[\\h\\p{Ps}\\p{Pe}*_·]*+[:：=][\\s\\p{Ps}\\p{Pe}|*_]*+|"
                     + CURRENCY_SEPARATOR
                     + "++)";
+    private static final String CURRENCY_LABEL = "(?:통화|\\bcurrency)(?:\\h*(?:코드|단위|code|unit))?";
+    private static final Pattern CURRENCY_HEADER =
+            Pattern.compile("(?i)[\\h*]*(?:견적\\h*)?" + CURRENCY_LABEL + "[\\h*]*");
+    private static final Pattern FOREIGN_CURRENCY_CELL =
+            Pattern.compile("(?i)" + FOREIGN_ISO_CODE + "|" + FOREIGN_CURRENCY_TOKEN);
     private static final Pattern FOREIGN_CURRENCY_DECLARATION =
             Pattern.compile(
-                    "(?im)(?:(?:통화|\\bcurrency)(?:\\h*(?:코드|단위|code|unit))?"
+                    "(?im)"
+                            + CURRENCY_LABEL
+                            + DECLARATION_SEPARATOR
+                            + "[\\p{L}\\h.-]++\\p{Ps}\\h*"
+                            + FOREIGN_ISO_CODE
+                            + "\\h*\\p{Pe}"
+                            + "|(?:"
+                            + CURRENCY_LABEL
                             + "|\\b(?:prices?|amounts?|quoted|billed|payable)\\h+(?:are\\h+)?in"
                             + "|금액\\h*단위|\\b(?:amount|price)\\h+unit"
                             + "|단가|공급가액|공급가|총액|금액|합계|\\b(?:subtotal|total|price|amount))"
@@ -3065,12 +3077,40 @@ public class Quotes {
         return null;
     }
 
+    private static boolean hasForeignCurrencyColumn(String source) {
+        if (!source.contains("|")) {
+            return false;
+        }
+        int column = -1;
+        for (String line : source.split("\\R")) {
+            if (!line.contains("|")) {
+                column = -1;
+                continue;
+            }
+            String[] cells = line.split("\\|", -1);
+            if (column >= 0
+                    && column < cells.length
+                    && FOREIGN_CURRENCY_CELL.matcher(cells[column]).find()) {
+                return true;
+            }
+            for (int i = 0; i < cells.length; i++) {
+                if (CURRENCY_HEADER.matcher(cells[i]).matches()) {
+                    column = i;
+                    break;
+                }
+            }
+        }
+        return false;
+    }
+
     /** 원문에서 그 금액이 적힌 줄을 보고 원화 금액인지 확인한다. 외화, 천원·만원 단위, 0원, 단가만 적힌 줄은 받지 않는다. */
     private static boolean isWon(String name, BigDecimal value, Field field, String source) {
         if (value == null || value.signum() <= 0 || WON_UNIT.matcher(source).find()) {
             return false;
         }
-        boolean foreignDocument = FOREIGN_CURRENCY_DECLARATION.matcher(source).find();
+        boolean foreignDocument =
+                FOREIGN_CURRENCY_DECLARATION.matcher(source).find()
+                        || hasForeignCurrencyColumn(source);
         boolean isFinal = "finalAmount".equals(name);
         if (isFinal && value.stripTrailingZeros().scale() > 0) {
             return false;

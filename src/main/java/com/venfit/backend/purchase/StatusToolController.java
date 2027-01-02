@@ -20,9 +20,18 @@ class StatusToolController {
     private static final String PATH = "/tools/v1/purchase-requests/{purchaseRequestId}/status";
 
     private final PurchaseRequestDetails details;
+    private final Briefings briefings;
 
-    StatusToolController(PurchaseRequestDetails details) {
+    StatusToolController(PurchaseRequestDetails details, Briefings briefings) {
         this.details = details;
+        this.briefings = briefings;
+    }
+
+    /** T-06 */
+    @ToolCallers(value = Agent.BUYER, role = Role.BUYER, lineOptional = true)
+    @GetMapping("/tools/v1/briefing")
+    Data<Briefings.Briefing> briefing(@RequestAttribute(ToolRun.NAME) ToolRun run) {
+        return briefings.read(run.actor());
     }
 
     @ToolCallers(value = Agent.REQUESTER, role = Role.REQUESTER)

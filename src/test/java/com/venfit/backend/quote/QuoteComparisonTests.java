@@ -3,6 +3,7 @@ package com.venfit.backend.quote;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -51,6 +52,107 @@ class QuoteComparisonTests {
     @AfterEach
     void restore() {
         TempCommon.user = new CurrentUser("P20101", Set.of(Role.BUYER));
+    }
+
+    @Test
+    void pastRoundKeepsTermsIncludingNullWhileLegacyRowsUseCurrentQuote() throws Exception {
+        var setup =
+                QuoteFixtures.insertRfqAndThreeVendors(
+                        jdbc, OffsetDateTime.now(ZoneOffset.UTC).plusDays(5));
+        UUID q14 =
+                extractFromResource(
+                        setup.v14(), "reply_V14.json", OffsetDateTime.now(ZoneOffset.UTC), false);
+        extractFromResource(
+                setup.v01(), "reply_V01.json", OffsetDateTime.now(ZoneOffset.UTC), false);
+        jdbc.sql(
+                        "UPDATE venfit.quote SET payment_terms = '선불', moq = 1, price_terms = NULL, valid_until = '2027-02-01' WHERE rfq_vendor_id = ?")
+                .param(setup.v14())
+                .update();
+        jdbc.sql(
+                        "UPDATE venfit.quote SET payment_terms = NULL, moq = NULL, price_terms = NULL, valid_until = NULL WHERE rfq_vendor_id = ?")
+                .param(setup.v01())
+                .update();
+        var req = new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null);
+        var old = comparisons.compareForBuyer(QuoteFixtures.LINE, req);
+
+        mvc.perform(
+                        patch("/api/v1/quotes/{id}/fields", q14)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        json.writeValueAsString(
+                                                new Quotes.PatchFieldsRequest(
+                                                        List.of(
+                                                                new Quotes.FieldPatch(
+                                                                        "paymentTerms",
+                                                                        "BUYER_CONFIRMED",
+                                                                        "월말",
+                                                                        "결제 조건 변경"),
+                                                                new Quotes.FieldPatch(
+                                                                        "moq",
+                                                                        "BUYER_CONFIRMED",
+                                                                        2,
+                                                                        "MOQ 변경"),
+                                                                new Quotes.FieldPatch(
+                                                                        "priceTerms",
+                                                                        "BUYER_CONFIRMED",
+                                                                        "FOB",
+                                                                        "가격 조건 입력"),
+                                                                new Quotes.FieldPatch(
+                                                                        "validUntil",
+                                                                        "BUYER_CONFIRMED",
+                                                                        "2027-03-01",
+                                                                        "유효 기한 변경"))))))
+                .andExpect(status().isOk());
+        jdbc.sql(
+                        "UPDATE venfit.quote SET payment_terms = '후불', moq = 5, price_terms = 'CIF', valid_until = '2027-04-01', updated_at = clock_timestamp() WHERE rfq_vendor_id = ?")
+                .param(setup.v01())
+                .update();
+
+        var current = comparisons.compareForBuyer(QuoteFixtures.LINE, req);
+        assertThat(current.versionNo()).isEqualTo(2);
+        mvc.perform(get("/api/v1/comparisons/{id}", current.quoteComparisonId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rows[0].paymentTerms").value("월말"))
+                .andExpect(jsonPath("$.data.rows[0].moq").value("2.000"))
+                .andExpect(jsonPath("$.data.rows[0].priceTerms").value("FOB"))
+                .andExpect(jsonPath("$.data.rows[0].validUntil").value("2027-03-01"))
+                .andExpect(jsonPath("$.data.rows[1].paymentTerms").value("후불"))
+                .andExpect(jsonPath("$.data.rows[1].moq").value("5.000"))
+                .andExpect(jsonPath("$.data.rows[1].priceTerms").value("CIF"))
+                .andExpect(jsonPath("$.data.rows[1].validUntil").value("2027-04-01"));
+
+        mvc.perform(get("/api/v1/comparisons/{id}", old.quoteComparisonId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rows[0].paymentTerms").value("선불"))
+                .andExpect(jsonPath("$.data.rows[0].moq").value("1.000"))
+                .andExpect(jsonPath("$.data.rows[0].priceTerms").doesNotExist())
+                .andExpect(jsonPath("$.data.rows[0].validUntil").value("2027-02-01"))
+                .andExpect(jsonPath("$.data.rows[1].paymentTerms").doesNotExist())
+                .andExpect(jsonPath("$.data.rows[1].moq").doesNotExist())
+                .andExpect(jsonPath("$.data.rows[1].priceTerms").doesNotExist())
+                .andExpect(jsonPath("$.data.rows[1].validUntil").doesNotExist());
+
+        jdbc.sql(
+                        "UPDATE venfit.quote_comparison_row SET quote_snapshot = NULL WHERE quote_comparison_id = ?")
+                .param(old.quoteComparisonId())
+                .update();
+        mvc.perform(get("/api/v1/comparisons/{id}", old.quoteComparisonId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rows[0].paymentTerms").value("월말"))
+                .andExpect(jsonPath("$.data.rows[0].moq").value("2.000"))
+                .andExpect(jsonPath("$.data.rows[0].priceTerms").value("FOB"))
+                .andExpect(jsonPath("$.data.rows[0].validUntil").value("2027-03-01"))
+                .andExpect(jsonPath("$.data.rows[1].paymentTerms").value("후불"))
+                .andExpect(jsonPath("$.data.rows[1].moq").value("5.000"))
+                .andExpect(jsonPath("$.data.rows[1].priceTerms").value("CIF"))
+                .andExpect(jsonPath("$.data.rows[1].validUntil").value("2027-04-01"));
+        assertThat(
+                        jdbc.sql(
+                                        "SELECT count(*) FROM venfit.quote_comparison_row WHERE quote_comparison_id = ? AND quote_snapshot IS NOT NULL")
+                                .param(old.quoteComparisonId())
+                                .query(Integer.class)
+                                .single())
+                .isZero();
     }
 
     @Test

@@ -454,8 +454,12 @@ public class QuoteComparisons {
                             INSERT INTO venfit.quote_comparison_row (
                                 tenant_id, quote_comparison_id, rfq_vendor_id, quote_id,
                                 inclusion, inclusion_reason, final_amount, unit_price,
-                                lead_time_kind, expected_arrival_date, arrival_basis, meets_requested_date
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)\
+                                lead_time_kind, expected_arrival_date, arrival_basis, meets_requested_date,
+                                quote_snapshot
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?,
+                                (SELECT jsonb_build_object('moq', moq, 'priceTerms', price_terms,
+                                                           'paymentTerms', payment_terms, 'validUntil', valid_until)
+                                 FROM venfit.quote WHERE quote_id = ? AND tenant_id = ?))\
                             """)
                     .params(
                             tenantId,
@@ -469,7 +473,9 @@ public class QuoteComparisons {
                             row.leadTimeKind(),
                             row.expectedArrivalDate(),
                             support.toJson(row.arrivalBasis()),
-                            row.meetsRequestedDate())
+                            row.meetsRequestedDate(),
+                            row.quoteId(),
+                            tenantId)
                     .update();
         }
 
@@ -895,7 +901,14 @@ public class QuoteComparisons {
                                        r.quote_id, q.raw_item_text, q.item_match::text AS item_match,
                                        r.inclusion, r.inclusion_reason,
                                        r.final_amount, r.unit_price,
-                                       q.moq, q.price_terms, q.payment_terms, q.valid_until,
+                                       CASE WHEN r.quote_snapshot IS NULL THEN q.moq
+                                            ELSE (r.quote_snapshot->>'moq')::numeric END AS moq,
+                                       CASE WHEN r.quote_snapshot IS NULL THEN q.price_terms
+                                            ELSE r.quote_snapshot->>'priceTerms' END AS price_terms,
+                                       CASE WHEN r.quote_snapshot IS NULL THEN q.payment_terms
+                                            ELSE r.quote_snapshot->>'paymentTerms' END AS payment_terms,
+                                       CASE WHEN r.quote_snapshot IS NULL THEN q.valid_until
+                                            ELSE (r.quote_snapshot->>'validUntil')::date END AS valid_until,
                                        r.lead_time_kind, r.expected_arrival_date,
                                        r.arrival_basis::text AS arrival_basis, r.meets_requested_date
                                 FROM venfit.quote_comparison_row r

@@ -1168,7 +1168,7 @@ class ToolAccessTests {
                 """;
         conversionItem("{\"itemCode\":\"A\",\"orderUnit\":\"EA\"}");
         rejected(conversion(run, "{\"itemCode\":\"A\"}"), 422, "CONVERSION_UNKNOWN");
-        conversion(run, manual.formatted("\"100.000\"", "EA"))
+        conversion(run, manual.formatted("\"100.000\"", "개"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.erpQty").value("300.000"))
                 .andExpect(jsonPath("$.data.erpUom").value("EA"))
@@ -1195,6 +1195,39 @@ class ToolAccessTests {
                 {"itemCode":"A","orderUnit":"BOX"}
                 """);
         rejected(conversion(run, manual.formatted("\"100.000\"", "BOX")), 422, "VALIDATION_FAILED");
+        assertThat(stored()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "2  | 박스 | ,'packageRule':{'unit':'BOX','qty':'10.000'} | 20.000",
+                "2  | 박스 | ,'packageRule':{'unit':'BX','qty':'10.000'}  | 20.000",
+                "30 | 개   |                                             | 30.000",
+                "2  | 박스 |                                             |",
+                "2  | 묶음 | ,'packageRule':{'unit':'BOX','qty':'10.000'} |"
+            })
+    void uomPreviewComparesAliasesWithoutChangingTheDraft(
+            int qty, String unit, String pack, String erpQty) throws Exception {
+        var run = conversionRun();
+        jdbc.sql("UPDATE venfit.purchase_request_line SET requested_qty = ?, requested_uom = ?")
+                .params(qty, unit)
+                .update();
+        String before = stored();
+        conversionItem(
+                ("{'itemCode':'A','orderUnit':'EA'" + (pack == null ? "" : pack) + "}")
+                        .replace('\'', '"'));
+        var result = conversion(run, "{\"itemCode\":\"A\"}");
+        if (erpQty == null) {
+            rejected(result, 422, "CONVERSION_UNKNOWN");
+        } else {
+            result.andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.erpQty").value(erpQty))
+                    .andExpect(jsonPath("$.data.erpUom").value("EA"))
+                    .andExpect(jsonPath("$.data.conversionEvidence.fromUnit").value(unit))
+                    .andExpect(jsonPath("$.data.conversionEvidence.toUnit").value("EA"));
+        }
         assertThat(stored()).isEqualTo(before);
     }
 

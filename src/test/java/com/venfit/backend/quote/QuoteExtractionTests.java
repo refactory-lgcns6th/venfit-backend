@@ -42,6 +42,7 @@ import tools.jackson.databind.json.JsonMapper;
 class QuoteExtractionTests {
 
     @Autowired Quotes quotes;
+    @Autowired QuoteComparisons comparisons;
     @Autowired JdbcClient jdbc;
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
@@ -619,6 +620,91 @@ class QuoteExtractionTests {
                 .andExpect(jsonPath("$.data.unitPrice").value("98000.00"))
                 .andExpect(jsonPath("$.data.finalAmount").doesNotExist());
         assertThat(quoteStatus(qUnitOnly)).isEqualTo("INCOMPLETE");
+        assertThat(comparisonTasks(qNoAmt) + comparisonTasks(qNoDel) + comparisonTasks(qUnitOnly))
+                .isZero();
+    }
+
+    @Test
+    void incompleteRevisionQueuesOneComparisonWithoutThePreviousAmount() throws Exception {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, now.plusDays(1));
+        extractReply(setup.v16(), "reply_V16.json", "QUOTE", now.minusHours(1));
+        extractReply(setup.v14(), "reply_V14.json", "QUOTE", now.minusHours(1));
+        var initial = comparisons.compareForBuyer(QuoteFixtures.LINE, null);
+        assertThat(initial.rows())
+                .filteredOn(row -> row.rfqVendorId().equals(setup.v16()))
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.inclusion()).isEqualTo("INCLUDED");
+                    assertThat(row.finalAmount()).isNotNull();
+                });
+
+        UUID revision = extractReply(setup.v16(), "reply_V16_no_amount.json", "REVISED_QUOTE", now);
+        quotes.extract(revision, null, QuoteFixtures.LINE);
+        assertThat(comparisonTasks(revision)).isEqualTo(1);
+        UUID taskLine =
+                jdbc.sql(
+                                "SELECT purchase_request_line_id FROM venfit.task_run WHERE task = 'QUOTE_COMPARE' AND event_id = ? AND actor = 'SYSTEM' AND payload ->> 'quoteId' = ?")
+                        .params(revision.toString(), revision.toString())
+                        .query(UUID.class)
+                        .single();
+        var updated = comparisons.compareForTool(taskLine, null, taskLine);
+        assertThat(updated.versionNo()).isGreaterThan(initial.versionNo());
+        assertThat(updated.rows())
+                .filteredOn(row -> row.rfqVendorId().equals(setup.v16()))
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.quoteId()).isEqualTo(revision);
+                    assertThat(row.inclusion()).isEqualTo("REFERENCE_ONLY");
+                    assertThat(row.finalAmount()).isNull();
+                });
+        assertThat(updated.rows())
+                .filteredOn(row -> row.rfqVendorId().equals(setup.v14()))
+                .singleElement()
+                .satisfies(row -> assertThat(row.inclusion()).isEqualTo("INCLUDED"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"older", "late", "selected"})
+    void anIncompleteRevisionOutsideTheActiveComparisonIsNotQueued(String reason) throws Exception {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, now.plusDays(1));
+        extractReply(setup.v16(), "reply_V16.json", "QUOTE", now.minusHours(2));
+        comparisons.compareForBuyer(QuoteFixtures.LINE, null);
+
+        OffsetDateTime receivedAt = now;
+        switch (reason) {
+            case "older" -> {
+                extractReply(setup.v16(), "reply_V16_no_amount.json", "REVISED_QUOTE", now);
+                receivedAt = now.minusHours(1);
+            }
+            case "late" -> receivedAt = now.plusDays(2);
+            case "selected" -> QuoteFixtures.confirmSelection(jdbc, setup.v16());
+            default -> throw new IllegalArgumentException(reason);
+        }
+        UUID revision =
+                extractReply(setup.v16(), "reply_V16_no_amount.json", "REVISED_QUOTE", receivedAt);
+        assertThat(quoteStatus(revision)).isEqualTo("INCOMPLETE");
+        assertThat(comparisonTasks(revision)).isZero();
+    }
+
+    private UUID extractReply(
+            UUID vendor, String resource, String replyType, OffsetDateTime receivedAt)
+            throws Exception {
+        UUID quote =
+                quotes.open(
+                        QuoteFixtures.insertReplyFromResource(
+                                jdbc, json, vendor, resource, replyType, receivedAt, false));
+        quotes.extract(quote, null, QuoteFixtures.LINE);
+        return quote;
+    }
+
+    private long comparisonTasks(UUID quote) {
+        return jdbc.sql(
+                        "SELECT count(*) FROM venfit.task_run WHERE task = 'QUOTE_COMPARE' AND start_kind = 'MAIL_RECEIVED' AND event_id = ?")
+                .param(quote.toString())
+                .query(Long.class)
+                .single();
     }
 
     @Test
@@ -865,6 +951,7 @@ class QuoteExtractionTests {
                                     : List.of("HUMAN_REVIEW"));
             assertThat(vendorStatus(setup.v16())).isEqualTo("QUOTED");
             assertThat(quoteStatus(newest)).isEqualTo("VALID");
+            assertThat(comparisonTasks(quote)).isZero();
         }
     }
 
@@ -951,6 +1038,7 @@ class QuoteExtractionTests {
                         .query(UUID.class)
                         .single();
         assertThat(latestId).isEqualTo(q1);
+        assertThat(comparisonTasks(qLate)).isZero();
     }
 
     @Test

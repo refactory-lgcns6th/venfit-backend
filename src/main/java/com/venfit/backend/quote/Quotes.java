@@ -95,6 +95,7 @@ public class Quotes {
 
     private final JdbcClient jdbc;
     private final QuoteSupport support;
+    private final QuoteComparisons comparisons;
     private final Tasks tasks;
     private final ObjectProvider<MailTexts> mailTextsProvider;
     private final ObjectProvider<QuoteExtractor> extractorProvider;
@@ -104,6 +105,7 @@ public class Quotes {
     Quotes(
             JdbcClient jdbc,
             QuoteSupport support,
+            QuoteComparisons comparisons,
             Tasks tasks,
             ObjectProvider<MailTexts> mailTextsProvider,
             ObjectProvider<QuoteExtractor> extractorProvider,
@@ -111,6 +113,7 @@ public class Quotes {
             PlatformTransactionManager txManager) {
         this.jdbc = jdbc;
         this.support = support;
+        this.comparisons = comparisons;
         this.tasks = tasks;
         this.mailTextsProvider = mailTextsProvider;
         this.extractorProvider = extractorProvider;
@@ -2395,6 +2398,18 @@ public class Quotes {
 
         if (decision.updateVendorAsLatest()) {
             updateVendorForLatestValid(ctx.rfqVendorId(), quoteId, ctx.receivedAt());
+        } else if (decision.markVendorReview()) {
+            markVendorReview(ctx.rfqVendorId());
+        }
+
+        if (decision.updateVendorAsLatest()
+                || (!valid
+                        && decision.markVendorReview()
+                        && hasOpenComparison(ctx.lineId(), tenantId)
+                        && quoteId.equals(
+                                comparisons
+                                        .activeQuoteByVendor(ctx.lineId())
+                                        .get(ctx.rfqVendorId())))) {
             tasks.enqueue(
                     new Tasks.TaskCommand(
                             "MAIL_RECEIVED",
@@ -2403,8 +2418,6 @@ public class Quotes {
                             ctx.lineId(),
                             "SYSTEM",
                             Map.of("quoteId", quoteId.toString())));
-        } else if (decision.markVendorReview()) {
-            markVendorReview(ctx.rfqVendorId());
         }
 
         Map<String, Object> workDetail = new LinkedHashMap<>();
@@ -2534,6 +2547,20 @@ public class Quotes {
                         && deliverySettled
                         && !leadBasisUnknown;
         return new ValidityResult(valid, missingFields);
+    }
+
+    /** 비교표를 만든 적이 있고 아직 업체를 선정하지 않았는지. 보류 중에 등록한 작업은 재개한 뒤 시작한다. */
+    private boolean hasOpenComparison(UUID lineId, UUID tenantId) {
+        return jdbc.sql(
+                        """
+                        SELECT count(*) FILTER (WHERE kind = 'COMPARISON') > 0
+                           AND count(*) FILTER (WHERE status = 'CONFIRMED') = 0
+                        FROM venfit.quote_comparison
+                        WHERE purchase_request_line_id = ? AND tenant_id = ?\
+                        """)
+                .params(lineId, tenantId)
+                .query(Boolean.class)
+                .single();
     }
 
     /** T-16과 U-127이 함께 쓰는 최신 여부·견적 상태 결정. */

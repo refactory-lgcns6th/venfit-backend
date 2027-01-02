@@ -3,6 +3,7 @@ package com.venfit.backend.agentclient;
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import com.venfit.backend.quote.QuoteSupport;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -90,6 +91,9 @@ class RunFinishes {
                         .update();
         if (changed == 1) {
             cleanUp(jdbc, taskRunId);
+            if (status == Status.STOPPED) {
+                QuoteSupport.stopExtraction(jdbc, access.tenantId(), taskRunId);
+            }
         } else if (!new Ended(status.name(), reason).equals(ended(taskRunId))) {
             throw notEnded();
         }

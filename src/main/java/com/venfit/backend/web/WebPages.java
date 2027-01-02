@@ -33,11 +33,11 @@ class WebPages {
 
     Fetched fetch(String url) {
         CrawlerClient.Page page = read(url);
-        String ref =
-                documents.addWebPage(page.url(), page.content(), page.text(), page.fetchedAt());
+        String text = Replies.safeText(page.text());
+        String ref = documents.addWebPage(page.url(), page.content(), text, page.fetchedAt());
         return new Fetched(
                 ref,
-                OutsideText.wrap(Replies.safeText(page.text()), UUID.randomUUID().toString()),
+                OutsideText.wrap(text, UUID.randomUUID().toString()),
                 page.fetchedAt(),
                 OutsideText.trustLevel(page.text()));
     }

@@ -6,28 +6,30 @@ import com.venfit.backend.erpclient.ErpClient.Item;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
+import java.util.Map;
 import org.springframework.util.StringUtils;
 import tools.jackson.databind.JsonNode;
 
 final class UnitConversion {
+    private static final Map<String, String> UNIT_ALIASES =
+            Map.of("개", "EA", "박스", "BOX", "BX", "BOX", "롤", "RL", "세트", "SET");
+
     private UnitConversion() {}
 
     static Result calculate(BigDecimal qty, String unit, Item item, ManualConversion manual) {
         String orderUnit = item.orderUnit();
-        boolean sameUnit = StringUtils.hasText(unit) && unit.equals(orderUnit);
+        boolean sameOrderUnit = sameUnit(unit, orderUnit);
         var pack = item.packageRule();
-        boolean matchingPack =
-                pack != null && StringUtils.hasText(unit) && unit.equals(pack.unit());
+        boolean matchingPack = pack != null && sameUnit(unit, pack.unit());
         if (manual != null
-                && (sameUnit
+                && (sameOrderUnit
                         || pack != null
                         || manual.quantityPerUnit() == null
                         || !manual.quantityPerUnit().isString()
                         || !manual.quantityPerUnit().asString().matches("[0-9]+\\.[0-9]{3}")
                         || manual.unit() == null
                         || !manual.unit().isString()
-                        || !StringUtils.hasText(orderUnit)
-                        || !orderUnit.equals(manual.unit().asString()))) {
+                        || !sameUnit(orderUnit, manual.unit().asString()))) {
             throw invalidManual();
         }
         if (!StringUtils.hasText(unit) || !StringUtils.hasText(orderUnit)) {
@@ -42,7 +44,7 @@ final class UnitConversion {
                 throw invalidManual();
             }
             kind = "REQUESTER_ANSWER";
-        } else if (!sameUnit) {
+        } else if (!sameOrderUnit) {
             if (!matchingPack
                     || pack.qty() == null
                     || !pack.qty().matches("[0-9]+(\\.[0-9]{1,3})?")) {
@@ -77,6 +79,14 @@ final class UnitConversion {
                                 orderUnit,
                                 factor.setScale(3, RoundingMode.UNNECESSARY).toPlainString())),
                 null);
+    }
+
+    private static boolean sameUnit(String left, String right) {
+        return StringUtils.hasText(left)
+                && StringUtils.hasText(right)
+                && UNIT_ALIASES
+                        .getOrDefault(left, left)
+                        .equals(UNIT_ALIASES.getOrDefault(right, right));
     }
 
     private static ApiException invalidManual() {

@@ -245,8 +245,7 @@ class ModelUsage {
                                CASE t.task
                                    WHEN 'REINQUIRY_DRAFT' THEN t.payload -> 'rfqVendorId'
                                    WHEN 'NEGOTIATION_DRAFT' THEN t.payload -> 'draftId'
-                                   WHEN 'LEGAL_REVIEW' THEN jsonb_build_array(t.payload -> 'draftId', t.payload -> 'versionNo')
-                                   WHEN 'QUOTE_COMPARE' THEN t.payload -> 'quoteId'
+                                   WHEN 'LEGAL_REVIEW' THEN t.payload -> 'draftId'
                                    WHEN 'QUOTE_EXTRACT' THEN jsonb_build_array(t.payload -> 'quoteId', t.payload -> 'rawDocId')
                                    ELSE vendor.id
                                END AS target, t.status, t.stop_reason, t.ended_at, t.task_run_id

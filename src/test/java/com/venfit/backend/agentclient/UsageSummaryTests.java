@@ -147,8 +147,7 @@ class UsageSummaryTests extends RfqApiTest {
                 "RFQ_DRAFT | {\"rfqVendorIds\":[\"A\"]} | {\"rfqVendorIds\":[\"B\"]}",
                 "NEGO_TARGET | {\"rfqVendorIds\":[\"A\"]} | {\"rfqVendorIds\":[\"B\"]}",
                 "NEGOTIATION_DRAFT | {\"draftId\":\"A\"} | {\"draftId\":\"B\"}",
-                "LEGAL_REVIEW | {\"draftId\":\"A\",\"versionNo\":1} | {\"draftId\":\"A\",\"versionNo\":2}",
-                "QUOTE_COMPARE | {\"quoteId\":\"A\"} | {\"quoteId\":\"B\"}",
+                "LEGAL_REVIEW | {\"draftId\":\"A\",\"versionNo\":1} | {\"draftId\":\"B\",\"versionNo\":1}",
                 "QUOTE_EXTRACT | {\"quoteId\":\"Q\",\"rawDocId\":\"A\"} | {\"quoteId\":\"Q\",\"rawDocId\":\"B\"}",
                 "QUOTE_EXTRACT | {\"quoteId\":\"Q\",\"rawDocId\":\"A\"} | {\"quoteId\":\"R\",\"rawDocId\":\"A\"}"
             })
@@ -167,6 +166,28 @@ class UsageSummaryTests extends RfqApiTest {
             assertThat(read(path()).data().path("stopped").asBoolean())
                     .isEqualTo(target.equals(other));
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "QUOTE_COMPARE | {\"quoteId\":\"A\"} | {\"quoteId\":\"B\"}",
+                "LEGAL_REVIEW | {\"draftId\":\"A\",\"versionNo\":1} | {\"draftId\":\"A\",\"versionNo\":2}"
+            })
+    void supersedingComparisonOrNewerLegalVersionClearsTheStop(
+            String task, String first, String replacement) {
+        var stopped = run(task);
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET payload=?::jsonb, status='STOPPED', stop_reason='TIME_LIMIT', ended_at=now() WHERE task_run_id=?")
+                .params(first, stopped.taskRunId())
+                .update();
+        var done = run(task);
+        jdbc.sql("UPDATE venfit.task_run SET payload=?::jsonb WHERE task_run_id=?")
+                .params(replacement, done.taskRunId())
+                .update();
+        complete(done);
+        assertThat(read(path()).data().path("stopped").asBoolean()).isFalse();
     }
 
     @Test

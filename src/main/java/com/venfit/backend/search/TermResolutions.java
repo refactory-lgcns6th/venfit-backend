@@ -179,7 +179,7 @@ class TermResolutions {
                 double score = hit.required("_score").doubleValue();
                 scores.merge(termId, score, Math::max);
             }
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             throw unavailable(e.getClass().getSimpleName());
         }
         return scores;

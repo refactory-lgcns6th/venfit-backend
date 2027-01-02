@@ -144,6 +144,32 @@ class TermResolveTests extends RfqApiTest {
         mvc.perform(resolveCall(quoteRun, "quotation", "{\"text\":\"밸브\"}"))
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.error.code").value("EMBEDDING_MODEL_MISMATCH"));
+
+        when(embeddings.dimension()).thenReturn(4);
+        when(search.search(eq("venfit-term-embedding"), any()))
+                .thenReturn(
+                        json.readTree(
+                                """
+                                {"responses":[{"timed_out":false,"_shards":{"failed":1},"hits":{"hits":[]}}]}
+                                """));
+        mvc.perform(resolveCall(quoteRun, "quotation", "{\"text\":\"밸브\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("SEARCH_UNAVAILABLE"));
+
+        when(search.search(eq("venfit-term-embedding"), any()))
+                .thenReturn(
+                        json.readTree(
+                                """
+                                {"responses":[{"timed_out":false,"_shards":{"failed":0},"hits":{"hits":[{"_score":0.9,"_source":{}}]}}]}
+                                """));
+        mvc.perform(resolveCall(quoteRun, "quotation", "{\"text\":\"밸브\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("SEARCH_UNAVAILABLE"));
+
+        when(embeddings.configured()).thenReturn(false);
+        mvc.perform(resolveCall(quoteRun, "quotation", "{\"text\":\"밸브\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("SEARCH_UNAVAILABLE"));
     }
 
     private UUID systemRun(String task) {

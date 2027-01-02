@@ -17,6 +17,7 @@ import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.exception.SdkServiceException;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -31,27 +32,33 @@ class TermEmbeddings {
     private final int dimension;
     private final JsonMapper json;
 
+    @org.springframework.beans.factory.annotation.Autowired
     TermEmbeddings(
             @Value("${TERM_EMBEDDING_MODEL_ID:}") String modelId,
             @Value("${TERM_EMBEDDING_DIMENSION:1024}") int dimension,
             JsonMapper json) {
+        this(
+                modelId == null || modelId.isBlank()
+                        ? null
+                        : BedrockRuntimeClient.builder()
+                                .httpClientBuilder(
+                                        UrlConnectionHttpClient.builder()
+                                                .connectionTimeout(Duration.ofSeconds(3))
+                                                .socketTimeout(Duration.ofSeconds(5)))
+                                .overrideConfiguration(config ->
+                                        config.apiCallTimeout(Duration.ofSeconds(12))
+                                                .apiCallAttemptTimeout(Duration.ofSeconds(5)))
+                                .build(),
+                modelId,
+                dimension,
+                json);
+    }
+
+    TermEmbeddings(BedrockRuntimeClient bedrock, String modelId, int dimension, JsonMapper json) {
+        this.bedrock = bedrock;
         this.modelId = modelId == null ? "" : modelId.trim();
         this.dimension = dimension;
         this.json = json;
-        if (this.modelId.isEmpty()) {
-            this.bedrock = null;
-        } else {
-            this.bedrock =
-                    BedrockRuntimeClient.builder()
-                            .httpClientBuilder(
-                                    UrlConnectionHttpClient.builder()
-                                            .connectionTimeout(Duration.ofSeconds(3))
-                                            .socketTimeout(Duration.ofSeconds(5)))
-                            .overrideConfiguration(config ->
-                                    config.apiCallTimeout(Duration.ofSeconds(12))
-                                            .apiCallAttemptTimeout(Duration.ofSeconds(5)))
-                            .build();
-        }
     }
 
     boolean configured() {
@@ -93,13 +100,20 @@ class TermEmbeddings {
                     failureType(e),
                     e instanceof SdkServiceException service ? service.statusCode() : "none");
             throw unavailable();
+        } catch (JacksonException e) {
+            log.warn("표현 검색 임베딩 응답 파싱 실패 exception={}", e.getClass().getSimpleName());
+            throw unavailable();
         }
         if (!vector.isArray() || vector.size() != dimension) {
             throw new ApiException(ErrorCode.EMBEDDING_MODEL_MISMATCH, "임베딩 차원이 일치하지 않습니다.");
         }
         double[] result = new double[dimension];
         for (int i = 0; i < dimension; i++) {
-            result[i] = vector.get(i).doubleValue();
+            JsonNode item = vector.get(i);
+            if (item == null || !item.isNumber()) {
+                throw unavailable();
+            }
+            result[i] = item.doubleValue();
         }
         return result;
     }

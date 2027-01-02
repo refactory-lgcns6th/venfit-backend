@@ -39,6 +39,10 @@ public class FinalReviews {
             Pattern.compile("(\\d{4})\\s*년\\s*(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일");
     private static final Pattern TEXT_NUMBER = Pattern.compile("\\d[\\d,]*(?:\\.\\d+)?");
 
+    /** 글에 적힌 숫자 하나. 쉼표는 천 단위일 때만 잇는다("7,2EA"는 7과 2, "1,200,000"은 하나). */
+    private static final Pattern WRITTEN_NUMBER =
+            Pattern.compile("(?:\\d{1,3}(?:,\\d{3})+(?!\\d)|\\d+)(?:\\.\\d+(?![,.]?\\d))?");
+
     /** 금액 앞뒤에 오면 안 되는 것: 배수(만, K)와 외화. */
     private static final Pattern NOT_WON_AFTER =
             Pattern.compile(
@@ -488,12 +492,8 @@ public class FinalReviews {
             scrubbed = sb.toString();
         }
 
-        if (row.vendorQuoteNo() != null && !row.vendorQuoteNo().isBlank()) {
-            scrubbed = scrubbed.replace(row.vendorQuoteNo(), " ");
-        }
-        if (line.erpItemCode() != null && !line.erpItemCode().isBlank()) {
-            scrubbed = scrubbed.replace(line.erpItemCode(), " ");
-        }
+        scrubbed = eraseCode(scrubbed, row.vendorQuoteNo());
+        scrubbed = eraseCode(scrubbed, line.erpItemCode());
         // 규격(φ6, 120mm)은 요청 품목에 적힌 그대로일 때만 숫자 대조에서 뺀다.
         for (String word :
                 (line.itemName() + " " + support.toJson(line.specs()))
@@ -530,6 +530,19 @@ public class FinalReviews {
                         List.of("text"));
             }
         }
+    }
+
+    /** 숫자로만 된 번호는 더 긴 숫자의 일부이면 두어 금액이 깨지지 않게 한다. */
+    private static String eraseCode(String text, String code) {
+        if (code == null || code.isBlank()) {
+            return text;
+        }
+        if (!code.matches("\\d+")) {
+            return text.replace(code, " ");
+        }
+        return WRITTEN_NUMBER
+                .matcher(text)
+                .replaceAll(m -> m.group().equals(code) ? " " : m.group());
     }
 
     private static boolean same(BigDecimal value, BigDecimal... allowed) {

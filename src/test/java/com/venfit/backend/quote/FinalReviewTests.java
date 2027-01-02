@@ -579,6 +579,73 @@ class FinalReviewTests {
     }
 
     @Test
+    void t21ShortQuoteNoAndItemCodeDoNotBreakAmounts() {
+        var setup =
+                QuoteFixtures.insertRfqAndThreeVendors(
+                        jdbc, OffsetDateTime.now(ZoneOffset.UTC).minusDays(1));
+        extractBody(
+                setup.v14(),
+                "견적번호: V14-Q1\n수량: 2 EA\n단가: 600,000원\n합계: 1,200,000원 (부가세 별도)\n납기: 발주 후 10일",
+                OffsetDateTime.now(ZoneOffset.UTC).minusDays(2));
+        var basis =
+                comparisons
+                        .compareForBuyer(
+                                QuoteFixtures.LINE,
+                                new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null))
+                        .quoteComparisonId();
+
+        // {견적번호, ERP 품목 코드}
+        for (String[] codes :
+                List.of(
+                        new String[] {"200", "X-1"},
+                        new String[] {"1", "X-1"},
+                        new String[] {"V14-Q1", "200"},
+                        new String[] {"V14-Q1", "1"},
+                        new String[] {"Q(1)+", "X-1"})) {
+            jdbc.sql("UPDATE venfit.quote SET vendor_quote_no = ?").param(codes[0]).update();
+            jdbc.sql(
+                            "UPDATE venfit.purchase_request_line SET erp_item_code = ? WHERE purchase_request_line_id = ?")
+                    .params(codes[1], QuoteFixtures.LINE)
+                    .update();
+            for (String right :
+                    List.of(
+                            "최종 금액 1,200,000원입니다.",
+                            "최종 금액 1200000원.",
+                            "견적 " + codes[0] + ", 품목 " + codes[1] + ". 최종 금액 1,200,000원",
+                            "최종 금액 1,200,000원, 견적 " + codes[0] + ".")) {
+                assertThat(prepare(basis, setup.v14(), right))
+                        .as(codes[0] + "/" + codes[1] + " " + right)
+                        .isEqualTo("OK");
+            }
+            assertThat(prepare(basis, setup.v14(), "최종 금액 1,100,000원입니다."))
+                    .isEqualTo("VALIDATION_FAILED");
+        }
+        // 글자가 섞인 번호(Q(1)+, X-1)는 구분자 뒤에 금액이 바로 붙어도 지운다.
+        for (String right :
+                List.of("견적 Q(1)+,1,200,000원", "견적 Q(1)+.1,200,000원", "품목 X-1,1,200,000원")) {
+            assertThat(prepare(basis, setup.v14(), right)).as(right).isEqualTo("OK");
+        }
+
+        // 숫자로만 된 번호는 쉼표 뒤의 수치와 한 숫자로 합치지 않는다.
+        jdbc.sql("UPDATE venfit.quote SET vendor_quote_no = '7'").update();
+        for (String right :
+                List.of(
+                        "견적 7,2EA, 최종 금액 1,200,000원",
+                        "견적 7,1,200,000원",
+                        "견적 7.1,200,000원",
+                        "견적 7.1200000.00원")) {
+            assertThat(prepare(basis, setup.v14(), right)).as(right).isEqualTo("OK");
+        }
+        assertThat(prepare(basis, setup.v14(), "견적 7,3EA")).isEqualTo("VALIDATION_FAILED");
+        // 합치면 최종 금액(1200000)과 같아지는 틀린 수량
+        jdbc.sql("UPDATE venfit.quote SET vendor_quote_no = '120000'").update();
+        assertThat(prepare(basis, setup.v14(), "견적 120000,0EA")).isEqualTo("VALIDATION_FAILED");
+        // 마침표 뒤의 소수 수량(0.2)도 번호와 나눠 읽는다.
+        jdbc.sql("UPDATE venfit.quote SET vendor_quote_no = '1200000'").update();
+        assertThat(prepare(basis, setup.v14(), "견적 1200000.0.2EA")).isEqualTo("VALIDATION_FAILED");
+    }
+
+    @Test
     void t21NeedsEarlyReasonAndReadsEveryNumber() throws Exception {
         var setup =
                 QuoteFixtures.insertRfqAndThreeVendors(

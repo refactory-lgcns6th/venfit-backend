@@ -69,16 +69,18 @@ public class Quotes {
                     + "|[\\p{Sc}&&[^₩￦]]|파운드(?!\\h*\\(?\\h*lbs?\\b)|루피|바트|링깃|페소|리라|프랑|루블|베트남\\h*동"
                     + "|(?:호주|캐나다|싱가포르|미국|홍콩)\\h*달러|영국\\h*파운드";
     // PDF 변환본의 표 구분자와 괄호는 금액과 통화 사이에 남을 수 있다.
-    private static final String CURRENCY_GAP = "[\\h|*:：()]*";
+    private static final String CURRENCY_SEPARATOR = "[\\h\\p{Ps}\\p{Pe}|*_:：=·]";
+    private static final String CURRENCY_GAP = CURRENCY_SEPARATOR + "*";
     private static final Pattern FOREIGN_AMOUNT_PREFIX =
             Pattern.compile("(?i)(?:" + FOREIGN_CURRENCY_TOKEN + ")" + CURRENCY_GAP + "$");
     private static final Pattern FOREIGN_AMOUNT_SUFFIX =
             Pattern.compile("(?i)" + CURRENCY_GAP + "(?:" + FOREIGN_CURRENCY_TOKEN + ")");
     private static final Pattern FOREIGN_CURRENCY_DECLARATION =
             Pattern.compile(
-                    "(?im)(?:^[\\h|*•-]*|\\(\\h*|\\|\\h*)(?:(?:결제\\h*)?통화|(?:quote\\h+)?currency|(?:금액\\h*)?단위|(?:amount|price)\\h+unit|금액|합계|total)"
-                            + "[\\h*]*(?:[:：|(])"
-                            + CURRENCY_GAP
+                    "(?im)(?:(?:통화|\\bcurrency)(?:\\h*(?:코드|code))?"
+                            + "|(?:^[\\h|*•-]*|[\\p{Ps}|]\\h*)(?:(?:금액\\h*)?단위|(?:amount|price)\\h+unit|금액|합계|total))"
+                            + CURRENCY_SEPARATOR
+                            + "+"
                             + "(?:"
                             + FOREIGN_CURRENCY_TOKEN
                             + ")");

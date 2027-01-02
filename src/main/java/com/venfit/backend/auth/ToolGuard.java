@@ -94,13 +94,15 @@ class ToolGuard implements HandlerInterceptor {
         Run run =
                 jdbc.sql(
                                 """
-                                SELECT t.start_kind, t.task, t.actor, t.status, t.purchase_request_line_id AS line_id, t.purchase_request_id AS request_id, c.channel, t.trace_id
+                                SELECT t.start_kind, t.task, t.actor, t.status,
+                                       COALESCE(t.purchase_request_line_id, CASE WHEN ? AND c.channel = 'BUYER' THEN c.purchase_request_line_id END) AS line_id,
+                                       t.purchase_request_id AS request_id, c.channel, t.trace_id
                                 FROM venfit.task_run t
                                 LEFT JOIN venfit.chat_message m ON m.chat_message_id = t.chat_message_id
                                 LEFT JOIN venfit.conversation c ON c.conversation_id = m.conversation_id AND c.tenant_id = t.tenant_id AND c.emp_no = t.actor
                                 WHERE t.task_run_id = ? AND t.tenant_id = ?\
                                 """)
-                        .params(runId, tenantId)
+                        .params(everyRun, runId, tenantId)
                         .query(Run.class)
                         .optional()
                         .orElseThrow(ToolGuard::notFound);
@@ -164,6 +166,9 @@ class ToolGuard implements HandlerInterceptor {
         if (run.traceId() != null && !run.traceId().isBlank()) {
             MDC.put(RequestTrace.KEY, run.traceId());
             response.setHeader(RequestTrace.HEADER, run.traceId());
+        }
+        if (everyRun && lineId != null) {
+            request.setAttribute(ToolRun.LINE_ID, lineId);
         }
         request.setAttribute(ToolRun.NAME, new ToolRun(runId, run.task(), run.actor()));
         return true;

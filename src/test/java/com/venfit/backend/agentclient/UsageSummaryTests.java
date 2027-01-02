@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mock;
 
 import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
+import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.ToolRun;
 import com.venfit.backend.rfq.RfqApiTest;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
@@ -135,10 +137,75 @@ class UsageSummaryTests extends RfqApiTest {
         assertThat(read(path()).data().path("stopped").asBoolean()).isFalse();
     }
 
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "REMINDER_DRAFT | {\"rfqVendorIds\":[\"A\"]} | {\"rfqVendorIds\":[\"B\"]}",
+                "NOTICE_DRAFT | {\"rfqVendorIds\":[\"A\",\"B\"]} | {\"rfqVendorIds\":[\"B\"]}",
+                "REINQUIRY_DRAFT | {\"rfqVendorId\":\"A\"} | {\"rfqVendorId\":\"B\"}",
+                "RFQ_DRAFT | {\"rfqVendorIds\":[\"A\"]} | {\"rfqVendorIds\":[\"B\"]}",
+                "NEGO_TARGET | {\"rfqVendorIds\":[\"A\"]} | {\"rfqVendorIds\":[\"B\"]}",
+                "NEGOTIATION_DRAFT | {\"draftId\":\"A\"} | {\"draftId\":\"B\"}",
+                "LEGAL_REVIEW | {\"draftId\":\"A\",\"versionNo\":1} | {\"draftId\":\"A\",\"versionNo\":2}",
+                "QUOTE_COMPARE | {\"quoteId\":\"A\"} | {\"quoteId\":\"B\"}",
+                "QUOTE_EXTRACT | {\"quoteId\":\"Q\",\"rawDocId\":\"A\"} | {\"quoteId\":\"Q\",\"rawDocId\":\"B\"}",
+                "QUOTE_EXTRACT | {\"quoteId\":\"Q\",\"rawDocId\":\"A\"} | {\"quoteId\":\"R\",\"rawDocId\":\"A\"}"
+            })
+    void onlyCompletingTheSameTargetClearsTheStop(String task, String first, String other) {
+        var stopped = run(task);
+        jdbc.sql(
+                        "UPDATE venfit.task_run SET payload=?::jsonb, status='STOPPED', stop_reason='TIME_LIMIT', ended_at=now() WHERE task_run_id=?")
+                .params(first, stopped.taskRunId())
+                .update();
+        for (String target : new String[] {other, first}) {
+            var done = run(task);
+            jdbc.sql("UPDATE venfit.task_run SET payload=?::jsonb WHERE task_run_id=?")
+                    .params(target, done.taskRunId())
+                    .update();
+            complete(done);
+            assertThat(read(path()).data().path("stopped").asBoolean())
+                    .isEqualTo(target.equals(other));
+        }
+    }
+
+    @Test
+    void hidesOtherBuyersAndOtherTenantsRequests() {
+        login("P20102", Role.BUYER);
+        assertThat(read(path()).status()).isEqualTo(404);
+        login("P20101", Role.BUYER);
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request SET tenant_id=gen_random_uuid() WHERE purchase_request_id=?")
+                .param(REQUEST)
+                .update();
+        assertThat(read(path()).status()).isEqualTo(404);
+    }
+
     private void complete(ToolRun run) {
         jdbc.sql("UPDATE venfit.task_run SET status='DONE', ended_at=now() WHERE task_run_id=?")
                 .param(run.taskRunId())
                 .update();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void lateCompletionExcludesTimeOnHold(boolean resumed) {
+        ToolRun run = run("VENDOR_RECOMMEND");
+        String path = "/api/v1/purchase-request-lines/" + LINE;
+        assertThat(write(path + "/hold", key(), Map.of("reason", "규격 확인")).status()).isEqualTo(200);
+        jdbc.sql(
+                        """
+                        UPDATE venfit.task_run SET started_at = now() - interval '180 seconds',
+                            ended_at = now() - interval '60 seconds' WHERE task_run_id = ?
+                        """)
+                .param(run.taskRunId())
+                .update();
+        if (resumed) {
+            assertThat(write(path + "/resume", key(), Map.of("reason", "확인함")).status())
+                    .isEqualTo(200);
+        }
+        new RunFinishes(jdbc, access).finish(run.taskRunId(), RunFinishes.Status.DONE, null);
+        assertThat(usage.budget(run, null, null).remaining().timeSec()).isEqualTo(780);
     }
 
     @ParameterizedTest

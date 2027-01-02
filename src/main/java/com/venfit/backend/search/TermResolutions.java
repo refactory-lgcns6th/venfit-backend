@@ -92,6 +92,9 @@ class TermResolutions {
             throw invalid("limit");
         }
 
+        if (!embeddings.configured()) {
+            throw unavailable("임베딩 모델 미설정");
+        }
         MirrorMeta meta = mirrorMeta();
         if (meta.modelId() != null && !meta.modelId().equals(embeddings.modelId())
                 || meta.dimension() != null && meta.dimension() != embeddings.dimension()) {
@@ -104,6 +107,9 @@ class TermResolutions {
                         ? req.text().trim() + "\n" + req.context().trim()
                         : req.text().trim();
         double[] vector = embeddings.embed(input);
+        if (vector == null || vector.length != embeddings.dimension()) {
+            throw new ApiException(ErrorCode.EMBEDDING_MODEL_MISMATCH, "임베딩 차원이 일치하지 않습니다.");
+        }
         int fetchK = type == null ? limit : Math.min(limit * 4, 200);
         Map<UUID, Double> scores = searchKnn(vector, fetchK);
         if (scores.isEmpty()) {

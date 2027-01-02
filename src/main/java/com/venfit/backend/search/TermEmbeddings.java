@@ -2,6 +2,7 @@ package com.venfit.backend.search;
 
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
+import jakarta.annotation.PreDestroy;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.Map;
@@ -50,6 +51,17 @@ class TermEmbeddings {
                                     config.apiCallTimeout(Duration.ofSeconds(12))
                                             .apiCallAttemptTimeout(Duration.ofSeconds(5)))
                             .build();
+        }
+    }
+
+    boolean configured() {
+        return bedrock != null && dimension > 0;
+    }
+
+    @PreDestroy
+    void close() {
+        if (bedrock != null) {
+            bedrock.close();
         }
     }
 

@@ -33,6 +33,7 @@ class TermResolveTests extends RfqApiTest {
 
     @BeforeEach
     void setupTermFixture() {
+        when(embeddings.configured()).thenReturn(true);
         when(embeddings.modelId()).thenReturn("amazon.titan-embed-text-v2:0");
         when(embeddings.dimension()).thenReturn(4);
         when(embeddings.embed(any())).thenReturn(new double[] {0.1, 0.2, 0.3, 0.4});

@@ -64,8 +64,8 @@ public class Quotes {
             "(?<![a-z0-9_-])"
                     + FOREIGN_CURRENCY_CODE
                     + "(?![a-z0-9_-])"
-                    + "|[\\p{Sc}&&[^₩￦]]|pounds?\\h+sterling|파운드(?!\\h*\\(?\\h*lbs?\\b)|루피|바트|링깃|페소|리라|프랑|루블|베트남\\h*동"
-                    + "|(?:호주|캐나다|싱가포르|미국|홍콩)\\h*달러|영국\\h*파운드";
+                    + "|[\\p{Sc}&&[^₩￦]]|pounds?\\h+sterling|(?:영국\\h*)?파운드(?!리|\\h*\\(?\\h*lbs?\\b)"
+                    + "|루피|바트|링깃|페소|리라|프랑(?!스)|루블|베트남\\h*동|(?:호주|캐나다|싱가포르|미국|홍콩)\\h*달러";
     // PDF 변환본의 표 구분자와 괄호는 금액과 통화 사이에 남을 수 있다.
     private static final String CURRENCY_SEPARATOR = "[\\h\\p{Ps}\\p{Pe}|*_:：=·]";
     private static final String CURRENCY_GAP = CURRENCY_SEPARATOR + "*+";
@@ -81,7 +81,8 @@ public class Quotes {
             Pattern.compile(
                     "(?im)(?:(?:통화|\\bcurrency)(?:\\h*(?:코드|단위|code|unit))?"
                             + "|\\b(?:prices?|amounts?|quoted|billed|payable)\\h+(?:are\\h+)?in"
-                            + "|(?:^[\\h|*•-]*+|[\\p{Ps}|]\\h*+)(?:(?:금액\\h*)?단위|(?:amount|price)\\h+unit|(?:unit|total|net|gross)\\h+price|단가|공급가액|공급가|총액|금액|합계|subtotal|total|price|amount))"
+                            + "|(?:^[\\h|*•-]*+|[\\p{Ps}|]\\h*+)(?:(?:금액\\h*)?단위|(?:amount|price)\\h+unit)"
+                            + "|단가|공급가액|공급가|총액|금액|합계|\\b(?:subtotal|total|price|amount))"
                             + DECLARATION_SEPARATOR
                             + "(?:"
                             + FOREIGN_CURRENCY_TOKEN

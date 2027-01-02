@@ -173,6 +173,7 @@ class UsageSummaryTests extends RfqApiTest {
             delimiter = '|',
             value = {
                 "QUOTE_COMPARE | {\"quoteId\":\"A\"} | {\"quoteId\":\"B\"}",
+                "FINAL_REVIEW | {\"quoteComparisonId\":\"A\"} | {\"quoteComparisonId\":\"B\"}",
                 "LEGAL_REVIEW | {\"draftId\":\"A\",\"versionNo\":1} | {\"draftId\":\"A\",\"versionNo\":2}"
             })
     void supersedingComparisonOrNewerLegalVersionClearsTheStop(

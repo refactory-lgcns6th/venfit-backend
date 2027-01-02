@@ -54,6 +54,87 @@ class FinalReviewTests {
     }
 
     @Test
+    void registersOneTaskPerNewReviewEvenWhenAnotherLineUsesTheSameKey() throws Exception {
+        UUID otherLine =
+                jdbc.sql(
+                                """
+                                INSERT INTO venfit.purchase_request_line (
+                                    tenant_id, purchase_request_id, line_no, raw_text, item_name,
+                                    requested_qty, requested_uom, erp_qty, erp_uom, requested_delivery_date, line_status
+                                )
+                                SELECT tenant_id, purchase_request_id, 2, raw_text, item_name,
+                                       requested_qty, requested_uom, erp_qty, erp_uom, requested_delivery_date, line_status
+                                FROM venfit.purchase_request_line WHERE purchase_request_line_id = ?
+                                RETURNING purchase_request_line_id
+                                """)
+                        .param(QuoteFixtures.LINE)
+                        .query(UUID.class)
+                        .single();
+        var compare = new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null);
+        var deadline = OffsetDateTime.now(ZoneOffset.UTC).minusDays(1);
+        var firstRfq = QuoteFixtures.insertRfqAndThreeVendors(jdbc, QuoteFixtures.LINE, deadline);
+        var otherRfq = QuoteFixtures.insertRfqAndThreeVendors(jdbc, otherLine, deadline);
+        extractFromResource(firstRfq.v14(), "reply_V14.json", deadline.minusDays(1));
+        UUID otherMail =
+                QuoteFixtures.insertReplyFromResource(
+                        jdbc,
+                        json,
+                        otherRfq.v14(),
+                        "reply_V14.json",
+                        "QUOTE",
+                        deadline.minusDays(1),
+                        false);
+        quotes.extract(
+                quotes.open(otherMail), new Quotes.ExtractRequest(null, otherMail), otherLine);
+        UUID basis = comparisons.compareForBuyer(QuoteFixtures.LINE, compare).quoteComparisonId();
+        UUID otherBasis = comparisons.compareForBuyer(otherLine, compare).quoteComparisonId();
+        var request = new FinalReviews.FinalReviewRequest(basis, null);
+        String key = UUID.randomUUID().toString();
+
+        UUID first =
+                finalReviews.createForBuyer(QuoteFixtures.LINE, key, request).quoteComparisonId();
+        var expected = new ReviewTask(first.toString(), QuoteFixtures.LINE, basis.toString());
+        assertThat(reviewTasks()).containsExactly(expected);
+        assertThat(
+                        finalReviews
+                                .createForBuyer(QuoteFixtures.LINE, key, request)
+                                .quoteComparisonId())
+                .isEqualTo(first);
+        assertThat(
+                        finalReviews
+                                .createForBuyer(
+                                        QuoteFixtures.LINE, UUID.randomUUID().toString(), request)
+                                .quoteComparisonId())
+                .isEqualTo(first);
+        assertThat(reviewTasks()).containsExactly(expected);
+
+        UUID second =
+                finalReviews
+                        .createForBuyer(
+                                otherLine,
+                                key,
+                                new FinalReviews.FinalReviewRequest(otherBasis, null))
+                        .quoteComparisonId();
+        assertThat(second).isNotEqualTo(first);
+        assertThat(reviewTasks())
+                .containsExactlyInAnyOrder(
+                        expected,
+                        new ReviewTask(second.toString(), otherLine, otherBasis.toString()));
+    }
+
+    private record ReviewTask(String eventId, UUID lineId, String basisId) {}
+
+    private List<ReviewTask> reviewTasks() {
+        return jdbc.sql(
+                        """
+                        SELECT event_id, purchase_request_line_id AS line_id, payload ->> 'quoteComparisonId' AS basis_id
+                        FROM venfit.task_run WHERE task = 'FINAL_REVIEW'
+                        """)
+                .query(ReviewTask.class)
+                .list();
+    }
+
+    @Test
     void sharedThreeRepliesRankV14ThenV16ThenV01AndGetDetailMatches() throws Exception {
         var setup =
                 QuoteFixtures.insertRfqAndThreeVendors(
@@ -731,6 +812,7 @@ class FinalReviewTests {
                                 new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null))
                         .quoteComparisonId();
         assertThat(prepare(basis, setup.v14(), "납기 10일 만족")).isEqualTo("OK");
+        assertThat(reviewTasks()).isEmpty();
         UUID review =
                 finalReviews
                         .listForBuyer(QuoteFixtures.LINE, true, null, null)
@@ -749,6 +831,7 @@ class FinalReviewTests {
                         .getFirst()
                         .quoteComparisonId();
         assertThat(replacement).isNotEqualTo(review);
+        assertThat(reviewTasks()).isEmpty();
         finalReviews.acknowledgeFallback(review);
         assertThat(finalReviews.detailForBuyer(replacement).fallbackAckAt()).isNull();
     }

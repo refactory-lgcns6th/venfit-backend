@@ -1,5 +1,6 @@
 package com.venfit.backend.quote;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
@@ -515,6 +516,10 @@ public class Quotes {
     /** U-070: 견적판 상세 조회. */
     @Transactional(readOnly = true)
     public QuoteDetail detail(UUID quoteId) {
+        return detail(quoteId, true);
+    }
+
+    private QuoteDetail detail(UUID quoteId, boolean includeConversionFailure) {
         CurrentUser buyer = support.requireBuyer();
         QuoteRow row =
                 jdbc.sql(
@@ -549,6 +554,9 @@ public class Quotes {
                 row.prevQuoteId(),
                 row.relation(),
                 row.convertStatus(),
+                includeConversionFailure && "FAILED".equals(row.convertStatus())
+                        ? conversionFailure(quoteId, source.rawDocId())
+                        : null,
                 row.status(),
                 row.isLatest(),
                 row.isFirstValid(),
@@ -588,6 +596,24 @@ public class Quotes {
                         .toList());
     }
 
+    private ConversionFailure conversionFailure(UUID quoteId, UUID rawDocId) {
+        return jdbc.sql(
+                        """
+                        SELECT code, message FROM (
+                            SELECT t.result ->> 'reason' AS code, t.result ->> 'message' AS message
+                            FROM venfit.task_run t JOIN venfit.quote q ON q.tenant_id = t.tenant_id
+                              AND t.payload ->> 'quoteId' = q.quote_id::text AND t.payload ->> 'rawDocId' = q.raw_doc_id::text
+                            WHERE q.tenant_id = ? AND q.quote_id = ? AND q.raw_doc_id = ? AND q.convert_status = 'FAILED'
+                              AND t.task = 'QUOTE_EXTRACT'
+                            ORDER BY t.created_at DESC, t.updated_at DESC, t.task_run_id DESC LIMIT 1
+                        ) latest WHERE code = 'UNREADABLE_PDF' AND message IS NOT NULL
+                        """)
+                .params(support.tenantId(), quoteId, rawDocId)
+                .query(ConversionFailure.class)
+                .optional()
+                .orElse(null);
+    }
+
     /**
      * 견적요청의 업체별 최신 견적판. 비교와 같이 기한 뒤 견적은 반영하기로 했을 때만 앞 견적을 대신하고, 순서는 회신을 받은 시각으로 본다. 다른 견적이 없으면 결정
      * 대기나 거절한 견적도 보인다. PDF를 바꿔 대체한 판은 뺀다.
@@ -611,7 +637,7 @@ public class Quotes {
                 .query(UUID.class)
                 .list()
                 .stream()
-                .map(this::detail)
+                .map(id -> detail(id, false))
                 .toList();
     }
 
@@ -3496,6 +3522,8 @@ public class Quotes {
             Map<String, Object> sourceLocations,
             List<Mismatch> mismatches) {}
 
+    public record ConversionFailure(String code, String message) {}
+
     public record QuoteDetail(
             UUID quoteId,
             UUID rfqVendorId,
@@ -3503,6 +3531,7 @@ public class Quotes {
             UUID prevQuoteId,
             String relation,
             String convertStatus,
+            @JsonInclude(JsonInclude.Include.NON_NULL) ConversionFailure conversionFailure,
             String status,
             boolean isLatest,
             boolean isFirstValid,

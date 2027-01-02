@@ -131,14 +131,16 @@ class VdfErpConnector implements ErpConnector {
         var packages = new LinkedHashMap<String, PackageRule>();
         for (var row : vdf.read(PRODUCT, "A_ProductUnitsOfMeasure", auth, filter)) {
             if (row.get("AlternativeUnit") instanceof String unit && !unit.isBlank()) {
+                var numerator = decimal(row, "QuantityNumerator");
+                var denominator = decimal(row, "QuantityDenominator");
                 try {
+                    // 소수 3자리로 정확하지 않거나 분모가 0이면 반올림하지 않고 이 환산값만 생략한다.
                     String qty =
-                            VdfValues.qty(
-                                    decimal(row, "QuantityNumerator")
-                                            .divide(decimal(row, "QuantityDenominator")));
+                            numerator
+                                    .divide(denominator, 3, RoundingMode.UNNECESSARY)
+                                    .toPlainString();
                     packages.put(text(row, "Product"), new PackageRule(unit, qty));
-                } catch (ArithmeticException e) {
-                    throw ApiException.unavailable();
+                } catch (ArithmeticException ignored) {
                 }
             }
         }

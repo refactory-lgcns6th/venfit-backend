@@ -4,6 +4,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
@@ -477,6 +478,59 @@ class VdfAdapterTckTests extends AbstractErpAdapterTck {
                 .andExpect(jsonPath("$.data.items[2].orderUnit").value("EA"))
                 .andExpect(jsonPath("$.data.items[2].packageRule.unit").value("BOX"))
                 .andExpect(jsonPath("$.data.items[2].packageRule.qty").value("5.000"));
+    }
+
+    /** 소수 3자리로 정확히 나타낼 수 없는 환산값과 분모 0은 그 품목의 packageRule만 생략한다. */
+    @Test
+    void omitsOnlyPackageRuleThatCannotBeExpressedExactly() throws Exception {
+        stubItemRows(
+                "A_Product",
+                """
+                {"Product":"MAT-TWELFTH","BaseUnit":"EA"},
+                {"Product":"MAT-SIXTEENTH","BaseUnit":"EA"},
+                {"Product":"MAT-ZERO","BaseUnit":"EA"},
+                {"Product":"MAT-OK","BaseUnit":"EA"}
+                """);
+        stubItemRows(
+                "A_ProductUnitsOfMeasure",
+                """
+                {"Product":"MAT-TWELFTH","AlternativeUnit":"BOX","QuantityNumerator":"1","QuantityDenominator":"12"},
+                {"Product":"MAT-SIXTEENTH","AlternativeUnit":"BOX","QuantityNumerator":"1","QuantityDenominator":"16"},
+                {"Product":"MAT-ZERO","AlternativeUnit":"BOX","QuantityNumerator":"1","QuantityDenominator":"0"},
+                {"Product":"MAT-OK","AlternativeUnit":"BOX","QuantityNumerator":"1","QuantityDenominator":"8"}
+                """);
+        stubItemRows(
+                "A_ProductDescription",
+                """
+                {"Product":"MAT-TWELFTH","ProductDescription":"품목 TWELFTH"},
+                {"Product":"MAT-SIXTEENTH","ProductDescription":"품목 SIXTEENTH"},
+                {"Product":"MAT-ZERO","ProductDescription":"품목 ZERO"},
+                {"Product":"MAT-OK","ProductDescription":"품목 OK"}
+                """);
+        stubItemRows("A_ProductProcurement", "");
+        erp.stubFor(
+                get(urlPathEqualTo(
+                                "/sap/opu/odata/sap/ZMOCK_PROCUREMENT_SRV/A_ProductSpecification"))
+                        .willReturn(okJson("{\"d\":{\"results\":[]}}")));
+
+        mvc.perform(
+                        MockMvcRequestBuilders.get("/erp/v1/items")
+                                .param("name", "품목")
+                                .header("X-ERP-Access-Token", SECRET_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(4))
+                .andExpect(jsonPath("$.data.items[0].packageRule").doesNotExist())
+                .andExpect(jsonPath("$.data.items[1].packageRule").doesNotExist())
+                .andExpect(jsonPath("$.data.items[2].packageRule").doesNotExist())
+                .andExpect(jsonPath("$.data.items[3].itemCode").value("MAT-OK"))
+                .andExpect(jsonPath("$.data.items[3].packageRule.unit").value("BOX"))
+                .andExpect(jsonPath("$.data.items[3].packageRule.qty").value("0.125"));
+    }
+
+    private void stubItemRows(String entity, String rows) {
+        erp.stubFor(
+                get(urlPathEqualTo("/sap/opu/odata/sap/API_PRODUCT_SRV/" + entity))
+                        .willReturn(okJson("{\"d\":{\"results\":[" + rows + "]}}")));
     }
 
     private void stubCsrf(String servicePath) {

@@ -21,6 +21,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Currency;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,6 +33,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
@@ -77,18 +79,30 @@ public class Quotes {
             "(?:[\\h\\p{Ps}\\p{Pe}*_·]*+[:：=|][\\s\\p{Ps}\\p{Pe}|*_]*+|"
                     + CURRENCY_SEPARATOR
                     + "++)";
+    // 통화나 금액임이 명시된 곳에서는 품번·수량 단위와 겹치는 ISO 통화 코드도 확인한다.
+    private static final String DECLARED_FOREIGN_CODES =
+            Currency.getAvailableCurrencies().stream()
+                    .map(Currency::getCurrencyCode)
+                    .filter(code -> !code.equals("KRW"))
+                    .collect(Collectors.joining("|", "(?:", ")(?![a-z0-9_-])"));
     private static final Pattern FOREIGN_CURRENCY_DECLARATION =
             Pattern.compile(
                     "(?im)(?:(?:통화|\\bcurrency)(?:\\h*(?:코드|단위|code|unit))?"
                             + "|\\b(?:prices?|amounts?|quoted|billed|payable)\\h+(?:are\\h+)?in"
-                            + "|(?:^[\\h|*•-]*+|[\\p{Ps}|]\\h*+)(?:(?:금액\\h*)?단위|(?:amount|price)\\h+unit)"
+                            + "|금액\\h*단위|\\b(?:amount|price)\\h+unit"
                             + "|단가|공급가액|공급가|총액|금액|합계|\\b(?:subtotal|total|price|amount))"
+                            + DECLARATION_SEPARATOR
+                            + "(?:"
+                            + DECLARED_FOREIGN_CODES
+                            + "|"
+                            + FOREIGN_CURRENCY_TOKEN
+                            + ")|(?:^[\\h|*•-]*+|[\\p{Ps}|]\\h*+)단위"
                             + DECLARATION_SEPARATOR
                             + "(?:"
                             + FOREIGN_CURRENCY_TOKEN
                             + ")");
     private static final Pattern WON_PREFIX = Pattern.compile("(?i)(?:[₩￦]|\\bKRW)\\h*$");
-    private static final Pattern WON_SUFFIX = Pattern.compile("(?i)\\h*(?:원|KRW\\b)");
+    private static final Pattern WON_SUFFIX = Pattern.compile("(?i)\\h*(?:원(?![가-힣])|KRW\\b)");
     private static final Pattern WON_UNIT =
             Pattern.compile("(?:단위\\s*[:：]?|\\()\\s*(?:천|만|백만|억)\\s*원");
     private static final Pattern SCALED = Pattern.compile("\\s*(?:[천백만억]|[KkMm](?![A-Za-z]))");

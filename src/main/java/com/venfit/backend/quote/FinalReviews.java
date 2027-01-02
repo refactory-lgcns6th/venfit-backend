@@ -41,7 +41,7 @@ public class FinalReviews {
 
     /** 글에 적힌 숫자 하나. 쉼표는 천 단위일 때만 잇는다("7,2EA"는 7과 2, "1,200,000"은 하나). */
     private static final Pattern WRITTEN_NUMBER =
-            Pattern.compile("(?:\\d{1,3}(?:,\\d{3})+(?!\\d)|\\d+)(?:\\.\\d+(?!,?\\d))?");
+            Pattern.compile("(?:\\d{1,3}(?:,\\d{3})+(?!\\d)|\\d+)(?:\\.\\d+(?![,.]?\\d))?");
 
     /** 금액 앞뒤에 오면 안 되는 것: 배수(만, K)와 외화. */
     private static final Pattern NOT_WON_AFTER =

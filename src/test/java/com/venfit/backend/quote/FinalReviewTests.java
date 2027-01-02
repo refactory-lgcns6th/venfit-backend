@@ -627,13 +627,20 @@ class FinalReviewTests {
         // 숫자로만 된 번호는 쉼표 뒤의 수치와 한 숫자로 합치지 않는다.
         jdbc.sql("UPDATE venfit.quote SET vendor_quote_no = '7'").update();
         for (String right :
-                List.of("견적 7,2EA, 최종 금액 1,200,000원", "견적 7,1,200,000원", "견적 7.1,200,000원")) {
+                List.of(
+                        "견적 7,2EA, 최종 금액 1,200,000원",
+                        "견적 7,1,200,000원",
+                        "견적 7.1,200,000원",
+                        "견적 7.1200000.00원")) {
             assertThat(prepare(basis, setup.v14(), right)).as(right).isEqualTo("OK");
         }
         assertThat(prepare(basis, setup.v14(), "견적 7,3EA")).isEqualTo("VALIDATION_FAILED");
         // 합치면 최종 금액(1200000)과 같아지는 틀린 수량
         jdbc.sql("UPDATE venfit.quote SET vendor_quote_no = '120000'").update();
         assertThat(prepare(basis, setup.v14(), "견적 120000,0EA")).isEqualTo("VALIDATION_FAILED");
+        // 마침표 뒤의 소수 수량(0.2)도 번호와 나눠 읽는다.
+        jdbc.sql("UPDATE venfit.quote SET vendor_quote_no = '1200000'").update();
+        assertThat(prepare(basis, setup.v14(), "견적 1200000.0.2EA")).isEqualTo("VALIDATION_FAILED");
     }
 
     @Test

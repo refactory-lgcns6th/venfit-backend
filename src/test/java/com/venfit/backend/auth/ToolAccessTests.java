@@ -488,6 +488,9 @@ class ToolAccessTests {
                                         "[POST] [/tools/v1/graph/query]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
+                                        "[GET] [/tools/v1/specs/{specType}/schema]",
+                                        List.of("VENDOR_RECOMMEND")),
+                                Map.entry(
                                         "[GET] [/tools/v1/vendors/{vendorId}/meta]",
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
@@ -593,6 +596,27 @@ class ToolAccessTests {
                                         .header("X-Pr-Line-Id", LINE)
                                         .contentType("application/json")
                                         .content("{}")))
+                .andExpect(status().is(status));
+    }
+
+    /** T-32. 업체 추천만 부른다. 통과하면 스키마가 없어 404다. */
+    @ParameterizedTest
+    @CsvSource({
+        "ERP_EVENT, VENDOR_RECOMMEND, recommendation, 404",
+        "ERP_EVENT, VENDOR_RECOMMEND, metadata, 403",
+        "ERP_EVENT, VENDOR_RECOMMEND, intake, 403",
+        "SCHEDULE, QUOTE_COMPARE, recommendation, 403"
+    })
+    void onlyTheRecommendationAgentReadsSpecSchemas(
+            String kind, String task, String agent, int status) throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, kind, task);
+        mvc.perform(
+                        onToolPort(
+                                get("/tools/v1/specs/no-such-spec/schema")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", agent)
+                                        .header("X-Pr-Line-Id", LINE)))
                 .andExpect(status().is(status));
     }
 

@@ -63,32 +63,41 @@ class ReceiptReflection {
         if (alreadyDone(previous, today)) {
             return;
         }
-        LocalDate since = previous.map(SuccessfulRun::date).orElse(today).minusDays(overlapDays);
+        String eventId = "schedule.receipt-reflect.daily/" + today;
+        LocalDate since =
+                previous.map(run -> run.date().minusDays(overlapDays))
+                        .orElseGet(() -> initialSince(tenant, today, startedAt));
         LocalDate earliestMissing =
                 previous.map(SuccessfulRun::earliestMissingItemCode).orElse(null);
         if (earliestMissing != null && earliestMissing.isBefore(since)) {
             since = earliestMissing;
         }
-        String token = access.erpReadToken();
-        List<CompletedReceipt> receipts = readReceipts(since, token);
-        List<CompletedReceipt> missingCodes =
-                receipts.stream().filter(r -> !hasItemCode(r)).toList();
-        LocalDate retryFrom =
-                missingCodes.stream()
-                        .map(CompletedReceipt::completedOn)
-                        .min(LocalDate::compareTo)
-                        .orElse(null);
-        Map<String, String> itemNames = readItemNames(tenant, receipts, token);
+        List<CompletedReceipt> receipts;
+        List<CompletedReceipt> missingCodes;
+        LocalDate retryFrom;
+        Map<String, String> itemNames;
+        try {
+            String token = access.erpReadToken();
+            receipts = readReceipts(since, token);
+            missingCodes = receipts.stream().filter(r -> !hasItemCode(r)).toList();
+            retryFrom =
+                    missingCodes.stream()
+                            .map(CompletedReceipt::completedOn)
+                            .min(LocalDate::compareTo)
+                            .orElse(null);
+            itemNames = readItemNames(tenant, receipts, token);
+        } catch (RuntimeException e) {
+            if (previous.isEmpty()) {
+                markInitialAttemptFailed(tenant, eventId, e);
+            }
+            throw e;
+        }
 
+        LocalDate queriedSince = since;
         boolean saved =
                 Boolean.TRUE.equals(
                         tx.execute(status -> {
-                            if (!jdbc.sql(
-                                                    "SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))")
-                                            .param("schedule.receipt-reflect.daily/" + tenant)
-                                            .query(Boolean.class)
-                                            .single()
-                                    || alreadyDone(lastSuccess(tenant), today)) {
+                            if (!tryLock(tenant) || alreadyDone(lastSuccess(tenant), today)) {
                                 return false;
                             }
                             receipts.stream()
@@ -99,17 +108,37 @@ class ReceiptReflection {
                             jdbc.sql(
                                             """
                                             INSERT INTO venfit.task_run
-                                                (tenant_id, start_kind, event_id, task, status, actor, started_at, ended_at, result)
-                                            VALUES (?, 'SCHEDULE', ?, 'TXN_ITEM_REFLECT', 'DONE', 'SYSTEM', ?, clock_timestamp(),
+                                                (tenant_id, start_kind, event_id, task, status, actor, payload, started_at, ended_at, result)
+                                            VALUES (?, 'SCHEDULE', ?, 'TXN_ITEM_REFLECT', 'DONE', 'SYSTEM',
+                                                    jsonb_build_object('since', ?::text), ?, clock_timestamp(),
                                                     jsonb_build_object('missingItemCode',
                                                         jsonb_build_object('count', ?::int, 'earliestCompletedOn', ?::date)))
+                                            ON CONFLICT (tenant_id, event_id, task) DO UPDATE
+                                            SET status = 'DONE',
+                                                started_at = EXCLUDED.started_at,
+                                                ended_at = clock_timestamp(),
+                                                result = EXCLUDED.result,
+                                                updated_at = clock_timestamp()
+                                            WHERE venfit.task_run.status <> 'DONE'
                                             """)
                                     .params(
                                             tenant,
-                                            "schedule.receipt-reflect.daily/" + today,
+                                            eventId,
+                                            queriedSince.toString(),
                                             startedAt,
                                             missingCodes.size(),
                                             retryFrom)
+                                    .update();
+                            jdbc.sql(
+                                            """
+                                            UPDATE venfit.task_run
+                                            SET status = 'FAILED',
+                                                ended_at = COALESCE(ended_at, clock_timestamp()),
+                                                updated_at = clock_timestamp()
+                                            WHERE tenant_id = ? AND task = 'TXN_ITEM_REFLECT'
+                                              AND status = 'RUNNING' AND event_id <> ?
+                                            """)
+                                    .params(tenant, eventId)
                                     .update();
                             return true;
                         }));
@@ -119,6 +148,78 @@ class ReceiptReflection {
     }
 
     private record SuccessfulRun(LocalDate date, LocalDate earliestMissingItemCode) {}
+
+    private boolean tryLock(UUID tenant) {
+        return Boolean.TRUE.equals(
+                jdbc.sql("SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))")
+                        .param("schedule.receipt-reflect.daily/" + tenant)
+                        .query(Boolean.class)
+                        .single());
+    }
+
+    private LocalDate initialSince(UUID tenant, LocalDate today, OffsetDateTime startedAt) {
+        LocalDate defaultSince = today.minusDays(overlapDays);
+        LocalDate recorded =
+                tx.execute(status -> {
+                    LocalDate existing = earliestAttemptSince(tenant);
+                    if (existing != null) {
+                        return existing;
+                    }
+                    if (!tryLock(tenant) || lastSuccess(tenant).isPresent()) {
+                        return defaultSince;
+                    }
+                    existing = earliestAttemptSince(tenant);
+                    if (existing != null) {
+                        return existing;
+                    }
+                    jdbc.sql(
+                                    """
+                                    INSERT INTO venfit.task_run
+                                        (tenant_id, start_kind, event_id, task, status, actor, payload, started_at)
+                                    VALUES (?, 'SCHEDULE', ?, 'TXN_ITEM_REFLECT', 'RUNNING', 'SYSTEM',
+                                            jsonb_build_object('since', ?::text), ?)
+                                    ON CONFLICT (tenant_id, event_id, task) DO NOTHING
+                                    """)
+                            .params(
+                                    tenant,
+                                    "schedule.receipt-reflect.daily/" + today,
+                                    defaultSince.toString(),
+                                    startedAt)
+                            .update();
+                    return defaultSince;
+                });
+        return recorded != null && recorded.isBefore(defaultSince) ? recorded : defaultSince;
+    }
+
+    private LocalDate earliestAttemptSince(UUID tenant) {
+        return jdbc.sql(
+                        """
+                        SELECT min((payload ->> 'since')::date)
+                        FROM venfit.task_run
+                        WHERE tenant_id = ? AND task = 'TXN_ITEM_REFLECT'
+                          AND payload ->> 'since' IS NOT NULL
+                        """)
+                .param(tenant)
+                .query(LocalDate.class)
+                .optional()
+                .orElse(null);
+    }
+
+    private void markInitialAttemptFailed(UUID tenant, String eventId, RuntimeException cause) {
+        try {
+            jdbc.sql(
+                            """
+                            UPDATE venfit.task_run
+                            SET status = 'FAILED', ended_at = clock_timestamp(), updated_at = clock_timestamp()
+                            WHERE tenant_id = ? AND event_id = ? AND task = 'TXN_ITEM_REFLECT'
+                              AND status = 'RUNNING'
+                            """)
+                    .params(tenant, eventId)
+                    .update();
+        } catch (RuntimeException suppressed) {
+            cause.addSuppressed(suppressed);
+        }
+    }
 
     private Optional<SuccessfulRun> lastSuccess(UUID tenant) {
         return jdbc.sql(

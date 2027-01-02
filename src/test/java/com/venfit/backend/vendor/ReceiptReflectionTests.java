@@ -220,6 +220,58 @@ class ReceiptReflectionTests extends RfqApiTest {
     }
 
     @Test
+    void keepsInitialSinceAcrossDaysWhenFirstRunFails() {
+        String nextPage = FIRST_QUERY + "&cursor=next";
+        var earliest =
+                new ErpReceipt(
+                        "A",
+                        "receipt-459",
+                        "00001",
+                        "V459",
+                        "000-00-01014",
+                        "MAT-459",
+                        "2026-12-25");
+        page(FIRST_QUERY, "next", earliest);
+        ADAPTER.receiptPages.put(nextPage, "503 ERP_UNAVAILABLE");
+        expectLookupFailure(FIRST);
+
+        assertThat(names()).isEmpty();
+        assertThat(done()).isZero();
+
+        page(nextPage, null, receipt("B", "MAT-459"));
+        ADAPTER.items = "503 ERP_UNAVAILABLE";
+        expectLookupFailure(FIRST.plusDays(1));
+
+        assertThat(names()).isEmpty();
+        assertThat(done()).isZero();
+
+        items(RAW_NAME);
+        reflection.run(FIRST.plusDays(2));
+        reflection.run(FIRST.plusDays(3));
+
+        assertThat(ADAPTER.receiptQueries)
+                .containsExactly(
+                        FIRST_QUERY,
+                        nextPage,
+                        FIRST_QUERY,
+                        nextPage,
+                        FIRST_QUERY,
+                        nextPage,
+                        "since=2026-12-27");
+        assertThat(
+                        jdbc.sql(
+                                        """
+                                        SELECT site_code || '/' || completed_on
+                                        FROM venfit.receipt_record WHERE order_no = 'receipt-459' ORDER BY site_code
+                                        """)
+                                .query(String.class)
+                                .list())
+                .containsExactly("A/2026-12-25", "B/2026-12-27");
+        assertThat(names()).containsExactly(RAW_NAME, RAW_NAME);
+        assertThat(done()).isEqualTo(2);
+    }
+
+    @Test
     void retriesMissingNameAfterReceiptFallsOutsideOverlap() {
         page(FIRST_QUERY, null, receipt("A", "MAT-459"));
         ADAPTER.items = "{\"result\":\"NONE\",\"items\":[]}";

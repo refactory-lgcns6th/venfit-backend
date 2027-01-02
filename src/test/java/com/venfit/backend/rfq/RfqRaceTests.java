@@ -249,6 +249,8 @@ class RfqRaceTests extends RfqApiTest {
     }
 
     private int waiting() {
+        // 트랜잭션 안에서는 접속 목록이 처음 읽은 때로 고정돼 새 연결이 보이지 않는다
+        jdbc.sql("SELECT pg_stat_clear_snapshot()::text").query(String.class).list();
         return jdbc.sql(
                         "SELECT count(DISTINCT l.pid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database()")
                 .query(Integer.class)

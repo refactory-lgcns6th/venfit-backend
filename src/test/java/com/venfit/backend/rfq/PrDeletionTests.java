@@ -377,10 +377,15 @@ class PrDeletionTests extends RfqApiTest {
                                                     .isEqualTo(200)));
                     await().pollInSameThread()
                             .atMost(Duration.ofSeconds(20))
-                            .until(() ->
-                                    count(
-                                                    "purchase_request, pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
-                                            == 2);
+                            .until(() -> {
+                                // 트랜잭션 안에서는 접속 목록이 처음 읽은 때로 고정돼 새 연결이 보이지 않는다
+                                jdbc.sql("SELECT pg_stat_clear_snapshot()::text")
+                                        .query(String.class)
+                                        .list();
+                                return count(
+                                                "purchase_request, pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                                        == 2;
+                            });
                     return started;
                 });
         calls.forEach(CompletableFuture::join);

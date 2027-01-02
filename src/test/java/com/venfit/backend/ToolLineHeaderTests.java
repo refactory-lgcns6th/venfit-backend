@@ -38,6 +38,7 @@ class ToolLineHeaderTests {
         "GET, erp/suppliers/{id}/transactions",
         "POST, metadata/collect",
         "POST, vendors/candidates",
+        "POST, terms/resolve",
         "POST, graph/query",
         "GET, specs/bearing/schema",
         "GET, vendors/1014/meta",

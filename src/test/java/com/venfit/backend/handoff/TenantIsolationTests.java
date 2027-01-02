@@ -58,6 +58,7 @@ abstract class TenantIsolationTests extends RfqApiTest {
                     "POST /api/v1/admin/signal-permission",
                     "POST /api/v1/auth/logout",
                     "POST /tools/v1/legal/search", // 모든 고객사가 함께 쓰는 조문
+                    "POST /tools/v1/terms/resolve", // 모든 고객사가 함께 쓰는 표현
                     "POST /tools/v1/graph/query", // 고객사 자료가 없는 스펙 그래프
                     "POST /tools/v1/web/search", // 공개 웹
                     "POST /tools/v1/web/fetch"); // 공개 웹 페이지

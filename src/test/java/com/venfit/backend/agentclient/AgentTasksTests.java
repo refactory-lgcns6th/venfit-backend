@@ -89,7 +89,8 @@ class AgentTasksTests extends RfqApiTest {
                 "QUOTE_COMPARE|{\"quoteId\":\"a\"}",
                 "NEGO_TARGET|{\"rfqVendorIds\":[\"b\"],\"quoteComparisonId\":\"a\"}",
                 "NEGOTIATION_DRAFT|{\"draftId\":\"a\",\"draftVersionId\":\"b\"}",
-                "LEGAL_REVIEW|{\"draftId\":\"a\",\"versionNo\":2,\"payloadHash\":\"b\"}"
+                "LEGAL_REVIEW|{\"draftId\":\"a\",\"versionNo\":2,\"payloadHash\":\"b\"}",
+                "FINAL_REVIEW|{\"quoteComparisonId\":\"a\"}"
             })
     void sendsTheInputOfTheSpecification(String task, String input) {
         UUID run = enqueue(task, input.replaceFirst("\\{", "{\"extra\":\"x\","));
@@ -183,14 +184,14 @@ class AgentTasksTests extends RfqApiTest {
     @ValueSource(strings = {"", "   "})
     void startsAllTasksWhenConfiguredTasksAreBlank(String configured) {
         enqueue("RFQ_DRAFT", "{\"rfqId\":\"a\",\"rfqVendorIds\":[\"b\"]}");
-        enqueue("QUOTE_COMPARE", "{\"quoteId\":\"a\"}");
+        enqueue("FINAL_REVIEW", "{\"quoteComparisonId\":\"a\"}");
         AgentTasks all = tasksFor(agent, configured);
 
         all.startNext();
         all.startNext();
 
         verify(agent).start(any(), eq("RFQ_DRAFT"), any(), any(), any(), eq(false), any());
-        verify(agent).start(any(), eq("QUOTE_COMPARE"), any(), any(), any(), eq(false), any());
+        verify(agent).start(any(), eq("FINAL_REVIEW"), any(), any(), any(), eq(false), any());
     }
 
     @ParameterizedTest

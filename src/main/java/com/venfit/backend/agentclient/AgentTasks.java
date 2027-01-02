@@ -45,7 +45,8 @@ class AgentTasks {
                     entry("QUOTE_COMPARE", Set.of("quoteId")),
                     entry("NEGO_TARGET", Set.of("rfqVendorIds", "quoteComparisonId")),
                     entry("NEGOTIATION_DRAFT", Set.of("draftId", "draftVersionId")),
-                    entry("LEGAL_REVIEW", Set.of("draftId", "versionNo", "payloadHash")));
+                    entry("LEGAL_REVIEW", Set.of("draftId", "versionNo", "payloadHash")),
+                    entry("FINAL_REVIEW", Set.of("quoteComparisonId")));
 
     /** 보류로 멈추는 작업. 통지 메일은 끝난 품목행에 쓰므로 보류와 관계없다. */
     static final List<String> HOLDABLE =

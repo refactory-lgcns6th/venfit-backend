@@ -170,14 +170,17 @@ class NegotiationClosureTests extends NegotiationApiTest {
         String comparison = compare();
         String old = review(comparison).data().path("quoteComparisonId").asString();
         assertThat(old).isNotEmpty();
+        assertThat(count("task_run WHERE task = 'FINAL_REVIEW'")).isEqualTo(1);
         negotiate(key(), comparison, vendor);
         assertThat(select(old).code()).isEqualTo("REVIEW_VERSION_STALE");
         assertThat(review(compare()).code()).isEqualTo("NEGOTIATION_NOT_CLOSED");
         close(vendor, key());
         assertThat(select(old).code()).isEqualTo("REVIEW_VERSION_STALE");
-        var next = review(compare());
+        assertThat(compare()).isEqualTo(comparison);
+        var next = review(comparison);
         assertThat(next.status()).isEqualTo(200);
         assertThat(next.data().path("quoteComparisonId").asString()).isNotEqualTo(old);
+        assertThat(count("task_run WHERE task = 'FINAL_REVIEW'")).isEqualTo(2);
     }
 
     private Reply close(String rfqVendorId, String key) {

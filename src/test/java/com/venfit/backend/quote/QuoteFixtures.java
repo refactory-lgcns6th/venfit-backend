@@ -28,13 +28,18 @@ final class QuoteFixtures {
     record RfqSetup(UUID rfqId, UUID v14, UUID v01, UUID v16) {}
 
     static RfqSetup insertRfqAndThreeVendors(JdbcClient jdbc, OffsetDateTime deadline) {
+        return insertRfqAndThreeVendors(jdbc, LINE, deadline);
+    }
+
+    static RfqSetup insertRfqAndThreeVendors(
+            JdbcClient jdbc, UUID lineId, OffsetDateTime deadline) {
         UUID rfqId =
                 jdbc.sql(
                                 """
                                 INSERT INTO venfit.rfq (tenant_id, purchase_request_line_id, rfq_type, snapshot, reply_deadline, created_by, status)
                                 VALUES (?, ?, 'STANDARD', '{}'::jsonb, ?, 'P20101', 'OPEN') RETURNING rfq_id\
                                 """)
-                        .params(TENANT, LINE, deadline)
+                        .params(TENANT, lineId, deadline)
                         .query(UUID.class)
                         .single();
         UUID v14 = insertVendor(jdbc, rfqId, 1014L, "sales@v14.example", deadline);

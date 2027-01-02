@@ -4,12 +4,13 @@ import com.venfit.backend.common.Access;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.erpclient.ErpClient;
 import com.venfit.backend.erpclient.ErpClient.CompletedReceipt;
-import com.venfit.backend.erpclient.ErpClient.Item;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -26,7 +27,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** E-13. 모든 페이지를 처리한 트랜잭션에서만 마지막 성공일을 남긴다. */
+/** E-13. ERP 조회를 모두 마친 뒤 입고 기록과 실행 이력을 함께 저장한다. */
 @Service
 class ReceiptReflection {
 
@@ -57,100 +58,155 @@ class ReceiptReflection {
     void run(OffsetDateTime startedAt) {
         LocalDate today = startedAt.atZoneSameInstant(SEOUL).toLocalDate();
         UUID tenant = access.tenantId();
-        tx.executeWithoutResult(status -> {
-            if (!jdbc.sql("SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))")
-                    .param("schedule.receipt-reflect.daily/" + tenant)
-                    .query(Boolean.class)
-                    .single()) {
-                return;
-            }
-            LocalDate lastDone =
-                    jdbc.sql(
-                                    """
-                                    SELECT max((started_at AT TIME ZONE 'Asia/Seoul')::date)
-                                    FROM venfit.task_run
-                                    WHERE tenant_id = ? AND task = 'TXN_ITEM_REFLECT' AND status = 'DONE'
-                                    """)
-                            .param(tenant)
-                            .query(LocalDate.class)
-                            .optional()
-                            .orElse(null);
-            if (lastDone != null && !lastDone.isBefore(today)) {
-                return;
-            }
-            LocalDate since = (lastDone == null ? today : lastDone).minusDays(overlapDays);
-            int skipped = importReceipts(tenant, since, access.erpReadToken());
-            confirmReceipts(tenant);
-            jdbc.sql(
-                            """
-                            INSERT INTO venfit.task_run
-                                (tenant_id, start_kind, event_id, task, status, actor, started_at, ended_at)
-                            VALUES (?, 'SCHEDULE', ?, 'TXN_ITEM_REFLECT', 'DONE', 'SYSTEM', ?, now())
-                            """)
-                    .params(tenant, "schedule.receipt-reflect.daily/" + today, startedAt)
-                    .update();
-            if (skipped > 0) {
-                log.warn("ERP 품목코드가 없어 입고 기록을 보류함. count={}", skipped);
-            }
-        });
+        Optional<SuccessfulRun> previous = lastSuccess(tenant);
+        if (alreadyDone(previous, today)) {
+            return;
+        }
+        LocalDate since = previous.map(SuccessfulRun::date).orElse(today).minusDays(overlapDays);
+        LocalDate earliestMissing =
+                previous.map(SuccessfulRun::earliestMissingItemCode).orElse(null);
+        if (earliestMissing != null && earliestMissing.isBefore(since)) {
+            since = earliestMissing;
+        }
+        String token = access.erpReadToken();
+        List<CompletedReceipt> receipts = readReceipts(since, token);
+        List<CompletedReceipt> missingCodes =
+                receipts.stream().filter(r -> !hasItemCode(r)).toList();
+        LocalDate retryFrom =
+                missingCodes.stream()
+                        .map(CompletedReceipt::completedOn)
+                        .min(LocalDate::compareTo)
+                        .orElse(null);
+        Map<String, String> itemNames = readItemNames(tenant, receipts, token);
+
+        boolean saved =
+                Boolean.TRUE.equals(
+                        tx.execute(status -> {
+                            if (!jdbc.sql(
+                                                    "SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))")
+                                            .param("schedule.receipt-reflect.daily/" + tenant)
+                                            .query(Boolean.class)
+                                            .single()
+                                    || alreadyDone(lastSuccess(tenant), today)) {
+                                return false;
+                            }
+                            receipts.stream()
+                                    .filter(ReceiptReflection::hasItemCode)
+                                    .forEach(r -> save(tenant, r));
+                            itemNames.forEach((code, name) -> fillItemName(tenant, code, name));
+                            confirmReceipts(tenant);
+                            jdbc.sql(
+                                            """
+                                            INSERT INTO venfit.task_run
+                                                (tenant_id, start_kind, event_id, task, status, actor, started_at, ended_at, result)
+                                            VALUES (?, 'SCHEDULE', ?, 'TXN_ITEM_REFLECT', 'DONE', 'SYSTEM', ?, clock_timestamp(),
+                                                    jsonb_build_object('missingItemCode',
+                                                        jsonb_build_object('count', ?::int, 'earliestCompletedOn', ?::date)))
+                                            """)
+                                    .params(
+                                            tenant,
+                                            "schedule.receipt-reflect.daily/" + today,
+                                            startedAt,
+                                            missingCodes.size(),
+                                            retryFrom)
+                                    .update();
+                            return true;
+                        }));
+        if (saved && !missingCodes.isEmpty()) {
+            log.warn("ERP 품목코드가 없어 입고 기록을 보류함. count={}", missingCodes.size());
+        }
     }
 
-    private int importReceipts(UUID tenant, LocalDate since, String token) {
-        Map<String, Optional<Item>> items = new HashMap<>();
+    private record SuccessfulRun(LocalDate date, LocalDate earliestMissingItemCode) {}
+
+    private Optional<SuccessfulRun> lastSuccess(UUID tenant) {
+        return jdbc.sql(
+                        """
+                        SELECT (started_at AT TIME ZONE 'Asia/Seoul')::date AS run_date,
+                               (result #>> '{missingItemCode,earliestCompletedOn}')::date AS retry_from
+                        FROM venfit.task_run
+                        WHERE tenant_id = ? AND task = 'TXN_ITEM_REFLECT' AND status = 'DONE'
+                        ORDER BY started_at DESC LIMIT 1
+                        """)
+                .param(tenant)
+                .query((rs, i) ->
+                        new SuccessfulRun(
+                                rs.getObject("run_date", LocalDate.class),
+                                rs.getObject("retry_from", LocalDate.class)))
+                .optional();
+    }
+
+    private static boolean alreadyDone(Optional<SuccessfulRun> lastSuccess, LocalDate today) {
+        return lastSuccess.filter(run -> !run.date().isBefore(today)).isPresent();
+    }
+
+    private static boolean hasItemCode(CompletedReceipt receipt) {
+        return receipt.itemCode() != null && !receipt.itemCode().isBlank();
+    }
+
+    private List<CompletedReceipt> readReceipts(LocalDate since, String token) {
+        List<CompletedReceipt> receipts = new ArrayList<>();
         Set<String> seenCursors = new HashSet<>();
-        int skipped = 0;
         String cursor = null;
         do {
             var page = erp.completedReceipts(token, since, cursor).data();
-            for (CompletedReceipt receipt : page.receipts()) {
-                if (receipt.itemCode() == null || receipt.itemCode().isBlank()) {
-                    skipped++;
-                    continue;
-                }
-                Item item =
-                        items.computeIfAbsent(receipt.itemCode(), code -> findItem(token, code))
-                                .orElse(null);
-                save(tenant, receipt, item);
-            }
+            receipts.addAll(page.receipts());
             cursor = page.nextCursor();
             if (cursor != null && (cursor.isBlank() || !seenCursors.add(cursor))) {
                 throw new IllegalStateException("A-14의 다음 페이지를 확인할 수 없습니다.");
             }
         } while (cursor != null);
-        return skipped;
+        return receipts;
     }
 
-    private Optional<Item> findItem(String token, String code) {
+    private Map<String, String> readItemNames(
+            UUID tenant, List<CompletedReceipt> receipts, String token) {
+        Set<String> codes =
+                new HashSet<>(
+                        jdbc.sql(
+                                        """
+                                        SELECT DISTINCT item_code FROM venfit.receipt_record
+                                        WHERE tenant_id = ? AND confirmed_at IS NULL AND item_name IS NULL
+                                        """)
+                                .param(tenant)
+                                .query(String.class)
+                                .list());
+        receipts.stream()
+                .filter(ReceiptReflection::hasItemCode)
+                .map(CompletedReceipt::itemCode)
+                .forEach(codes::add);
+        Map<String, String> names = new HashMap<>();
+        codes.forEach(code -> names.put(code, findItemName(token, code)));
+        return names;
+    }
+
+    private String findItemName(String token, String code) {
         var data = erp.items(token, null, null, null, code).data();
         if (!"SINGLE".equals(data.result()) || data.items().size() != 1) {
-            return Optional.empty();
+            return null;
         }
-        Item item = data.items().getFirst();
+        var item = data.items().getFirst();
         if (!code.equals(item.itemCode())) {
             throw new IllegalStateException("A-01의 품목코드가 일치하지 않습니다.");
         }
-        return Optional.of(item);
+        return item.standardName();
     }
 
-    private void save(UUID tenant, CompletedReceipt receipt, Item item) {
-        String name =
-                item == null || item.standardName() == null || item.standardName().isBlank()
-                        ? null
-                        : item.standardName();
+    private void save(UUID tenant, CompletedReceipt receipt) {
+        // A-01 규격은 미확인으로 두며 속성명 없는 원문의 전달 방식은 #465에서 정함.
         var pending =
                 jdbc.sql(
                                 """
                                 INSERT INTO venfit.receipt_record AS r
                                     (tenant_id, site_code, order_no, line_no, supplier_code, item_code, completed_on,
-                                     base_month, business_no, item_name, spec, checked_at)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, now())
+                                     base_month, business_no, checked_at)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, now())
                                 ON CONFLICT (tenant_id, site_code, order_no, line_no) DO UPDATE
                                 SET business_no = COALESCE(r.business_no, EXCLUDED.business_no),
-                                    item_name = COALESCE(r.item_name, EXCLUDED.item_name),
-                                    spec = COALESCE(r.spec, EXCLUDED.spec), checked_at = now()
+                                    checked_at = now()
                                 WHERE r.confirmed_at IS NULL AND r.item_code = EXCLUDED.item_code
                                   AND r.supplier_code = EXCLUDED.supplier_code
-                                RETURNING business_no, item_name
+                                RETURNING business_no
                                 """)
                         .params(
                                 tenant,
@@ -161,28 +217,39 @@ class ReceiptReflection {
                                 receipt.itemCode(),
                                 receipt.completedOn(),
                                 receipt.completedOn().withDayOfMonth(1),
-                                businessNo(receipt.businessRegNo()),
-                                name,
-                                receiptSpec(item))
-                        .query((rs, i) ->
-                                new Pending(rs.getString("business_no"), rs.getString("item_name")))
+                                businessNo(receipt.businessRegNo()))
+                        .query((rs, i) -> new Pending(rs.getString("business_no")))
                         .optional();
-        pending.ifPresent(row -> {
-            registerVendor(tenant, receipt, row.businessNo());
-            if (row.itemName() == null) {
-                jdbc.sql(
-                                """
-                                INSERT INTO venfit.tenant_code_map (tenant_id, map_kind, source_key, status)
-                                VALUES (?, 'ERP_ITEM_CODE', ?, 'CANDIDATE')
-                                ON CONFLICT (tenant_id, map_kind, source_scope, source_key) DO NOTHING
-                                """)
-                        .params(tenant, receipt.itemCode())
-                        .update();
-            }
-        });
+        pending.ifPresent(row -> registerVendor(tenant, receipt.supplierCode(), row.businessNo()));
     }
 
-    private record Pending(String businessNo, String itemName) {}
+    private void fillItemName(UUID tenant, String code, String name) {
+        if (name != null && !name.isBlank()) {
+            jdbc.sql(
+                            """
+                            UPDATE venfit.receipt_record SET item_name = ?, checked_at = now()
+                            WHERE tenant_id = ? AND item_code = ? AND confirmed_at IS NULL AND item_name IS NULL
+                            """)
+                    .params(name, tenant, code)
+                    .update();
+            return;
+        }
+        jdbc.sql(
+                        """
+                        INSERT INTO venfit.tenant_code_map (tenant_id, map_kind, source_key, status)
+                        SELECT :tenant, 'ERP_ITEM_CODE', :code, 'CANDIDATE'
+                        WHERE EXISTS (
+                            SELECT 1 FROM venfit.receipt_record
+                            WHERE tenant_id = :tenant AND item_code = :code AND confirmed_at IS NULL AND item_name IS NULL
+                        )
+                        ON CONFLICT (tenant_id, map_kind, source_scope, source_key) DO NOTHING
+                        """)
+                .param("tenant", tenant)
+                .param("code", code)
+                .update();
+    }
+
+    private record Pending(String businessNo) {}
 
     private static String required(String value) {
         if (Objects.requireNonNull(value).isBlank()) {
@@ -199,17 +266,12 @@ class ReceiptReflection {
         return digits.matches("[0-9]{10}") ? digits : null;
     }
 
-    // shortcut: 규격 미확인으로 보류함, A-01에서 C-04로 옮길 규칙이 확인되면 적용함(#459)
-    private static String receiptSpec(Item item) {
-        return null;
-    }
-
-    private void registerVendor(UUID tenant, CompletedReceipt receipt, String businessNo) {
+    private void registerVendor(UUID tenant, String supplierCode, String businessNo) {
         jdbc.sql(
                         """
                         INSERT INTO venfit.tenant_code_map AS m
-                            (tenant_id, map_kind, source_scope, source_key, source_text, vendor_id, status, confirmed_by, confirmed_at)
-                        SELECT :tenant, 'ERP_VENDOR_CODE', :site, :code,
+                            (tenant_id, map_kind, source_key, source_text, vendor_id, status, confirmed_by, confirmed_at)
+                        SELECT :tenant, 'ERP_VENDOR_CODE', :code,
                                v.vendor_name, v.vendor_id, CASE WHEN v.vendor_id IS NULL THEN 'CANDIDATE' ELSE 'CONFIRMED' END,
                                CASE WHEN v.vendor_id IS NOT NULL THEN 'SYSTEM' END,
                                CASE WHEN v.vendor_id IS NOT NULL THEN now() END
@@ -224,8 +286,7 @@ class ReceiptReflection {
                           AND EXCLUDED.status = 'CONFIRMED'
                         """)
                 .param("tenant", tenant)
-                .param("site", receipt.siteCode())
-                .param("code", receipt.supplierCode())
+                .param("code", supplierCode)
                 .param("business", businessNo)
                 .update();
     }
@@ -235,18 +296,16 @@ class ReceiptReflection {
         jdbc.sql(
                         """
                         UPDATE venfit.receipt_record r
-                        SET vendor_id = b.vendor_id, confirmed_at = now(), checked_at = now()
-                        FROM common_mirror.business_registration b
+                        SET vendor_id = m.vendor_id, confirmed_at = now(), checked_at = now()
+                        FROM venfit.tenant_code_map m
                         WHERE r.tenant_id = ? AND r.confirmed_at IS NULL
-                          AND r.item_name IS NOT NULL AND r.spec IS NOT NULL
-                          AND b.registration_no = r.business_no
-                          AND b.vendor_id = (
-                              SELECT CASE WHEN m.status = 'CONFIRMED' THEN m.vendor_id END
-                              FROM venfit.tenant_code_map m
-                              WHERE m.tenant_id = r.tenant_id AND m.map_kind = 'ERP_VENDOR_CODE'
-                                AND m.source_key = r.supplier_code AND m.source_scope IN ('', r.site_code)
-                                AND m.deleted_at IS NULL
-                              ORDER BY (m.source_scope = r.site_code) DESC LIMIT 1
+                          AND r.business_no IS NOT NULL AND r.item_name IS NOT NULL AND r.spec IS NOT NULL
+                          AND m.tenant_id = r.tenant_id AND m.map_kind = 'ERP_VENDOR_CODE'
+                          AND m.source_key = r.supplier_code AND m.source_scope = ''
+                          AND m.status = 'CONFIRMED' AND m.deleted_at IS NULL
+                          AND NOT EXISTS (
+                              SELECT 1 FROM common_mirror.business_registration b
+                              WHERE b.registration_no = r.business_no AND b.vendor_id <> m.vendor_id
                           )
                         """)
                 .param(tenant)

@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -58,7 +59,7 @@ class ReceiptReflectionTests extends RfqApiTest {
                                         """)
                                 .query(Integer.class)
                                 .single())
-                .isEqualTo(2);
+                .isOne();
         assertThat(
                         jdbc.sql(
                                         """
@@ -92,18 +93,20 @@ class ReceiptReflectionTests extends RfqApiTest {
     @Test
     void replaysFromLastSuccessfulDayAfterErpFailures() {
         reflection.run(FIRST);
-        String laterQuery = FIRST_QUERY;
+        String nextPage = FIRST_QUERY + "&cursor=next";
         items(RAW_NAME);
-        page(laterQuery, "next", receipt("A", "MAT-459"));
-        ADAPTER.receiptPages.put(laterQuery + "&cursor=next", "503 ERP_UNAVAILABLE");
+        page(FIRST_QUERY, "next", receipt("A", "MAT-459"));
+        ADAPTER.receiptPages.put(nextPage, "503 ERP_UNAVAILABLE");
         expectLookupFailure(FIRST.plusDays(1));
 
         assertThat(names()).isEmpty();
         assertThat(done()).isOne();
+        assertThat(ADAPTER.count("GET", "/erp/v1/items")).isZero();
 
-        page(laterQuery + "&cursor=next", null, receipt("B", "MAT-459"));
+        page(nextPage, null, receipt("B", "MAT-459"));
         ADAPTER.items = "503 ERP_UNAVAILABLE";
         expectLookupFailure(FIRST.plusDays(2));
+        assertThat(names()).isEmpty();
         assertThat(done()).isOne();
 
         items(RAW_NAME);
@@ -114,17 +117,18 @@ class ReceiptReflectionTests extends RfqApiTest {
         assertThat(ADAPTER.receiptQueries)
                 .containsExactly(
                         FIRST_QUERY,
-                        laterQuery,
-                        laterQuery + "&cursor=next",
-                        laterQuery,
-                        laterQuery,
-                        laterQuery + "&cursor=next",
+                        FIRST_QUERY,
+                        nextPage,
+                        FIRST_QUERY,
+                        nextPage,
+                        FIRST_QUERY,
+                        nextPage,
                         "since=2026-12-29");
         assertThat(done()).isEqualTo(3);
     }
 
     @Test
-    void waitsForItemLookupAndFillsOnlyMissingName() {
+    void retriesMissingNameAfterReceiptFallsOutsideOverlap() {
         page(FIRST_QUERY, null, receipt("A", "MAT-459"));
         ADAPTER.items = "{\"result\":\"NONE\",\"items\":[]}";
         reflection.run(FIRST);
@@ -143,70 +147,141 @@ class ReceiptReflectionTests extends RfqApiTest {
                 {"result":"MULTIPLE","items":[{"itemCode":"MAT-459","standardName":"첫째"},
                                              {"itemCode":"MAT-459","standardName":"둘째"}]}
                 """;
-        reflection.run(FIRST.plusDays(1));
+        reflection.run(FIRST.plusDays(7));
         assertThat(names()).containsExactly((String) null);
 
-        page("since=2026-12-26", null, receipt("A", "MAT-459"));
         items(" \t ");
-        reflection.run(FIRST.plusDays(2));
+        reflection.run(FIRST.plusDays(8));
         assertThat(names()).containsExactly((String) null);
 
-        page("since=2026-12-27", null, receipt("A", "MAT-459"));
         items(RAW_NAME);
-        reflection.run(FIRST.plusDays(3));
+        reflection.run(FIRST.plusDays(9));
         assertThat(names()).containsExactly(RAW_NAME);
+        assertThat(ADAPTER.receiptQueries)
+                .containsExactly(FIRST_QUERY, FIRST_QUERY, "since=2027-01-01", "since=2027-01-02");
+        assertThat(ADAPTER.count("GET", "/erp/v1/items")).isEqualTo(4);
     }
 
     @Test
-    void exposesPreparedReceiptOnlyAfterBuyerConfirmsVendor() {
-        jdbc.sql(
-                        """
-                        INSERT INTO venfit.receipt_record
-                            (tenant_id, site_code, order_no, line_no, supplier_code, item_code, completed_on,
-                             base_month, vendor_id, business_no, item_name, spec)
-                        VALUES ('00000000-0000-4000-8000-0000000000c1', 'A', 'receipt-459', '00001', 'V459',
-                                'MAT-459', '2026-10-01', '2026-10-01', 1014, '0000001014', ?,
-                                '[{"axis":"길이","value":120,"unit":"mm"}]')
-                        """)
-                .param(RAW_NAME)
-                .update();
-        jdbc.sql(
-                        """
-                        INSERT INTO venfit.tenant_code_map (tenant_id, map_kind, source_scope, source_key, status)
-                        VALUES ('00000000-0000-4000-8000-0000000000c1', 'ERP_VENDOR_CODE', 'A', 'V459', 'CANDIDATE')
-                        """)
-                .update();
-
+    void usesBuyerMappingForUnregisteredBusinessNumberAndKeepsMissingNumberPending() {
+        items(RAW_NAME);
+        page(
+                FIRST_QUERY,
+                null,
+                receipt("A", "MAT-459", "V459", "1234567459"),
+                receipt("B", "MAT-459", "V459", null));
         reflection.run(FIRST);
+        ADAPTER.receiptPages.clear();
         assertThat(vendorItems()).doesNotContain(RAW_NAME);
         assertThat(signalCount()).isZero();
-        var candidate = read(MAPPINGS + "?mapKind=ERP_VENDOR_CODE").data().path(0);
-        assertThat(candidate.path("sourceKey").asString()).isEqualTo("V459");
-        assertThat(
-                        write(
-                                        MAPPINGS
-                                                + "/"
-                                                + candidate.path("tenantCodeMapId").asString()
-                                                + "/confirm",
-                                        null,
-                                        Map.of("vendorId", 1014))
-                                .status())
-                .isEqualTo(200);
+        confirmVendor("V459", 1014);
 
         reflection.run(FIRST.plusDays(1));
+        assertThat(confirmedSites()).isEmpty();
+        provideSpec();
+        reflection.run(FIRST.plusDays(2));
 
         assertThat(vendorItems()).contains(RAW_NAME);
         assertThat(signalCount()).isOne();
+        assertThat(confirmedSites()).containsExactly("A");
+        assertThat(
+                        jdbc.sql(
+                                        """
+                                        SELECT business_no FROM venfit.receipt_record WHERE order_no = 'receipt-459' AND site_code = 'B'
+                                        """)
+                                .query((rs, i) -> rs.getString(1))
+                                .list())
+                .containsExactly((String) null);
     }
 
     @Test
-    void overlappingRunsUseOneErpScan() throws Exception {
+    void preservesConfirmedAndReleasedMappingsAndHoldsConflictingRegistration() {
+        items(RAW_NAME);
+        page(
+                FIRST_QUERY,
+                null,
+                receipt("A", "MAT-459", "V459", "1234567459"),
+                receipt("B", "MAT-459", "V459-RELEASED", "1234567459"));
+        reflection.run(FIRST);
+        confirmVendor("V459", 1014);
+        jdbc.sql(
+                        """
+                        UPDATE venfit.tenant_code_map SET status = 'RELEASED'
+                        WHERE map_kind = 'ERP_VENDOR_CODE' AND source_key = 'V459-RELEASED'
+                        """)
+                .update();
+
+        page(
+                FIRST_QUERY,
+                null,
+                receipt("C", "MAT-459", "V459", "0000001001"),
+                receipt("D", "MAT-459", "V459-RELEASED", "0000001001"));
+        reflection.run(FIRST.plusDays(1));
+        provideSpec();
+        reflection.run(FIRST.plusDays(2));
+
+        assertThat(
+                        jdbc.sql(
+                                        """
+                                        SELECT source_key || '/' || status || '/' || coalesce(vendor_id::text, '')
+                                            || '/' || coalesce(confirmed_by, '')
+                                        FROM venfit.tenant_code_map
+                                        WHERE map_kind = 'ERP_VENDOR_CODE' AND source_key IN ('V459', 'V459-RELEASED')
+                                        ORDER BY source_key
+                                        """)
+                                .query(String.class)
+                                .list())
+                .containsExactly("V459/CONFIRMED/1014/P20101", "V459-RELEASED/RELEASED//");
+        assertThat(confirmedSites()).containsExactly("A");
+    }
+
+    @Test
+    void retriesMissingItemCodeFromEarliestCompletionUntilRepaired() {
+        items(RAW_NAME);
+        page(
+                FIRST_QUERY,
+                null,
+                receipt("A", null),
+                new ErpReceipt(
+                        "B", "receipt-459", "00001", "V459", "0000001014", " ", "2026-12-26"),
+                receipt("C", "MAT-459"));
+        reflection.run(FIRST);
+
+        assertThat(names()).containsExactly(RAW_NAME);
+        assertThat(missingCodeResult()).isEqualTo("2/2026-12-26");
+        reflection.run(FIRST.plusDays(7));
+        assertThat(missingCodeResult()).isEqualTo("2/2026-12-26");
+
+        String catchUp = "since=2026-12-26";
+        page(
+                catchUp,
+                null,
+                receipt("A", "MAT-459"),
+                new ErpReceipt(
+                        "B", "receipt-459", "00001", "V459", "0000001014", "MAT-459", "2026-12-26"),
+                receipt("C", "MAT-459"));
+        reflection.run(FIRST.plusDays(8));
+        assertThat(names()).containsExactly(RAW_NAME, RAW_NAME, RAW_NAME);
+        assertThat(missingCodeResult()).isEqualTo("0/");
+
+        reflection.run(FIRST.plusDays(9));
+        assertThat(ADAPTER.receiptQueries)
+                .containsExactly(FIRST_QUERY, FIRST_QUERY, catchUp, "since=2027-01-02");
+        assertThat(names()).containsExactly(RAW_NAME, RAW_NAME, RAW_NAME);
+    }
+
+    @Test
+    void overlappingRunsCanReadErpButOnlyOneWritesAndRecordsSuccess() throws Exception {
         items(RAW_NAME);
         page(FIRST_QUERY, null, receipt("A", "MAT-459"));
         var readingItem = new CountDownLatch(1);
         var continueReading = new CountDownLatch(1);
+        var firstRead = new AtomicBoolean(true);
         ADAPTER.duringItems =
                 () -> {
+                    if (!firstRead.getAndSet(false)) {
+                        return;
+                    }
                     readingItem.countDown();
                     try {
                         if (!continueReading.await(5, TimeUnit.SECONDS)) {
@@ -223,14 +298,75 @@ class ReceiptReflectionTests extends RfqApiTest {
             try {
                 assertThat(readingItem.await(5, TimeUnit.SECONDS)).isTrue();
                 reflection.run(FIRST);
+                assertThat(done()).isOne();
+                assertThat(names()).containsExactly(RAW_NAME);
             } finally {
                 continueReading.countDown();
             }
             active.get(5, TimeUnit.SECONDS);
         }
-        assertThat(ADAPTER.receiptQueries).containsExactly(FIRST_QUERY);
+        assertThat(ADAPTER.receiptQueries).containsExactly(FIRST_QUERY, FIRST_QUERY);
         assertThat(names()).containsExactly(RAW_NAME);
         assertThat(done()).isOne();
+        assertThat(
+                        jdbc.sql(
+                                        """
+                                        SELECT ended_at > created_at FROM venfit.task_run WHERE task = 'TXN_ITEM_REFLECT'
+                                        """)
+                                .query(Boolean.class)
+                                .single())
+                .isTrue();
+    }
+
+    private void confirmVendor(String code, long vendorId) {
+        var candidate =
+                read(MAPPINGS + "?mapKind=ERP_VENDOR_CODE")
+                        .data()
+                        .valueStream()
+                        .filter(item -> code.equals(item.path("sourceKey").asString()))
+                        .findFirst()
+                        .orElseThrow();
+        assertThat(
+                        write(
+                                        MAPPINGS
+                                                + "/"
+                                                + candidate.path("tenantCodeMapId").asString()
+                                                + "/confirm",
+                                        null,
+                                        Map.of("vendorId", vendorId))
+                                .status())
+                .isEqualTo(200);
+    }
+
+    private void provideSpec() {
+        jdbc.sql(
+                        """
+                        UPDATE venfit.receipt_record SET spec = '[{"axis":"길이","value":120,"unit":"mm"}]'
+                        WHERE order_no = 'receipt-459'
+                        """)
+                .update();
+    }
+
+    private List<String> confirmedSites() {
+        return jdbc.sql(
+                        """
+                        SELECT site_code FROM venfit.receipt_record
+                        WHERE order_no = 'receipt-459' AND confirmed_at IS NOT NULL ORDER BY site_code
+                        """)
+                .query(String.class)
+                .list();
+    }
+
+    private String missingCodeResult() {
+        return jdbc.sql(
+                        """
+                        SELECT (result #>> '{missingItemCode,count}') || '/' ||
+                               coalesce(result #>> '{missingItemCode,earliestCompletedOn}', '')
+                        FROM venfit.task_run WHERE task = 'TXN_ITEM_REFLECT' AND status = 'DONE'
+                        ORDER BY started_at DESC LIMIT 1
+                        """)
+                .query(String.class)
+                .single();
     }
 
     private void expectLookupFailure(OffsetDateTime at) {
@@ -293,8 +429,13 @@ class ReceiptReflectionTests extends RfqApiTest {
     }
 
     private static ErpReceipt receipt(String site, String itemCode) {
+        return receipt(site, itemCode, "V459", "000-00-01014");
+    }
+
+    private static ErpReceipt receipt(
+            String site, String itemCode, String supplierCode, String businessRegNo) {
         return new ErpReceipt(
-                site, "receipt-459", "00001", "V459", "000-00-01014", itemCode, "2026-12-27");
+                site, "receipt-459", "00001", supplierCode, businessRegNo, itemCode, "2026-12-27");
     }
 
     private record ErpPage(List<ErpReceipt> receipts, String nextCursor) {}

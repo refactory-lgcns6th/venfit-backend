@@ -24,7 +24,7 @@ class TermToolController {
     /** T-01 */
     @ToolCallers(
             value = {Agent.RECOMMENDATION, Agent.QUOTATION},
-            systemTasks = {"VENDOR_RECOMMEND", "QUOTE_EXTRACT"})
+            systemTasks = "VENDOR_RECOMMEND")
     @PostMapping("/resolve")
     Data<TermResolutions.Resolved> resolve(
             @RequestHeader("X-Pr-Line-Id") UUID lineId,

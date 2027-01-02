@@ -486,7 +486,7 @@ class ToolAccessTests {
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
                                         "[POST] [/tools/v1/terms/resolve]",
-                                        List.of("VENDOR_RECOMMEND", "QUOTE_EXTRACT")),
+                                        List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
                                         "[POST] [/tools/v1/graph/query]",
                                         List.of("VENDOR_RECOMMEND")),
@@ -2243,6 +2243,19 @@ class ToolAccessTests {
                                         .contentType("application/json")
                                         .header("Authorization", "Bearer agent-token")
                                         .header("X-Run-Id", quoteRun)
+                                        .header("X-Agent-Id", "quotation")
+                                        .header("X-Pr-Line-Id", LINE)
+                                        .content("{\"text\":\"밸브\"}"))),
+                403,
+                "ACTION_NOT_ALLOWED");
+        UUID recommendRun = run("RUNNING", "SYSTEM", LINE, "ERP_EVENT", "VENDOR_RECOMMEND");
+        refused(
+                mvc.perform(
+                        onToolPort(
+                                post("/tools/v1/terms/resolve")
+                                        .contentType("application/json")
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", recommendRun)
                                         .header("X-Agent-Id", "buyer")
                                         .header("X-Pr-Line-Id", LINE)
                                         .content("{\"text\":\"밸브\"}"))),

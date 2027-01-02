@@ -146,7 +146,11 @@ class TermResolveTests extends RfqApiTest {
                         "UPDATE venfit.app_config SET value = ?::jsonb WHERE config_key = 'mirror/applied/elasticsearch'")
                 .param(meta)
                 .update();
-        mvc.perform(resolveCall(systemRun("QUOTE_EXTRACT"), "quotation", "{\"text\":\"밸브\"}"))
+        mvc.perform(
+                        resolveCall(
+                                systemRun("VENDOR_RECOMMEND"),
+                                "recommendation",
+                                "{\"text\":\"밸브\"}"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.error.code").value("SEARCH_UNAVAILABLE"));
         verify(embeddings, never()).embed(any());
@@ -155,7 +159,11 @@ class TermResolveTests extends RfqApiTest {
     @Test
     void rejectsDifferentModelBeforeEmbedding() throws Exception {
         when(embeddings.modelId()).thenReturn("different");
-        mvc.perform(resolveCall(systemRun("QUOTE_EXTRACT"), "quotation", "{\"text\":\"밸브\"}"))
+        mvc.perform(
+                        resolveCall(
+                                systemRun("VENDOR_RECOMMEND"),
+                                "recommendation",
+                                "{\"text\":\"밸브\"}"))
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.error.code").value("EMBEDDING_MODEL_MISMATCH"));
         verify(embeddings, never()).embed(any());
@@ -170,20 +178,20 @@ class TermResolveTests extends RfqApiTest {
                                 {"responses":[{"timed_out":false,"_shards":{"failed":0},"hits":{"hits":[]}}]}
                                 """));
 
-        UUID quoteRun = systemRun("QUOTE_EXTRACT");
-        mvc.perform(resolveCall(quoteRun, "quotation", "{\"text\":\"없는 품목\"}"))
+        UUID recommendRun = systemRun("VENDOR_RECOMMEND");
+        mvc.perform(resolveCall(recommendRun, "recommendation", "{\"text\":\"없는 품목\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.bundleVersion").value(47))
                 .andExpect(jsonPath("$.data.candidates").isEmpty());
 
-        mvc.perform(resolveCall(quoteRun, "quotation", "{\"text\":\" \"}"))
+        mvc.perform(resolveCall(recommendRun, "recommendation", "{\"text\":\" \"}"))
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
 
         mvc.perform(
                         resolveCall(
-                                quoteRun,
-                                "quotation",
+                                recommendRun,
+                                "recommendation",
                                 "{\"text\":\"밸브\",\"expressionType\":\"unknown\"}"))
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"));
@@ -193,10 +201,10 @@ class TermResolveTests extends RfqApiTest {
                         .getDeclaredMethod("resolve", UUID.class, TermResolutions.Request.class)
                         .getAnnotation(ToolCallers.class);
         assertThat(callers.value()).containsExactly(Agent.RECOMMENDATION, Agent.QUOTATION);
-        assertThat(callers.systemTasks()).containsExactly("VENDOR_RECOMMEND", "QUOTE_EXTRACT");
+        assertThat(callers.systemTasks()).containsExactly("VENDOR_RECOMMEND");
 
         when(embeddings.dimension()).thenReturn(512);
-        mvc.perform(resolveCall(quoteRun, "quotation", "{\"text\":\"밸브\"}"))
+        mvc.perform(resolveCall(recommendRun, "recommendation", "{\"text\":\"밸브\"}"))
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.error.code").value("EMBEDDING_MODEL_MISMATCH"));
 
@@ -207,7 +215,7 @@ class TermResolveTests extends RfqApiTest {
                                 """
                                 {"responses":[{"timed_out":false,"_shards":{"failed":1},"hits":{"hits":[]}}]}
                                 """));
-        mvc.perform(resolveCall(quoteRun, "quotation", "{\"text\":\"밸브\"}"))
+        mvc.perform(resolveCall(recommendRun, "recommendation", "{\"text\":\"밸브\"}"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.error.code").value("SEARCH_UNAVAILABLE"));
 
@@ -217,12 +225,12 @@ class TermResolveTests extends RfqApiTest {
                                 """
                                 {"responses":[{"timed_out":false,"_shards":{"failed":0},"hits":{"hits":[{"_score":0.9,"_source":{}}]}}]}
                                 """));
-        mvc.perform(resolveCall(quoteRun, "quotation", "{\"text\":\"밸브\"}"))
+        mvc.perform(resolveCall(recommendRun, "recommendation", "{\"text\":\"밸브\"}"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.error.code").value("SEARCH_UNAVAILABLE"));
 
         when(embeddings.configured()).thenReturn(false);
-        mvc.perform(resolveCall(quoteRun, "quotation", "{\"text\":\"밸브\"}"))
+        mvc.perform(resolveCall(recommendRun, "recommendation", "{\"text\":\"밸브\"}"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.error.code").value("SEARCH_UNAVAILABLE"));
     }

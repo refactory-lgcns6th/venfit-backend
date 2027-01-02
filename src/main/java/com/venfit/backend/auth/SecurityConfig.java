@@ -10,9 +10,11 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.Authentication;
@@ -110,6 +112,17 @@ class SecurityConfig {
                                                 new ApiException(
                                                         ErrorCode.FORBIDDEN,
                                                         "요청을 확인하지 못했습니다. 화면을 새로 고친 뒤 다시 시도해 주세요."))))
+                .build();
+    }
+
+    /** Swagger를 켰을 때만 그 주소를 연다. 도구 포트는 순서가 앞선 ToolSecurity가 먼저 막는다. */
+    @Bean
+    @Order(2)
+    @ConditionalOnBooleanProperty("springdoc.api-docs.enabled")
+    SecurityFilterChain swagger(HttpSecurity http) throws Exception {
+        return http.securityMatcher("/v3/api-docs/**", "/swagger-ui/**")
+                .authorizeHttpRequests(a -> a.anyRequest().permitAll())
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .build();
     }
 

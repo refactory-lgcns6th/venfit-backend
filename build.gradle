@@ -48,6 +48,8 @@ dependencies {
 	}
 	runtimeOnly 'org.flywaydb:flyway-database-postgresql'
 	runtimeOnly 'org.postgresql:postgresql'
+	// 배포 jar에 넣지 않는다. 함께 오는 YAML 변환기 때문에 업무 API가 YAML 본문도 받게 된다
+	testAndDevelopmentOnly 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.1'
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
 	testImplementation 'com.tngtech.archunit:archunit:1.5.1'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

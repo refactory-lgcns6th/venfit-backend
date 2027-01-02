@@ -480,7 +480,7 @@ class VdfAdapterTckTests extends AbstractErpAdapterTck {
                 .andExpect(jsonPath("$.data.items[2].packageRule.qty").value("5.000"));
     }
 
-    /** 소수 3자리로 정확히 나타낼 수 없는 환산값과 분모 0은 그 품목의 packageRule만 생략한다. */
+    /** 소수 3자리로 정확히 나타낼 수 없는 환산값과 분모 0이 있으면 그 품목의 packageRule만 생략한다. */
     @Test
     void omitsOnlyPackageRuleThatCannotBeExpressedExactly() throws Exception {
         stubItemRows(
@@ -489,7 +489,8 @@ class VdfAdapterTckTests extends AbstractErpAdapterTck {
                 {"Product":"MAT-TWELFTH","BaseUnit":"EA"},
                 {"Product":"MAT-SIXTEENTH","BaseUnit":"EA"},
                 {"Product":"MAT-ZERO","BaseUnit":"EA"},
-                {"Product":"MAT-OK","BaseUnit":"EA"}
+                {"Product":"MAT-OK","BaseUnit":"EA"},
+                {"Product":"MAT-MIX","BaseUnit":"EA"}
                 """);
         stubItemRows(
                 "A_ProductUnitsOfMeasure",
@@ -497,7 +498,10 @@ class VdfAdapterTckTests extends AbstractErpAdapterTck {
                 {"Product":"MAT-TWELFTH","AlternativeUnit":"BOX","QuantityNumerator":"1","QuantityDenominator":"12"},
                 {"Product":"MAT-SIXTEENTH","AlternativeUnit":"BOX","QuantityNumerator":"1","QuantityDenominator":"16"},
                 {"Product":"MAT-ZERO","AlternativeUnit":"BOX","QuantityNumerator":"1","QuantityDenominator":"0"},
-                {"Product":"MAT-OK","AlternativeUnit":"BOX","QuantityNumerator":"1","QuantityDenominator":"8"}
+                {"Product":"MAT-OK","AlternativeUnit":"BOX","QuantityNumerator":"1","QuantityDenominator":"8"},
+                {"Product":"MAT-MIX","AlternativeUnit":"CS","QuantityNumerator":"5","QuantityDenominator":"1"},
+                {"Product":"MAT-MIX","AlternativeUnit":"BOX","QuantityNumerator":"1","QuantityDenominator":"12"},
+                {"Product":"MAT-MIX","AlternativeUnit":"PALLET","QuantityNumerator":"10","QuantityDenominator":"1"}
                 """);
         stubItemRows(
                 "A_ProductDescription",
@@ -505,7 +509,8 @@ class VdfAdapterTckTests extends AbstractErpAdapterTck {
                 {"Product":"MAT-TWELFTH","ProductDescription":"품목 TWELFTH"},
                 {"Product":"MAT-SIXTEENTH","ProductDescription":"품목 SIXTEENTH"},
                 {"Product":"MAT-ZERO","ProductDescription":"품목 ZERO"},
-                {"Product":"MAT-OK","ProductDescription":"품목 OK"}
+                {"Product":"MAT-OK","ProductDescription":"품목 OK"},
+                {"Product":"MAT-MIX","ProductDescription":"품목 MIX"}
                 """);
         stubItemRows("A_ProductProcurement", "");
         erp.stubFor(
@@ -518,13 +523,15 @@ class VdfAdapterTckTests extends AbstractErpAdapterTck {
                                 .param("name", "품목")
                                 .header("X-ERP-Access-Token", SECRET_TOKEN))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.items.length()").value(4))
+                .andExpect(jsonPath("$.data.items.length()").value(5))
                 .andExpect(jsonPath("$.data.items[0].packageRule").doesNotExist())
                 .andExpect(jsonPath("$.data.items[1].packageRule").doesNotExist())
                 .andExpect(jsonPath("$.data.items[2].packageRule").doesNotExist())
                 .andExpect(jsonPath("$.data.items[3].itemCode").value("MAT-OK"))
                 .andExpect(jsonPath("$.data.items[3].packageRule.unit").value("BOX"))
-                .andExpect(jsonPath("$.data.items[3].packageRule.qty").value("0.125"));
+                .andExpect(jsonPath("$.data.items[3].packageRule.qty").value("0.125"))
+                .andExpect(jsonPath("$.data.items[4].itemCode").value("MAT-MIX"))
+                .andExpect(jsonPath("$.data.items[4].packageRule").doesNotExist());
     }
 
     private void stubItemRows(String entity, String rows) {

@@ -1,10 +1,13 @@
 package com.venfit.backend.rfq;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 
 import com.venfit.backend.common.CurrentUser.Role;
 import com.venfit.backend.rfq.FakeAdapter.Mail;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -13,8 +16,10 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** U-062 */
 @RecordApplicationEvents
@@ -22,6 +27,7 @@ class ReplyLinkTests extends RfqApiTest {
 
     @Autowired ReplyCollector collector;
     @Autowired ApplicationEvents events;
+    @MockitoSpyBean AttachmentStore files;
 
     List<String> vendors;
 
@@ -59,11 +65,32 @@ class ReplyLinkTests extends RfqApiTest {
                                 "work_record WHERE kind = 'REPLY_RECEIVED' AND actor_kind = 'USER' AND actor = 'P20101' AND detail ->> 'vendor_id' = '1014'"))
                 .isEqualTo(1);
         assertThat(events.stream(QuoteReplyClassified.class).toList())
-                .containsExactly(new QuoteReplyClassified(UUID.fromString(mail)));
+                .containsExactly(new QuoteReplyClassified(UUID.fromString(mail), true));
         assertThat(count("quote")).isEqualTo(1);
         assertThat(link(mail, "QUOTE", vendors.get(0)).status()).isEqualTo(409);
         assertThat(link(mail, "QUOTE", vendors.get(0)).code()).isEqualTo("ALREADY_ATTRIBUTED");
         assertThat(count("quote")).isEqualTo(1);
+    }
+
+    /** 저장소가 멈춰도 메일함을 잠근 채 기다리지 않고, 연결과 추출 작업을 남긴다(#328). */
+    @Test
+    void linksAMailWhoseTextCannotBeReadAndLeavesATask() {
+        String mail = receive("sales@v14.example");
+        var readInTransaction = new ArrayList<Boolean>();
+        doAnswer(
+                        call -> {
+                            readInTransaction.add(
+                                    TransactionSynchronizationManager.isActualTransactionActive());
+                            throw new IllegalStateException("저장소 응답 없음");
+                        })
+                .when(files)
+                .read(anyString());
+
+        assertThat(link(mail, "QUOTE", vendors.get(0)).status()).isEqualTo(200);
+
+        assertThat(readInTransaction).containsExactly(false);
+        assertThat(count("quote WHERE mail_message_id = '" + mail + "'")).isEqualTo(1);
+        assertThat(count("task_run WHERE task = 'QUOTE_EXTRACT'")).isEqualTo(1);
     }
 
     @Test

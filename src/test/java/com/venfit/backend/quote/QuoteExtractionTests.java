@@ -42,6 +42,7 @@ import tools.jackson.databind.json.JsonMapper;
 class QuoteExtractionTests {
 
     @Autowired Quotes quotes;
+    @Autowired QuoteComparisons comparisons;
     @Autowired JdbcClient jdbc;
     @Autowired MockMvc mvc;
     @Autowired JsonMapper json;
@@ -105,7 +106,14 @@ class QuoteExtractionTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"합계: 210,000원", "합계: 210천원", "합계: 1,500 USD", "비고: 금액은 메일 참고"})
+    @ValueSource(
+            strings = {
+                "합계: 210,000원",
+                "합계: 210천원",
+                "합계: 1,500 USD",
+                "합계: 196,000 GBP",
+                "비고: 금액은 메일 참고"
+            })
     void bodyAmountDoesNotReplaceAnUnconfirmedPdfAmount(String inPdf) {
         var setup =
                 QuoteFixtures.insertRfqAndThreeVendors(
@@ -134,6 +142,50 @@ class QuoteExtractionTests {
     @ValueSource(
             strings = {
                 "합계: 1,500 USD",
+                "합계: $1,500",
+                "합계: 1,500달러",
+                "합계: 1,500 (달러)",
+                "합계: 1,500 미국달러",
+                "합계: 1,500 미달러",
+                "합계: 1,500 미 달러",
+                "합계: 1,500\n통화: 미 달러",
+                "합계: 1,500\n통화: 미국 달러",
+                "| 단가(달러) |\n합계: 1,500",
+                "합계: 1,500 US Dollar",
+                "All prices are in USD\n합계: 1,500",
+                "합계: 1,500 GBP",
+                "합계: 1,500 _GBP_",
+                "합계: gbp1,500",
+                "합계: GBP 1,500 원산지: 영국",
+                "합계: 1,500 원산지: 영국\n통화: GBP",
+                "합계: 1,500\n| 통화 | 수량 | 금액 |\n| --- | --- | --- |\n| GBP | 2 | 1,500 |",
+                "합계: 1,500\nCurrency: British Pound (GBP)",
+                "합계: 1,500 British Pound",
+                "합계: 1,500 (GBP)",
+                "합계: (GBP) 1,500",
+                "합계: [GBP] 1,500",
+                "합계: 1,500【GBP】",
+                "합계: 1,500\n견적 통화: GBP",
+                "합계: 1,500\n통화:\nGBP",
+                "합계: 1,500\nCurrency:\nGBP",
+                "| 견적금액(GBP) |\n합계: 196,000",
+                "| 합계 금액(GBP) |\n합계: 196,000",
+                "| 판매단가(GBP) | 총 금액(GBP) |\n합계: 196,000",
+                "| Extended Price (GBP) |\n합계: 196,000",
+                "합계: 1,500\n| 단가(GBP) | 공급가액(GBP) |",
+                "합계: 1,500\n| Unit Price (GBP) | Total Price (GBP) |",
+                "합계: 1,500\n| Unit Price (GBP) | Amount (GBP) |",
+                "합계: 1,500 Pounds Sterling",
+                "All prices are in GBP\n합계: 1,500",
+                "합계: £1,500",
+                "합계: ￡1,500",
+                "합계: 1,500파운드",
+                "합계: 1,500 (파운드)",
+                "합계: 1,500 영국파운드",
+                "합계: | 베어링 | 196,000 | 영국 파운드 |",
+                "| 단가(파운드) |\n합계: 1,500",
+                "합계: 1,500\n통화: 파운드",
+                "합계: 1,500\n통화: GBP",
                 "합계: 196천원",
                 "합계: 0원",
                 "합계: 196,000.50원",
@@ -159,7 +211,32 @@ class QuoteExtractionTests {
             strings = {
                 "합계: 196,000원",
                 "합계: 196,000",
+                "합계: 196,000\n품번: TOP 196000\n규격: CUP-10\n조건: CIF\n비고: TRY ALL",
+                "합계: | A-1 | 1 | ROL | 196,000 |",
+                "합계: | A-1 | 1 | GEL | 196,000 |",
+                "합계: | 베어링 | 196,000 | 프랑스 |",
+                "합계: | 베어링 | 196,000 | 파운드리 가공 |",
+                "합계: 196,000\n품명: 실리콘 컴파운드",
+                "| 견적금액(KRW) |\n합계: 196,000",
+                "합계: 196,000\n| 단가(KRW) | 공급가액(KRW) |",
+                "All prices are in KRW\n합계: 196,000",
+                "합계: 196,000원 (중량: 196,000파운드(lb))",
+                "합계: 196,000 KRW\n통화: KRW",
+                "합계: 196,000 원산지: 한국",
+                "합계: 196,000\n| 통화 | 수량 | 금액 |\n| --- | --- | --- |\n| KRW | 2 | 196,000 |",
+                "합계: 196,000\n품번: GBP-123",
+                "합계: 196,000원\n해외 송금 계좌\n통화: USD",
                 "합계: 196,000원\n해외 송금은 USD 계좌",
+                "합계: (원화) 196,000\n해외 송금은 USD 계좌",
+                "합계: 196,000 (원화)\n해외 송금은 USD 계좌",
+                "합계: 196,000\n비고: 달러 환율 변동 시 재견적",
+                "합계: 196,000\n비고: (달러 환율 변동 시 재견적)",
+                "합계: 196,000\n비고: 견적 금액\n달러 환율 변동 시 재견적",
+                "합계: 196,000\n비고: 중량 약 파운드 기준",
+                "합계: | 베어링 | 196,000 | 달러 환율 변동 시 재견적 |",
+                "합계: 196,000원입니다\n해외 송금은 USD 계좌",
+                "합계: 196,000 (원)\n해외 송금은 USD 계좌",
+                "합계: 196,000원\n해외 송금은 GBP 계좌",
                 "단가: 98,000원\n합계: 196,000원 (부가세 별도)"
             })
     void wonTotalIsAccepted(String amount) {
@@ -619,6 +696,91 @@ class QuoteExtractionTests {
                 .andExpect(jsonPath("$.data.unitPrice").value("98000.00"))
                 .andExpect(jsonPath("$.data.finalAmount").doesNotExist());
         assertThat(quoteStatus(qUnitOnly)).isEqualTo("INCOMPLETE");
+        assertThat(comparisonTasks(qNoAmt) + comparisonTasks(qNoDel) + comparisonTasks(qUnitOnly))
+                .isZero();
+    }
+
+    @Test
+    void incompleteRevisionQueuesOneComparisonWithoutThePreviousAmount() throws Exception {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, now.plusDays(1));
+        extractReply(setup.v16(), "reply_V16.json", "QUOTE", now.minusHours(1));
+        extractReply(setup.v14(), "reply_V14.json", "QUOTE", now.minusHours(1));
+        var initial = comparisons.compareForBuyer(QuoteFixtures.LINE, null);
+        assertThat(initial.rows())
+                .filteredOn(row -> row.rfqVendorId().equals(setup.v16()))
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.inclusion()).isEqualTo("INCLUDED");
+                    assertThat(row.finalAmount()).isNotNull();
+                });
+
+        UUID revision = extractReply(setup.v16(), "reply_V16_no_amount.json", "REVISED_QUOTE", now);
+        quotes.extract(revision, null, QuoteFixtures.LINE);
+        assertThat(comparisonTasks(revision)).isEqualTo(1);
+        UUID taskLine =
+                jdbc.sql(
+                                "SELECT purchase_request_line_id FROM venfit.task_run WHERE task = 'QUOTE_COMPARE' AND event_id = ? AND actor = 'SYSTEM' AND payload ->> 'quoteId' = ?")
+                        .params(revision.toString(), revision.toString())
+                        .query(UUID.class)
+                        .single();
+        var updated = comparisons.compareForTool(taskLine, null, taskLine);
+        assertThat(updated.versionNo()).isGreaterThan(initial.versionNo());
+        assertThat(updated.rows())
+                .filteredOn(row -> row.rfqVendorId().equals(setup.v16()))
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.quoteId()).isEqualTo(revision);
+                    assertThat(row.inclusion()).isEqualTo("REFERENCE_ONLY");
+                    assertThat(row.finalAmount()).isNull();
+                });
+        assertThat(updated.rows())
+                .filteredOn(row -> row.rfqVendorId().equals(setup.v14()))
+                .singleElement()
+                .satisfies(row -> assertThat(row.inclusion()).isEqualTo("INCLUDED"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"older", "late", "selected"})
+    void anIncompleteRevisionOutsideTheActiveComparisonIsNotQueued(String reason) throws Exception {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, now.plusDays(1));
+        extractReply(setup.v16(), "reply_V16.json", "QUOTE", now.minusHours(2));
+        comparisons.compareForBuyer(QuoteFixtures.LINE, null);
+
+        OffsetDateTime receivedAt = now;
+        switch (reason) {
+            case "older" -> {
+                extractReply(setup.v16(), "reply_V16_no_amount.json", "REVISED_QUOTE", now);
+                receivedAt = now.minusHours(1);
+            }
+            case "late" -> receivedAt = now.plusDays(2);
+            case "selected" -> QuoteFixtures.confirmSelection(jdbc, setup.v16());
+            default -> throw new IllegalArgumentException(reason);
+        }
+        UUID revision =
+                extractReply(setup.v16(), "reply_V16_no_amount.json", "REVISED_QUOTE", receivedAt);
+        assertThat(quoteStatus(revision)).isEqualTo("INCOMPLETE");
+        assertThat(comparisonTasks(revision)).isZero();
+    }
+
+    private UUID extractReply(
+            UUID vendor, String resource, String replyType, OffsetDateTime receivedAt)
+            throws Exception {
+        UUID quote =
+                quotes.open(
+                        QuoteFixtures.insertReplyFromResource(
+                                jdbc, json, vendor, resource, replyType, receivedAt, false));
+        quotes.extract(quote, null, QuoteFixtures.LINE);
+        return quote;
+    }
+
+    private long comparisonTasks(UUID quote) {
+        return jdbc.sql(
+                        "SELECT count(*) FROM venfit.task_run WHERE task = 'QUOTE_COMPARE' AND start_kind = 'MAIL_RECEIVED' AND event_id = ?")
+                .param(quote.toString())
+                .query(Long.class)
+                .single();
     }
 
     @Test
@@ -865,6 +1027,7 @@ class QuoteExtractionTests {
                                     : List.of("HUMAN_REVIEW"));
             assertThat(vendorStatus(setup.v16())).isEqualTo("QUOTED");
             assertThat(quoteStatus(newest)).isEqualTo("VALID");
+            assertThat(comparisonTasks(quote)).isZero();
         }
     }
 
@@ -951,6 +1114,7 @@ class QuoteExtractionTests {
                         .query(UUID.class)
                         .single();
         assertThat(latestId).isEqualTo(q1);
+        assertThat(comparisonTasks(qLate)).isZero();
     }
 
     @Test

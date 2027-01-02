@@ -28,20 +28,35 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/tools/v1")
 class VendorToolController {
 
+    private final VendorCandidates candidates;
     private final TradeHistory trades;
     private final Evaluations evaluations;
     private final VendorFacts facts;
+    private final Observations observations;
     private final MetadataCollections collections;
 
     VendorToolController(
+            VendorCandidates candidates,
             TradeHistory trades,
             Evaluations evaluations,
             VendorFacts facts,
+            Observations observations,
             MetadataCollections collections) {
+        this.candidates = candidates;
         this.trades = trades;
         this.evaluations = evaluations;
         this.facts = facts;
+        this.observations = observations;
         this.collections = collections;
+    }
+
+    /** T-07 */
+    @ToolCallers(value = Agent.RECOMMENDATION, systemTasks = "VENDOR_RECOMMEND")
+    @PostMapping("/vendors/candidates")
+    Data<VendorCandidates.Found> candidates(
+            @RequestHeader("X-Pr-Line-Id") UUID lineId,
+            @RequestBody @Valid VendorCandidates.Search body) {
+        return new Data<>(candidates.find(lineId, body));
     }
 
     /** T-08 */
@@ -95,5 +110,17 @@ class VendorToolController {
             @PathVariable long vendorId,
             @RequestBody Evaluations.Evaluation evaluation) {
         return new Data<>(evaluations.save(run, lineId, evalRunId, vendorId, evaluation));
+    }
+
+    /** T-30 */
+    @ToolCallers(value = Agent.METADATA, systemTasks = "VENDOR_RECOMMEND")
+    @PostMapping("/vendors/{vendorId}/observations")
+    Data<Observations.Saved> saveObservation(
+            @RequestAttribute(ToolRun.NAME) ToolRun run,
+            @RequestHeader("X-Pr-Line-Id") UUID lineId,
+            @RequestHeader("Idempotency-Key") String key,
+            @PathVariable long vendorId,
+            @RequestBody Observations.Observation observation) {
+        return new Data<>(observations.save(run, lineId, vendorId, key, observation));
     }
 }

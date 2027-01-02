@@ -4,6 +4,7 @@ package com.venfit.crawler;
 class ReadFailure extends RuntimeException {
 
     enum Reason {
+        SEARCH_FAILED(503, "POLICY_UNAVAILABLE", "웹 검색 결과를 받지 못했습니다."),
         URL_NOT_ALLOWED(422, "VALIDATION_FAILED", "http·https의 80·443 포트로 열리는 주소만 읽을 수 있습니다."),
         ADDRESS_BLOCKED(422, "VALIDATION_FAILED", "인터넷에 공개된 주소만 읽을 수 있습니다."),
         UNSUPPORTED_TYPE(422, "VALIDATION_FAILED", "글로 된 페이지만 읽을 수 있습니다."),

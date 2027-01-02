@@ -33,11 +33,11 @@ class WebPages {
 
     Fetched fetch(String url) {
         CrawlerClient.Page page = read(url);
-        String ref =
-                documents.addWebPage(page.url(), page.content(), page.text(), page.fetchedAt());
+        String text = Replies.safeText(page.text());
+        String ref = documents.addWebPage(page.url(), page.content(), text, page.fetchedAt());
         return new Fetched(
                 ref,
-                OutsideText.wrap(Replies.safeText(page.text()), UUID.randomUUID().toString()),
+                OutsideText.wrap(text, UUID.randomUUID().toString()),
                 page.fetchedAt(),
                 OutsideText.trustLevel(page.text()));
     }
@@ -55,24 +55,28 @@ class WebPages {
             }
             return page;
         } catch (RestClientResponseException e) {
-            throw refused(e.getResponseBodyAsByteArray());
+            throw refused(
+                    json,
+                    e.getResponseBodyAsByteArray(),
+                    List.of(
+                            ErrorCode.VALIDATION_FAILED,
+                            ErrorCode.NOT_FOUND,
+                            ErrorCode.POLICY_UNAVAILABLE),
+                    unavailable());
         } catch (RestClientException e) {
             throw unavailable();
         }
     }
 
-    /** 웹 탐색 서비스가 정한 오류만 그대로 올린다. 나머지는 서비스 장애로 본다. */
-    private ApiException refused(byte[] body) {
+    /** 웹 탐색 서비스가 정한 오류(passed)만 그대로 올린다. 나머지는 서비스 장애(otherwise)로 본다. */
+    static ApiException refused(
+            JsonMapper json, byte[] body, List<ErrorCode> passed, ApiException otherwise) {
         try {
             var error = json.readTree(body).path("error");
             String code = error.path("code").asString("");
             var details = new ArrayList<String>();
             error.path("details").forEach(d -> details.add(d.asString("")));
-            for (ErrorCode known :
-                    List.of(
-                            ErrorCode.VALIDATION_FAILED,
-                            ErrorCode.NOT_FOUND,
-                            ErrorCode.POLICY_UNAVAILABLE)) {
+            for (ErrorCode known : passed) {
                 if (known.name().equals(code)) {
                     return new ApiException(known, error.path("message").asString(""), details);
                 }
@@ -80,7 +84,7 @@ class WebPages {
         } catch (JacksonException e) {
             // 아래에서 서비스 장애로 답한다
         }
-        return unavailable();
+        return otherwise;
     }
 
     private static ApiException unavailable() {

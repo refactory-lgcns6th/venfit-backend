@@ -14,6 +14,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -65,6 +67,18 @@ class QuoteExtractions {
             String traceId,
             int attemptCount) {}
 
+    /** 원문을 읽는 동안 서버가 요청을 받기 시작하는 것을 늦추지 않게 따로 돌린다. */
+    @EventListener(ApplicationReadyEvent.class)
+    void enqueueUnreadMails() {
+        executor.execute(() -> {
+            try {
+                quotes.enqueueUnreadMails();
+            } catch (RuntimeException e) {
+                log.error("읽지 않은 본문 견적 등록 실패 error={}", e.getClass().getSimpleName());
+            }
+        });
+    }
+
     /** 변환이 몇 분 걸릴 수 있어, 하나뿐인 예약 스레드를 막지 않게 따로 돌린다. */
     @Scheduled(fixedDelay = 1000)
     void poll() {
@@ -102,9 +116,11 @@ class QuoteExtractions {
                 } else {
                     fail(task, refused);
                 }
+            } catch (QuoteConverter.UnreadablePdf e) {
+                fail(task, new Failure("UNREADABLE_PDF", e.notice));
             } catch (ApiException e) {
                 if (e.code() == ErrorCode.LINE_CLOSED) {
-                    end(task, "FAILED", e.code().name()); // 끝난 품목행의 견적은 그대로 둔다
+                    end(task, "FAILED", new Failure(e.code().name(), null)); // 끝난 품목행의 견적은 그대로 둔다
                 } else {
                     fail(task, e.code().name());
                 }
@@ -156,7 +172,7 @@ class QuoteExtractions {
                 jdbc.sql(
                                 """
                                 SELECT status IN ('REVIEWING', 'EXTRACT_FAILED') AS waiting, md_raw_doc_id
-                                FROM venfit.quote WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id = ?\
+                                FROM venfit.quote WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id IS NOT DISTINCT FROM ?\
                                 """)
                         .params(task.quoteId(), support.tenantId(), task.rawDocId())
                         .query(Target.class)
@@ -172,7 +188,7 @@ class QuoteExtractions {
         if (task.attemptCount() > MAX_ATTEMPTS) {
             return "ATTEMPTS_EXHAUSTED"; // 마지막 시도 중 프로세스가 끝나 결과를 남기지 못했다
         }
-        if (target.mdRawDocId() == null) {
+        if (task.rawDocId() != null && target.mdRawDocId() == null) {
             String markdown = converter.convert(documents.content(task.rawDocId())).orElse(null);
             if (markdown == null || markdown.isBlank()) {
                 return "UNREADABLE_PDF";
@@ -219,27 +235,33 @@ class QuoteExtractions {
     }
 
     private void fail(Task task, String reason) {
-        endUnread(task, "FAILED", reason);
+        fail(task, new Failure(reason, null));
+    }
+
+    private record Failure(String reason, String message) {}
+
+    private void fail(Task task, Failure failure) {
+        endUnread(task, "FAILED", failure);
         log.warn(
                 "견적 추출 작업 실패로 종료 task_run_id={} attempt={} reason={}",
                 task.taskRunId(),
                 task.attemptCount(),
-                reason);
+                failure.reason());
     }
 
     /**
      * 담당자가 PDF를 다시 고를 수 있게 견적도 추출 실패로 바꾼다. 다른 파드가 작업을 다시 가져갔거나 그사이 PDF를 바꿨으면 건드리지 않는다. 변환만 못 했고 다시
      * 시도할 견적은 그대로 둔다.
      */
-    private void endUnread(Task task, String status, String reason) {
+    private void endUnread(Task task, String status, Failure failure) {
         tx.executeWithoutResult(ignored -> {
-            if (end(task, status, reason)) {
+            if (end(task, status, failure)) {
                 int updated =
                         jdbc.sql(
                                         """
-                                        UPDATE venfit.quote SET status = 'EXTRACT_FAILED', convert_status = CASE WHEN md_raw_doc_id IS NULL THEN 'FAILED' ELSE convert_status END,
+                                        UPDATE venfit.quote SET status = 'EXTRACT_FAILED', convert_status = CASE WHEN raw_doc_id IS NOT NULL AND md_raw_doc_id IS NULL THEN 'FAILED' ELSE convert_status END,
                                             updated_at = clock_timestamp()
-                                        WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id = ? AND status IN ('REVIEWING', 'EXTRACT_FAILED')
+                                        WHERE quote_id = ? AND tenant_id = ? AND raw_doc_id IS NOT DISTINCT FROM ? AND status IN ('REVIEWING', 'EXTRACT_FAILED')
                                           AND (md_raw_doc_id IS NOT NULL OR ? = 'FAILED')\
                                         """)
                                 .params(task.quoteId(), support.tenantId(), task.rawDocId(), status)
@@ -252,16 +274,17 @@ class QuoteExtractions {
     }
 
     /** 다른 파드가 다시 가져간 작업이면 바꾸지 않고 false. */
-    private boolean end(Task task, String status, String reason) {
+    private boolean end(Task task, String status, Failure failure) {
         return jdbc.sql(
                                 """
                                 UPDATE venfit.task_run SET status = :status, updated_at = now(),
                                     ended_at = CASE WHEN :status <> 'PENDING' THEN now() END,
-                                    result = CASE WHEN :status = 'FAILED' THEN jsonb_build_object('reason', :reason::text) ELSE result END
+                                    result = CASE WHEN :status = 'FAILED' THEN jsonb_strip_nulls(jsonb_build_object('reason', :reason::text, 'message', :message::text)) ELSE result END
                                 WHERE task_run_id = :id AND status = 'RUNNING' AND attempt_count = :attempt\
                                 """)
                         .param("status", status)
-                        .param("reason", reason)
+                        .param("reason", failure == null ? null : failure.reason())
+                        .param("message", failure == null ? null : failure.message())
                         .param("id", task.taskRunId())
                         .param("attempt", task.attemptCount())
                         .update()

@@ -89,12 +89,47 @@ class ItemSelectionTests extends RfqApiTest {
         assertThat(row(SECOND)).isEqualTo(other);
     }
 
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "2.000 | 박스 | EA  | ,'packageRule':{'unit':'BOX','qty':'10.000'} | 20.000",
+                "2.000 | 박스 | EA  | ,'packageRule':{'unit':'BX','qty':'10.000'}  | 20.000",
+                "30.000| 개   | EA  |                                             | 30.000",
+                "2.000 | BOX  | BX  |                                             | 2.000",
+                "2.000 | 롤   | RL  |                                             | 2.000",
+                "2.000 | 세트 | SET |                                             | 2.000"
+            })
+    void savesErpQuantitiesWithoutReplacingTheRequestedUnits(
+            String qty, String unit, String orderUnit, String pack, String erpQty) {
+        jdbc.sql(
+                        "UPDATE venfit.purchase_request_line SET requested_qty = ?::numeric, requested_uom = ? WHERE line_no = 1")
+                .params(qty, unit)
+                .update();
+        ADAPTER.items = item("A", "'orderUnit':'" + orderUnit + "'" + (pack == null ? "" : pack));
+
+        var reply = select("1", "{'itemCode':'A'}");
+        assertThat(reply.status()).as(reply.toString()).isEqualTo(200);
+        var line = savedDraft().path("lines").get(0);
+        assertThat(line.path("lineStatus").asString()).isEqualTo("READY");
+        assertThat(line.path("requestedQty").asString()).isEqualTo(qty);
+        assertThat(line.path("requestedUom").asString()).isEqualTo(unit);
+        assertThat(line.path("erpQty").asString()).isEqualTo(erpQty);
+        assertThat(line.path("erpUom").asString()).isEqualTo(orderUnit);
+        var evidence = line.path("conversionEvidence");
+        assertThat(evidence.path("fromUnit").asString()).isEqualTo(unit);
+        assertThat(evidence.path("toUnit").asString()).isEqualTo(orderUnit);
+        assertThat(reply.data().path("line").path("conversionEvidence")).isEqualTo(evidence);
+    }
+
     /** 보류여도 코드는 남고, 반올림한 수량은 저장하지 않는다. */
     @ParameterizedTest
     @CsvSource(
             delimiter = '|',
             quoteCharacter = '~',
             value = {
+                "2   | 박스 | 'orderUnit':'EA'                                                                         | CONVERSION_UNKNOWN",
+                "2   | 묶음 | 'orderUnit':'EA','packageRule':{'unit':'BOX','qty':'10.000'}                            | CONVERSION_UNKNOWN",
                 "3   | ROLL | 'orderUnit':'M'                                                                          | CONVERSION_UNKNOWN",
                 "3   | ROLL | 'packageRule':{'unit':'ROLL','qty':'50.000'}                                             | UNIT_UNKNOWN",
                 "0.5 | M    | 'orderUnit':'M'                                                                          | PRECISION_UNKNOWN",
@@ -138,7 +173,7 @@ class ItemSelectionTests extends RfqApiTest {
         var manual =
                 select(
                         "3",
-                        "{'itemCode':'B','manualConversion':{'quantityPerUnit':'100.000','unit':'EA'}}");
+                        "{'itemCode':'B','manualConversion':{'quantityPerUnit':'100.000','unit':'개'}}");
         assertThat(manual.data().path("line"))
                 .isEqualTo(
                         tree(

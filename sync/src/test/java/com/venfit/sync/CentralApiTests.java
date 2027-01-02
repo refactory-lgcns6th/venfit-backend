@@ -86,6 +86,14 @@ class CentralApiTests {
     }
 
     @Test
+    void requiresAcceptedEvenWithMatchingBody() {
+        server.createContext("/signals", exchange -> answer(exchange, true, "{\"received\":1}"));
+        assertThatThrownBy(() -> api.post("/signals", "{}".getBytes()))
+                .isInstanceOf(SyncException.class)
+                .hasMessageContaining("HTTP 200");
+    }
+
+    @Test
     void refusesPlainHttp() {
         assertThatThrownBy(() ->
                         new SyncProperties(

@@ -49,7 +49,7 @@
 
    업무 표가 `src/main`에 들어오면 `./gradlew bootRun`으로 띄운다. `local` 프로필로 개발용 `venfit`에 붙는다.
 
-   API는 `http://localhost:8080/swagger-ui/index.html`에서 보고 바로 부를 수 있다. 오른쪽 위에서 업무 API(`user-api`)와 도구 API(`tool-api`)를 고른다. `bootRun`에서는 먼저 로그인해야 업무 API가 불리고, 도구 API는 8081로만 받으므로 보기만 한다. 배포에서는 꺼져 있다(`SWAGGER_ENABLED`). API 기준은 API 명세서다.
+   API는 `http://localhost:8080/swagger-ui/index.html`에서 보고 바로 부를 수 있다. 오른쪽 위에서 업무 API(`user-api`)와 도구 API(`tool-api`)를 고른다. `bootRun`에서는 먼저 로그인해야 업무 API가 불리고, 도구 API는 8081로만 받으므로 보기만 한다. 배포 이미지에는 들어가지 않는다. API 기준은 API 명세서다.
 
 7. **상태 확인**
 

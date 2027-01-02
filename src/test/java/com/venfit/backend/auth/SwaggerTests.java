@@ -57,7 +57,7 @@ class SwaggerTests {
     }
 
     @Nested
-    @TestPropertySource(properties = "SWAGGER_ENABLED=true")
+    @TestPropertySource(properties = "springdoc.api-docs.enabled=true")
     class Enabled {
 
         @Test

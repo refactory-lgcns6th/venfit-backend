@@ -19,6 +19,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -127,14 +129,35 @@ class TermResolveTests extends RfqApiTest {
         assertThat(queries.getLast().path("k").asInt()).isOne();
     }
 
-    @Test
-    void rejectsMixedBundlesBeforeEmbedding() throws Exception {
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"bundle_version\":48,\"model_id\":\"m\",\"dimension\":4}",
+                "{\"bundle_version\":\"wrong\"}",
+                "{\"bundle_version\":47}",
+                "{\"bundle_version\":47,\"dimension\":4}",
+                "{\"bundle_version\":47,\"model_id\":\"m\"}",
+                "{\"bundle_version\":47,\"model_id\":\"m\",\"dimension\":\"wrong\"}",
+                "{\"bundle_version\":47,\"model_id\":\"m\",\"dimension\":0}",
+                "{\"bundle_version\":47,\"model_id\":\"m\",\"dimension\":4294967300}"
+            })
+    void rejectsInconsistentMirrorBeforeEmbedding(String meta) throws Exception {
         jdbc.sql(
-                        "UPDATE venfit.app_config SET value = '{\"bundle_version\":48}' WHERE config_key = 'mirror/applied/aurora'")
+                        "UPDATE venfit.app_config SET value = ?::jsonb WHERE config_key = 'mirror/applied/elasticsearch'")
+                .param(meta)
                 .update();
         mvc.perform(resolveCall(systemRun("QUOTE_EXTRACT"), "quotation", "{\"text\":\"밸브\"}"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.error.code").value("SEARCH_UNAVAILABLE"));
+        verify(embeddings, never()).embed(any());
+    }
+
+    @Test
+    void rejectsDifferentModelBeforeEmbedding() throws Exception {
+        when(embeddings.modelId()).thenReturn("different");
+        mvc.perform(resolveCall(systemRun("QUOTE_EXTRACT"), "quotation", "{\"text\":\"밸브\"}"))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error.code").value("EMBEDDING_MODEL_MISMATCH"));
         verify(embeddings, never()).embed(any());
     }
 

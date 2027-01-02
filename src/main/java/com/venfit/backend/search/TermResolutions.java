@@ -44,7 +44,7 @@ class TermResolutions {
 
     record Resolved(Long bundleVersion, List<Candidate> candidates) {}
 
-    private record MirrorMeta(Long bundleVersion, String modelId, Integer dimension) {}
+    private record MirrorMeta(long bundleVersion, String modelId, int dimension) {}
 
     private record ExpressionRow(
             UUID termId, String rawText, String expressionType, String definition) {}
@@ -98,8 +98,8 @@ class TermResolutions {
             throw unavailable("임베딩 모델 미설정");
         }
         MirrorMeta meta = mirrorMeta();
-        if (meta.modelId() != null && !meta.modelId().equals(embeddings.modelId())
-                || meta.dimension() != null && meta.dimension() != embeddings.dimension()) {
+        if (!meta.modelId().equals(embeddings.modelId())
+                || meta.dimension() != embeddings.dimension()) {
             throw new ApiException(
                     ErrorCode.EMBEDDING_MODEL_MISMATCH, "임베딩 모델 또는 차원이 중앙 기준과 다릅니다.");
         }
@@ -215,8 +215,8 @@ class TermResolutions {
                         .query((rs, i) ->
                                 Map.entry(rs.getString("config_key"), rs.getString("value")))
                         .list();
-        JsonNode es = null;
-        JsonNode aurora = null;
+        JsonNode es = json.missingNode();
+        JsonNode aurora = json.missingNode();
         for (var entry : rows) {
             JsonNode node = json.readTree(entry.getValue());
             if ("mirror/applied/elasticsearch".equals(entry.getKey())) {
@@ -225,41 +225,31 @@ class TermResolutions {
                 aurora = node;
             }
         }
-        Long version = longValue(es, "bundle_version");
-        if (version == null || !version.equals(longValue(aurora, "bundle_version"))) {
+        long version = bundleVersion(es);
+        if (version != bundleVersion(aurora)) {
             throw unavailable("표현과 검색 색인의 판본을 확인할 수 없음");
         }
-        String modelId = textValue(es, "model_id");
-        if (modelId == null) {
-            modelId = textValue(es, "embedding_model");
+        JsonNode model = es.path(es.hasNonNull("model_id") ? "model_id" : "embedding_model");
+        JsonNode dimension =
+                es.path(es.hasNonNull("dimension") ? "dimension" : "embedding_dimension");
+        if (!model.isString()
+                || !StringUtils.hasText(model.stringValue())
+                || !dimension.isIntegralNumber()
+                || !dimension.canConvertToInt()
+                || dimension.intValue() <= 0) {
+            throw unavailable("색인의 임베딩 모델 또는 차원을 확인할 수 없음");
         }
-        Integer dimension = intValue(es, "dimension");
-        if (dimension == null) {
-            dimension = intValue(es, "embedding_dimension");
-        }
-        return new MirrorMeta(version, modelId, dimension);
+        return new MirrorMeta(version, model.stringValue().trim(), dimension.intValue());
     }
 
-    private static Long longValue(JsonNode node, String field) {
-        if (node == null || !node.hasNonNull(field)) {
-            return null;
+    private static long bundleVersion(JsonNode node) {
+        JsonNode version = node.path("bundle_version");
+        if (!version.isIntegralNumber()
+                || !version.canConvertToLong()
+                || version.longValue() <= 0) {
+            throw unavailable("적용한 판본을 확인할 수 없음");
         }
-        return node.path(field).longValue();
-    }
-
-    private static Integer intValue(JsonNode node, String field) {
-        if (node == null || !node.hasNonNull(field)) {
-            return null;
-        }
-        return node.path(field).intValue();
-    }
-
-    private static String textValue(JsonNode node, String field) {
-        if (node == null || !node.hasNonNull(field)) {
-            return null;
-        }
-        String text = node.path(field).asString();
-        return StringUtils.hasText(text) ? text.trim() : null;
+        return version.longValue();
     }
 
     private static ApiException invalid(String field) {

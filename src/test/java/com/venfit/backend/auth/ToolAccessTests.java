@@ -450,6 +450,30 @@ class ToolAccessTests {
                                 .header("X-Pr-Line-Id", LINE)));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "rfq-vendors/{id}/rfq, 404, NOT_FOUND",
+        "mail-drafts/{id}, 403, ACTION_NOT_ALLOWED",
+        "rfq-vendors/{id}/negotiation-targets, 403, ACTION_NOT_ALLOWED"
+    })
+    void automaticReminderCanLookUpOnlyTheRfq(String path, int expectedStatus, String code)
+            throws Exception {
+        UUID run = run("RUNNING", "SYSTEM", LINE, "SCHEDULE", "REMINDER_DRAFT");
+        var result =
+                mvc.perform(
+                        onToolPort(
+                                get("/tools/v1/" + path, UUID.randomUUID())
+                                        .header("Authorization", "Bearer agent-token")
+                                        .header("X-Run-Id", run)
+                                        .header("X-Agent-Id", "quotation")
+                                        .header("X-Pr-Line-Id", LINE)));
+        ToolRun acceptedRun =
+                expectedStatus == 404 ? new ToolRun(run, "REMINDER_DRAFT", "SYSTEM") : null;
+        result.andExpect(status().is(expectedStatus))
+                .andExpect(jsonPath("$.error.code").value(code))
+                .andExpect(request().attribute(ToolRun.NAME, (Object) acceptedRun));
+    }
+
     /** 자동 작업에 연 도구 전부. 도구를 더 열면 여기도 고친다. */
     @Test
     void automaticTasksOpenOnlyTheseTools() {
@@ -504,6 +528,9 @@ class ToolAccessTests {
                                         List.of("VENDOR_RECOMMEND")),
                                 Map.entry(
                                         "[POST] [/tools/v1/mail-drafts]",
+                                        List.of("REMINDER_DRAFT")),
+                                Map.entry(
+                                        "[GET] [/tools/v1/rfq-vendors/{rfqVendorId}/rfq]",
                                         List.of("REMINDER_DRAFT")),
                                 Map.entry(
                                         "[GET] [/tools/v1/rfqs/{rfqId}/replies]",

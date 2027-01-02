@@ -12,6 +12,7 @@ import com.venfit.backend.negotiation.TargetRanges.Range;
 import com.venfit.backend.negotiation.TargetRanges.RangeRequest;
 import jakarta.validation.Valid;
 import java.util.UUID;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 /** 협상 에이전트 도구 API. 대상 품목행만 대조한다. */
 @RestController
@@ -58,6 +60,13 @@ class NegotiationToolController {
             @PathVariable UUID rfqVendorId,
             @Valid @RequestBody Proposal request) {
         return new Data<>(targets.propose(run, lineId, rfqVendorId, request));
+    }
+
+    /** T-37 */
+    @ToolCallers(Agent.NEGOTIATION)
+    @GetMapping("/rfq-vendors/{rfqVendorId}/negotiation-targets")
+    Data<JsonNode> targets(@RequestHeader(LINE) UUID lineId, @PathVariable UUID rfqVendorId) {
+        return new Data<>(targets.forAgent(lineId, rfqVendorId));
     }
 
     /** T-20 */

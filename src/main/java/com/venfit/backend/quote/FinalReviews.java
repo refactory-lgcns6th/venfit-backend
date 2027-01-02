@@ -4,6 +4,8 @@ import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.ErrorCode;
 import com.venfit.backend.common.Page;
+import com.venfit.backend.common.Tasks;
+import com.venfit.backend.common.Tasks.TaskCommand;
 import com.venfit.backend.quote.QuoteSupport.LineInfo;
 import com.venfit.backend.rfq.RfqLines;
 import com.venfit.backend.rfq.RfqTargets;
@@ -56,11 +58,13 @@ public class FinalReviews {
     private final JdbcClient jdbc;
     private final QuoteSupport support;
     private final QuoteComparisons comparisons;
+    private final Tasks tasks;
 
-    FinalReviews(JdbcClient jdbc, QuoteSupport support, QuoteComparisons comparisons) {
+    FinalReviews(JdbcClient jdbc, QuoteSupport support, QuoteComparisons comparisons, Tasks tasks) {
         this.jdbc = jdbc;
         this.support = support;
         this.comparisons = comparisons;
+        this.tasks = tasks;
     }
 
     /** U-090: 최종 검토판 생성. 추천만으로 업체를 확정하지 않는다. */
@@ -129,6 +133,14 @@ public class FinalReviews {
                         Map.of(),
                         null,
                         false);
+        tasks.enqueue(
+                new TaskCommand(
+                        "USER_ACTION",
+                        reviewId.toString(),
+                        "FINAL_REVIEW",
+                        lineId,
+                        buyer.empNo(),
+                        Map.of("quoteComparisonId", req.basisQuoteComparisonId())));
         return loadDetailById(reviewId, tenantId);
     }
 

@@ -9,6 +9,8 @@ import com.venfit.backend.IntegrationTest;
 import com.venfit.backend.common.ApiException;
 import com.venfit.backend.common.ErrorCode;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -23,6 +25,17 @@ class SpecSchemaTests {
     @Autowired MockMvc mvc;
     @Autowired JdbcClient jdbc;
     @Autowired SpecSchemas schemas;
+
+    @BeforeEach
+    @AfterEach
+    void cleanSpecSchemas() {
+        jdbc.sql(
+                        "DELETE FROM common_mirror.graph_spec_schema WHERE graph_schema_version_id IN (90001, 90002, 90003, 90010)")
+                .update();
+        jdbc.sql(
+                        "DELETE FROM common_mirror.graph_schema_version WHERE graph_schema_version_id IN (90001, 90002, 90003, 90010)")
+                .update();
+    }
 
     @Test
     void returnsLatestVersionWithExactSpecFieldsAndOmitsAbsentOptionals() throws Exception {

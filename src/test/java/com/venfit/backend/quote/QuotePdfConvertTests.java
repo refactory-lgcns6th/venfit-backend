@@ -218,6 +218,90 @@ class QuotePdfConvertTests {
         }
     }
 
+    @Test
+    void onlyShowsFailureOfCurrentPdfAndLatestAttempt() throws Exception {
+        String notice = "암호나 보안 설정이 걸린 PDF입니다.";
+        Logger logger = (Logger) LoggerFactory.getLogger("com.venfit.backend");
+        var logs = new ListAppender<ILoggingEvent>();
+        logs.start();
+        logger.addAppender(logs);
+        try (var server =
+                startServer((ex, call) ->
+                        sendJson(
+                                ex,
+                                422,
+                                json.writeValueAsString(
+                                        Map.of("error", Map.of("message", notice)))))) {
+            var extractions = with(new PdfQuoteConverter(server.url(), converterTokenFile, json));
+            UUID first = pdf(SAMPLE_PDF);
+            UUID second = pdf(SAMPLE_PDF);
+            UUID quote = quotes.open(reply("회신", first, second));
+            quotes.selectSource(quote, new Quotes.SourceSelectionRequest(first));
+            assertThat(extractions.runNext()).isTrue();
+            assertThat(quotes.detail(quote).conversionFailure())
+                    .isEqualTo(new Quotes.ConversionFailure("UNREADABLE_PDF", notice));
+            assertThat(logs.list)
+                    .isNotEmpty()
+                    .allSatisfy(event -> assertThat(fullLogText(event)).doesNotContain(notice));
+
+            quotes.selectSource(quote, new Quotes.SourceSelectionRequest(second));
+            assertThat(json.writeValueAsString(quotes.detail(quote)))
+                    .doesNotContain("conversionFailure");
+            assertThat(extractions.runNext()).isTrue();
+            assertThat(quotes.detail(quote).conversionFailure()).isNotNull();
+
+            quotes.selectSource(quote, new Quotes.SourceSelectionRequest(second));
+            assertThat(
+                            with(
+                                            content -> {
+                                                throw QuoteCallException.status(400);
+                                            })
+                                    .runNext())
+                    .isTrue();
+            assertThat(quotes.detail(quote).conversionFailure()).isNull();
+
+            quotes.selectSource(quote, new Quotes.SourceSelectionRequest(first));
+            assertThat(with(content -> java.util.Optional.of(MARKDOWN)).runNext()).isTrue();
+            assertThat(quotes.detail(quote).convertStatus()).isEqualTo("CONVERTED");
+            assertThat(quotes.detail(quote).conversionFailure()).isNull();
+        } finally {
+            logger.detachAppender(logs);
+            logs.stop();
+        }
+    }
+
+    @Test
+    void limitsPageListAndRejectsUnapprovedMessages() throws Exception {
+        String longNotice = "글자를 읽지 못한 쪽이 있습니다: " + "10, ".repeat(30) + "11쪽";
+        var notice = new AtomicReference<>(longNotice);
+        try (var server =
+                startServer((ex, call) ->
+                        sendJson(
+                                ex,
+                                422,
+                                json.writeValueAsString(
+                                        Map.of("error", Map.of("message", notice.get())))))) {
+            var extractions = with(new PdfQuoteConverter(server.url(), converterTokenFile, json));
+            UUID quote = quotes.open(reply("회신", pdf(SAMPLE_PDF)));
+            assertThat(extractions.runNext()).isTrue();
+            assertThat(quotes.detail(quote).conversionFailure().message())
+                    .isEqualTo(longNotice.substring(0, 99) + "…");
+
+            notice.set("PDF의 내용을 읽지 못했습니다. secret.pdf");
+            UUID other = quotes.open(reply("다른 회신", pdf(SAMPLE_PDF)));
+            assertThat(extractions.runNext()).isTrue();
+            assertThat(taskReason(other)).isEqualTo("UNREADABLE_PDF");
+            assertThat(quotes.detail(other).conversionFailure()).isNull();
+            assertThat(
+                            jdbc.sql(
+                                            "SELECT result::text FROM venfit.task_run WHERE task = 'QUOTE_EXTRACT'")
+                                    .query(String.class)
+                                    .list())
+                    .allSatisfy(
+                            result -> assertThat(result).doesNotContain("secret.pdf", longNotice));
+        }
+    }
+
     /** 401·503(5xx)·연결 실패·토큰 읽기 실패는 재시도하고, 호출마다 토큰 파일을 다시 읽는다. */
     @Test
     void retriesOn401And503AndConnectionFailureAndRereadsToken() throws Exception {

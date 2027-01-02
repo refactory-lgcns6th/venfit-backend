@@ -82,37 +82,52 @@ class ToolGuard implements HandlerInterceptor {
             return true; // 없는 주소라 404로 끝난다
         }
         ToolCallers callers = method.getMethodAnnotation(ToolCallers.class);
+        boolean everyRun = callers != null && callers.everyRun();
         boolean requester = callers != null && callers.role() == Role.REQUESTER;
         UUID runId = id(request, "X-Run-Id");
         boolean lineOptional = requester || callers != null && callers.lineOptional();
         UUID lineId =
-                lineOptional ? optionalId(request, "X-Pr-Line-Id") : id(request, "X-Pr-Line-Id");
-        UUID requestId = requester ? optionalId(request, "X-Pr-Id") : null;
+                lineOptional || everyRun
+                        ? optionalId(request, "X-Pr-Line-Id")
+                        : id(request, "X-Pr-Line-Id");
+        UUID requestId = requester || everyRun ? optionalId(request, "X-Pr-Id") : null;
         Run run =
                 jdbc.sql(
                                 """
-                                SELECT t.start_kind, t.task, t.actor, t.status, t.purchase_request_line_id AS line_id, t.purchase_request_id AS request_id, c.channel, t.trace_id
+                                SELECT t.start_kind, t.task, t.actor, t.status,
+                                       COALESCE(t.purchase_request_line_id, CASE WHEN ? AND c.channel = 'BUYER' THEN c.purchase_request_line_id END) AS line_id,
+                                       t.purchase_request_id AS request_id, c.channel, t.trace_id
                                 FROM venfit.task_run t
                                 LEFT JOIN venfit.chat_message m ON m.chat_message_id = t.chat_message_id
                                 LEFT JOIN venfit.conversation c ON c.conversation_id = m.conversation_id AND c.tenant_id = t.tenant_id AND c.emp_no = t.actor
                                 WHERE t.task_run_id = ? AND t.tenant_id = ?\
                                 """)
-                        .params(runId, tenantId)
+                        .params(everyRun, runId, tenantId)
                         .query(Run.class)
                         .optional()
                         .orElseThrow(ToolGuard::notFound);
+        if (everyRun) {
+            requester = Role.REQUESTER.name().equals(run.channel());
+            lineOptional = run.channel() != null;
+            if (!lineOptional) {
+                id(request, "X-Pr-Line-Id"); // 채팅이 아니면 품목행이 있어야 한다
+            }
+        }
+        Role role = requester ? Role.REQUESTER : Role.BUYER;
         // 헤더를 빼도 실행에 연결된 대상은 확인한다
         if (lineOptional && lineId == null) {
             lineId = run.lineId();
         }
-        if (requester) {
+        if (requester || everyRun) {
             requestId = requestId == null ? run.requestId() : requestId;
         }
         if (!"RUNNING".equals(run.status()) && (callers == null || !callers.endedRuns())) {
             throw notAllowed("진행 중인 실행이 아닙니다.");
         }
         if (run.lineId() != null && !run.lineId().equals(lineId)
-                || requester && run.requestId() != null && !run.requestId().equals(requestId)) {
+                || (requester || everyRun)
+                        && run.requestId() != null
+                        && !run.requestId().equals(requestId)) {
             throw notFound();
         }
         String agent = request.getHeader("X-Agent-Id");
@@ -126,7 +141,7 @@ class ToolGuard implements HandlerInterceptor {
             throw notAllowed("이 작업을 맡은 에이전트가 아닙니다.");
         }
         // 두 역할을 모두 가진 직원도 다른 역할의 채팅에서는 쓸 수 없다
-        if (lineOptional && !callers.role().name().equals(run.channel())) {
+        if (lineOptional && !role.name().equals(run.channel())) {
             throw notAllowed((requester ? "요청자" : "구매 담당자") + " 채팅에서만 쓸 수 있는 도구입니다.");
         }
         if (SYSTEM.equals(run.actor())) {
@@ -139,10 +154,10 @@ class ToolGuard implements HandlerInterceptor {
                 throw notFound();
             }
         } else if (run.actor() == null
-                || !logins.roles(run.actor()).contains(callers.role())
+                || !logins.roles(run.actor()).contains(role)
                 || !owns(
                         run,
-                        requester ? requestId : run.requestId(),
+                        requester || everyRun ? requestId : run.requestId(),
                         lineId,
                         requester,
                         lineOptional)) {
@@ -151,6 +166,9 @@ class ToolGuard implements HandlerInterceptor {
         if (run.traceId() != null && !run.traceId().isBlank()) {
             MDC.put(RequestTrace.KEY, run.traceId());
             response.setHeader(RequestTrace.HEADER, run.traceId());
+        }
+        if (everyRun && lineId != null) {
+            request.setAttribute(ToolRun.LINE_ID, lineId);
         }
         request.setAttribute(ToolRun.NAME, new ToolRun(runId, run.task(), run.actor()));
         return true;

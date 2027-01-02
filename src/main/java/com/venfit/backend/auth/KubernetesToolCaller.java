@@ -19,9 +19,9 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.HttpServerErrorException;
-import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
 /** 쿠버네티스 TokenReview로 에이전트 파드의 서비스 계정 토큰인지 확인한다. */
 @Component
@@ -71,7 +71,9 @@ class KubernetesToolCaller implements ToolCaller {
     private Review reviewWithRetry(String token) {
         try {
             return review(token);
-        } catch (ResourceAccessException | HttpServerErrorException e) {
+        } catch (HttpClientErrorException e) {
+            throw e;
+        } catch (RestClientException e) {
             return review(token);
         }
     }

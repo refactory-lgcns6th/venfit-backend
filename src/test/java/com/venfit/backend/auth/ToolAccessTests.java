@@ -83,7 +83,7 @@ class ToolAccessTests {
 
     static HttpServer kubernetes;
 
-    /** 0이면 답하지 않고 연결을 끊는다. */
+    /** 0이면 답하지 않고, 1이면 본문을 보내다가 연결을 끊는다. */
     static volatile int reviewStatus;
 
     /** 남은 수만큼 먼저 500으로 답한다. */
@@ -146,7 +146,9 @@ class ToolAccessTests {
                     }
                     byte[] body = review.getBytes(StandardCharsets.UTF_8);
                     x.getResponseHeaders().add("Content-Type", "application/json");
-                    x.sendResponseHeaders(fails ? 500 : reviewStatus, body.length);
+                    boolean cut = reviewStatus == 1;
+                    x.sendResponseHeaders(
+                            fails ? 500 : cut ? 201 : reviewStatus, body.length + (cut ? 1 : 0));
                     x.getResponseBody().write(body);
                     x.close();
                 });
@@ -246,7 +248,7 @@ class ToolAccessTests {
     }
 
     @ParameterizedTest
-    @CsvSource({"401, 1", "403, 1", "500, 2", "0, 2"})
+    @CsvSource({"401, 1", "403, 1", "500, 2", "0, 2", "1, 2"})
     void toolsStopWhenTheCallerCannotBeChecked(int status, int calls, CapturedOutput output)
             throws Exception {
         reviewStatus = status;

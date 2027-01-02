@@ -107,8 +107,24 @@ public class FinalReviews {
         }
 
         support.requireUnselected(lineId, null);
+        Map<String, Object> earlyDecision =
+                earlyReason == null
+                        ? null
+                        : Map.of(
+                                "reason", earlyReason,
+                                "decidedBy", buyer.empNo(),
+                                "decidedAt", OffsetDateTime.now(ZoneOffset.UTC).toString());
         UUID reviewId =
-                createReviewRows(line, basis, pref, earlyReason, key, buyer.empNo(), Map.of());
+                createReviewRows(
+                        line,
+                        basis,
+                        pref,
+                        earlyDecision,
+                        key,
+                        buyer.empNo(),
+                        Map.of(),
+                        null,
+                        false);
         return loadDetailById(reviewId, tenantId);
     }
 
@@ -222,7 +238,8 @@ public class FinalReviews {
 
     /** T-21: 최종 검토판 추천 사유 반영. 순위와 기준은 코드가 정하고, 글의 수치·날짜는 비교표와 대조한다. */
     @Transactional
-    public PrepareResponse prepareForTool(UUID lineId, PrepareRequest req, UUID headerLineId) {
+    public PrepareResponse prepareForTool(
+            UUID lineId, PrepareRequest req, UUID headerLineId, UUID taskRunId) {
         RfqLines.requireSameLine(headerLineId, lineId);
         if (req == null || req.basisQuoteComparisonId() == null) {
             throw new ApiException(
@@ -293,38 +310,118 @@ public class FinalReviews {
                         latestReady.quoteComparisonId(), latestReady.versionNo());
             }
             support.requireUnselected(lineId, null);
-            int changed = 0;
-            for (Map.Entry<UUID, ExplanationPayload> e : explanationMap.entrySet()) {
-                List<String> ev = e.getValue().evidenceIds();
-                changed +=
-                        jdbc.sql(
-                                        """
-                                        UPDATE venfit.quote_comparison_row
-                                        SET reason = :reason, reason_evidence_ids = CAST(:evidence AS text[]), updated_at = clock_timestamp()
-                                        WHERE quote_comparison_id = :review AND rfq_vendor_id = :vendor
-                                          AND (reason IS DISTINCT FROM :reason OR reason_evidence_ids IS DISTINCT FROM CAST(:evidence AS text[]))\
-                                        """)
-                                .param("reason", e.getValue().text())
-                                .param("evidence", ev.isEmpty() ? null : ev.toArray(String[]::new))
-                                .param("review", latestReady.quoteComparisonId())
-                                .param("vendor", e.getKey())
-                                .update();
+            UUID previousId = latestReady.quoteComparisonId();
+            FinalReviewResponse previous = loadDetailById(previousId, tenantId);
+            Map<UUID, ExplanationPayload> saved = new LinkedHashMap<>();
+            ExplanationPayload empty = new ExplanationPayload(null, List.of());
+            for (FinalReviewRow row : previous.rows()) {
+                ExplanationPayload explanation =
+                        new ExplanationPayload(row.reason(), row.reasonEvidenceIds());
+                if (!empty.equals(explanation)) {
+                    saved.put(row.rfqVendorId(), explanation);
+                }
             }
-            if (changed > 0) {
-                // 담당자가 재확인한 것은 바뀌기 전의 설명이다.
-                jdbc.sql(
-                                "UPDATE venfit.quote_comparison SET fallback_ack_by = NULL, fallback_ack_at = NULL, updated_at = now() WHERE quote_comparison_id = ?")
-                        .param(latestReady.quoteComparisonId())
-                        .update();
+            explanationMap
+                    .entrySet()
+                    .removeIf(e -> e.getValue().equals(saved.getOrDefault(e.getKey(), empty)));
+            if (explanationMap.isEmpty()) {
+                return new PrepareResponse(previousId, latestReady.versionNo());
             }
-            return new PrepareResponse(latestReady.quoteComparisonId(), latestReady.versionNo());
+            if (saved.isEmpty()) {
+                UsageLink usage = findReviewUsage(tenantId, taskRunId, null);
+                fillReviewExplanations(previousId, explanationMap, usage);
+                return new PrepareResponse(previousId, latestReady.versionNo());
+            }
+
+            // 검토판 단위 사용 기록이므로 이전 설명을 남길 때는 대체 모델 표시도 보존한다.
+            boolean carryFallback =
+                    previous.isFallbackModel()
+                            && saved.keySet().stream()
+                                    .anyMatch(vendor -> !explanationMap.containsKey(vendor));
+            UsageLink usage =
+                    findReviewUsage(tenantId, taskRunId, carryFallback ? previousId : null);
+            saved.putAll(explanationMap);
+            UUID reviewId =
+                    createReviewRows(
+                            line,
+                            basis,
+                            pref,
+                            previous.earlyDecision(),
+                            null,
+                            "final-review.prepare",
+                            saved,
+                            usage,
+                            carryFallback && (usage == null || !usage.fallback()));
+            return prepareResponse(reviewId);
         }
 
         support.requireUnselected(lineId, null);
         requireEarlyReason(basis.quoteComparisonId(), null);
-        UUID reviewId =
+        UsageLink usage = findReviewUsage(tenantId, taskRunId, null);
+        return prepareResponse(
                 createReviewRows(
-                        line, basis, pref, null, null, "final-review.prepare", explanationMap);
+                        line,
+                        basis,
+                        pref,
+                        null,
+                        null,
+                        "final-review.prepare",
+                        explanationMap,
+                        usage,
+                        false));
+    }
+
+    private UsageLink findReviewUsage(UUID tenantId, UUID taskRunId, UUID previousId) {
+        return jdbc.sql(
+                        """
+                        SELECT llm_usage_id, is_fallback_model
+                        FROM venfit.llm_usage
+                        WHERE tenant_id = :tenant AND status = 'PASS'
+                          AND (task_run_id = :run
+                            OR (is_fallback_model AND llm_usage_id = (
+                                SELECT llm_usage_id FROM venfit.quote_comparison WHERE quote_comparison_id = :previous)))
+                        ORDER BY is_fallback_model DESC, (task_run_id = :run) DESC, created_at DESC, llm_usage_id DESC
+                        LIMIT 1\
+                        """)
+                .param("tenant", tenantId)
+                .param("run", taskRunId)
+                .param("previous", previousId)
+                .query((rs, i) ->
+                        new UsageLink(
+                                rs.getObject("llm_usage_id", UUID.class),
+                                rs.getBoolean("is_fallback_model")))
+                .optional()
+                .orElse(null);
+    }
+
+    private void fillReviewExplanations(
+            UUID reviewId, Map<UUID, ExplanationPayload> explanations, UsageLink usage) {
+        for (Map.Entry<UUID, ExplanationPayload> e : explanations.entrySet()) {
+            List<String> evidence = e.getValue().evidenceIds();
+            jdbc.sql(
+                            """
+                            UPDATE venfit.quote_comparison_row
+                            SET reason = ?, reason_evidence_ids = ?, updated_at = clock_timestamp()
+                            WHERE quote_comparison_id = ? AND rfq_vendor_id = ?\
+                            """)
+                    .params(
+                            e.getValue().text(),
+                            evidence.isEmpty() ? null : evidence.toArray(String[]::new),
+                            reviewId,
+                            e.getKey())
+                    .update();
+        }
+        jdbc.sql(
+                        """
+                        UPDATE venfit.quote_comparison
+                        SET llm_usage_id = ?, fallback_ack_by = NULL, fallback_ack_at = NULL, updated_at = now()
+                        WHERE quote_comparison_id = ?\
+                        """)
+                .params(usage == null ? null : usage.id(), reviewId)
+                .update();
+    }
+
+    private PrepareResponse prepareResponse(UUID reviewId) {
         int versionNo =
                 jdbc.sql(
                                 "SELECT version_no FROM venfit.quote_comparison WHERE quote_comparison_id = ?")
@@ -622,14 +719,16 @@ public class FinalReviews {
                         + "건으로 기본 순위를 적용했습니다.");
     }
 
-    UUID createReviewRows(
+    private UUID createReviewRows(
             LineInfo line,
             BasisComparison basis,
             Preference pref,
-            String earlyReason,
+            Object earlyDecision,
             String idempotencyKey,
             String actor,
-            Map<UUID, ExplanationPayload> explanations) {
+            Map<UUID, ExplanationPayload> explanations,
+            UsageLink usage,
+            boolean legacyFallback) {
         UUID tenantId = support.tenantId();
         List<BasisRow> basisRows = loadBasisRows(basis.quoteComparisonId());
         List<RankedRow> ranked = rankRows(basisRows, basis, pref.basis(), explanations);
@@ -662,12 +761,8 @@ public class FinalReviews {
             rankingBasisJson.put("idempotencyKey", idempotencyKey);
         }
 
-        Map<String, Object> earlyJson = null;
-        if (earlyReason != null) {
-            earlyJson = new LinkedHashMap<>();
-            earlyJson.put("reason", earlyReason);
-            earlyJson.put("decidedBy", actor);
-            earlyJson.put("decidedAt", OffsetDateTime.now(ZoneOffset.UTC).toString());
+        if (legacyFallback) {
+            rankingBasisJson.put("isFallbackModel", true);
         }
 
         UUID reviewId =
@@ -676,8 +771,8 @@ public class FinalReviews {
                                 INSERT INTO venfit.quote_comparison (
                                     tenant_id, purchase_request_line_id, version_no, kind,
                                     basis_qty, basis_uom, assumed_order_date, calendar_key, status,
-                                    ranking_basis, early_decision, requested_by, created_at, updated_at
-                                ) VALUES (?, ?, ?, 'FINAL_REVIEW', ?, ?, ?, ?, 'READY', ?::jsonb, ?::jsonb, ?, clock_timestamp(), clock_timestamp())
+                                    ranking_basis, early_decision, llm_usage_id, requested_by, created_at, updated_at
+                                ) VALUES (?, ?, ?, 'FINAL_REVIEW', ?, ?, ?, ?, 'READY', ?::jsonb, ?::jsonb, ?, ?, clock_timestamp(), clock_timestamp())
                                 RETURNING quote_comparison_id\
                                 """)
                         .params(
@@ -689,7 +784,8 @@ public class FinalReviews {
                                 basis.assumedOrderDate(),
                                 basis.calendarKey(),
                                 support.toJson(rankingBasisJson),
-                                support.toJson(earlyJson),
+                                support.toJson(earlyDecision),
+                                usage == null ? null : usage.id(),
                                 actor)
                         .query(UUID.class)
                         .single();
@@ -1082,6 +1178,8 @@ public class FinalReviews {
             boolean confirmed) {}
 
     record ExplanationPayload(String text, List<String> evidenceIds) {}
+
+    private record UsageLink(UUID id, boolean fallback) {}
 
     record BasisRow(
             UUID rfqVendorId,

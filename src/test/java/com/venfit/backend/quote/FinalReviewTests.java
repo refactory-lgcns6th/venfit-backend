@@ -9,6 +9,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.venfit.backend.IntegrationTest;
 import com.venfit.backend.common.CurrentUser;
 import com.venfit.backend.common.CurrentUser.Role;
+import com.venfit.backend.common.ToolRun;
+import com.venfit.backend.handoff.Handoffs;
 import com.venfit.backend.temp.TempCommon;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -673,7 +675,263 @@ class FinalReviewTests {
         assertThat(prepare(basis, setup.v14(), "납기 10일 만족")).isEqualTo("OK");
         assertThat(finalReviews.detailForBuyer(review).fallbackAckAt()).isNotNull();
         assertThat(prepare(basis, setup.v14(), "최종 금액 1위")).isEqualTo("OK");
-        assertThat(finalReviews.detailForBuyer(review).fallbackAckAt()).isNull();
+        UUID replacement =
+                finalReviews
+                        .listForBuyer(QuoteFixtures.LINE, true, null, null)
+                        .data()
+                        .getFirst()
+                        .quoteComparisonId();
+        assertThat(replacement).isNotEqualTo(review);
+        finalReviews.acknowledgeFallback(review);
+        assertThat(finalReviews.detailForBuyer(replacement).fallbackAckAt()).isNull();
+    }
+
+    @Test
+    void firstFillLinksFallbackUsageFromTheGuardedRunAndRequiresAcknowledgement() throws Exception {
+        var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now().minusDays(1));
+        extractFromResource(setup.v14(), "reply_V14.json", OffsetDateTime.now().minusDays(2));
+        UUID basis = createBasis();
+        var first =
+                finalReviews.createForBuyer(
+                        QuoteFixtures.LINE,
+                        UUID.randomUUID().toString(),
+                        new FinalReviews.FinalReviewRequest(basis, null));
+        finalReviews.acknowledgeFallback(first.quoteComparisonId());
+
+        UUID run = finalReviewRun();
+        UUID fallback = usage(run, QuoteFixtures.TENANT, true, "PASS", 3);
+        usage(run, QuoteFixtures.TENANT, false, "PASS", 2);
+        usage(run, QuoteFixtures.TENANT, true, "CHECK_FAILED", 1);
+        UUID otherRun = finalReviewRun();
+        usage(otherRun, QuoteFixtures.TENANT, true, "PASS", 0);
+        usage(run, UUID.randomUUID(), true, "PASS", 0);
+
+        var explanation =
+                new FinalReviews.ExplanationInput(setup.v14(), "Quote reviewed", List.of("mail"));
+        UUID review = prepareReview(run, otherRun, basis, explanation);
+        assertThat(review).isEqualTo(first.quoteComparisonId());
+        assertThat(linkedUsage(review)).isEqualTo(fallback);
+        mvc.perform(get("/api/v1/final-reviews/{id}", review))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.isFallbackModel").value(true))
+                .andExpect(jsonPath("$.data.fallbackAckAt").doesNotExist());
+        expectSelectionConflict(review, setup.v14(), "FALLBACK_ACK_REQUIRED");
+
+        finalReviews.acknowledgeFallback(review);
+        assertThat(prepareReview(otherRun, run, basis, explanation)).isEqualTo(review);
+        assertThat(finalReviews.detailForBuyer(review).fallbackAckAt()).isNotNull();
+        assertThat(linkedUsage(review)).isEqualTo(fallback);
+    }
+
+    @Test
+    void revisionKeepsOtherExplanationsEarlyDecisionAndFallbackButRequiresItsOwnAcknowledgement()
+            throws Exception {
+        var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now().plusDays(1));
+        extractFromResource(setup.v14(), "reply_V14.json", OffsetDateTime.now().minusDays(1));
+        UUID basis = createBasis();
+        var request =
+                new FinalReviews.FinalReviewRequest(
+                        basis, new FinalReviews.EarlyDecisionInput("Proceed before the deadline"));
+        var first =
+                finalReviews.createForBuyer(
+                        QuoteFixtures.LINE, UUID.randomUUID().toString(), request);
+        UUID fallbackRun = finalReviewRun();
+        UUID fallback = usage(fallbackRun, QuoteFixtures.TENANT, true, "PASS", 0);
+        prepareReview(
+                fallbackRun,
+                fallbackRun,
+                basis,
+                new FinalReviews.ExplanationInput(setup.v14(), "Quote reviewed", List.of("mail")),
+                new FinalReviews.ExplanationInput(
+                        setup.v16(), "Awaiting quote", List.of("thread")));
+
+        UUID primaryRun = finalReviewRun();
+        usage(primaryRun, QuoteFixtures.TENANT, false, "PASS", 0);
+        UUID revised =
+                prepareReview(
+                        primaryRun,
+                        fallbackRun,
+                        basis,
+                        new FinalReviews.ExplanationInput(
+                                setup.v14(), "Quote reviewed", List.of("attachment")));
+        assertThat(revised).isNotEqualTo(first.quoteComparisonId());
+        finalReviews.acknowledgeFallback(first.quoteComparisonId());
+        var detail = finalReviews.detailForBuyer(revised);
+        assertThat(detail.earlyDecision()).isEqualTo(first.earlyDecision());
+        assertThat(detail.fallbackAckAt()).isNull();
+        assertThat(detail.isFallbackModel()).isTrue();
+        assertThat(linkedUsage(revised)).isEqualTo(fallback);
+        assertThat(detail.rows())
+                .anyMatch(row ->
+                        row.rfqVendorId().equals(setup.v16())
+                                && "Awaiting quote".equals(row.reason())
+                                && List.of("thread").equals(row.reasonEvidenceIds()));
+        assertThat(detail.rows())
+                .anyMatch(row ->
+                        row.rfqVendorId().equals(setup.v14())
+                                && List.of("attachment").equals(row.reasonEvidenceIds()));
+        expectSelectionConflict(first.quoteComparisonId(), setup.v14(), "REVIEW_VERSION_STALE");
+        expectSelectionConflict(revised, setup.v14(), "FALLBACK_ACK_REQUIRED");
+        assertThat(
+                        finalReviews
+                                .createForBuyer(
+                                        QuoteFixtures.LINE, UUID.randomUUID().toString(), request)
+                                .quoteComparisonId())
+                .isEqualTo(revised);
+
+        UUID added =
+                prepareReview(
+                        primaryRun,
+                        fallbackRun,
+                        basis,
+                        new FinalReviews.ExplanationInput(
+                                setup.v01(), "New vendor explanation", List.of()));
+        assertThat(added).isNotEqualTo(revised);
+        assertThat(finalReviews.detailForBuyer(added).rows())
+                .anyMatch(row ->
+                        row.rfqVendorId().equals(setup.v01())
+                                && "New vendor explanation".equals(row.reason()));
+
+        UUID replaced =
+                prepareReview(
+                        primaryRun,
+                        fallbackRun,
+                        basis,
+                        new FinalReviews.ExplanationInput(
+                                setup.v14(), "Updated quote explanation", List.of()),
+                        new FinalReviews.ExplanationInput(
+                                setup.v16(), "No quote received", List.of()),
+                        new FinalReviews.ExplanationInput(
+                                setup.v01(), "Updated vendor explanation", List.of()));
+        assertThat(replaced).isNotEqualTo(added);
+        assertThat(finalReviews.detailForBuyer(replaced).isFallbackModel()).isFalse();
+    }
+
+    @Test
+    void newReviewLinksLatestPrimaryPassAndIgnoresUnrelatedUsage() throws Exception {
+        var setup = QuoteFixtures.insertRfqAndThreeVendors(jdbc, OffsetDateTime.now().minusDays(1));
+        extractFromResource(setup.v14(), "reply_V14.json", OffsetDateTime.now().minusDays(2));
+        UUID basis = createBasis();
+        UUID run = finalReviewRun();
+        UUID unrelated = finalReviewRun();
+        usage(unrelated, QuoteFixtures.TENANT, true, "PASS", 0);
+        usage(run, UUID.randomUUID(), true, "PASS", 0);
+        usage(run, QuoteFixtures.TENANT, true, "CHECK_FAILED", 0);
+        usage(run, QuoteFixtures.TENANT, false, "PASS", 2);
+        UUID latest = usage(run, QuoteFixtures.TENANT, false, "PASS", 1);
+        UUID review =
+                prepareReview(
+                        run,
+                        unrelated,
+                        basis,
+                        new FinalReviews.ExplanationInput(
+                                setup.v14(), "Quote reviewed", List.of()));
+        assertThat(linkedUsage(review)).isEqualTo(latest);
+        mvc.perform(get("/api/v1/final-reviews/{id}", review))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.isFallbackModel").value(false));
+
+        UUID noUsage =
+                prepareReview(
+                        finalReviewRun(),
+                        unrelated,
+                        basis,
+                        new FinalReviews.ExplanationInput(
+                                setup.v14(), "Revised quote explanation", List.of()));
+        assertThat(noUsage).isNotEqualTo(review);
+        assertThat(linkedUsage(noUsage)).isNull();
+    }
+
+    private UUID createBasis() {
+        return comparisons
+                .compareForBuyer(
+                        QuoteFixtures.LINE,
+                        new QuoteComparisons.CompareRequest(LocalDate.of(2027, 1, 1), null))
+                .quoteComparisonId();
+    }
+
+    private UUID finalReviewRun() {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.task_run
+                            (tenant_id, start_kind, event_id, task, status, purchase_request_line_id, actor, started_at)
+                        VALUES (?, 'USER_ACTION', gen_random_uuid()::text, 'FINAL_REVIEW', 'RUNNING', ?, 'P20101', now())
+                        RETURNING task_run_id\
+                        """)
+                .params(QuoteFixtures.TENANT, QuoteFixtures.LINE)
+                .query(UUID.class)
+                .single();
+    }
+
+    private UUID usage(UUID run, UUID tenant, boolean fallback, String status, int minutesAgo) {
+        return jdbc.sql(
+                        """
+                        INSERT INTO venfit.llm_usage
+                            (tenant_id, task_run_id, judgment_name, agent, model_id, model_tier, model_policy_version,
+                             region, is_fallback_model, prompt_version, input_hash, status, estimated_cost_usd, created_at)
+                        VALUES (?, ?, 'test-judgment', 'handoff', 'test-model', 'MID', 1, 'local', ?, '1',
+                                gen_random_uuid()::text, ?, 0, now() - make_interval(mins => ?))
+                        RETURNING llm_usage_id\
+                        """)
+                .params(tenant, run, fallback, status, minutesAgo)
+                .query(UUID.class)
+                .single();
+    }
+
+    private UUID linkedUsage(UUID review) {
+        return jdbc.sql(
+                        "SELECT llm_usage_id FROM venfit.quote_comparison WHERE quote_comparison_id = ?")
+                .param(review)
+                .query(UUID.class)
+                .optional()
+                .orElse(null);
+    }
+
+    private UUID prepareReview(
+            UUID run, UUID headerRun, UUID basis, FinalReviews.ExplanationInput... explanations)
+            throws Exception {
+        var result =
+                mvc.perform(
+                                post(
+                                                "/tools/v1/purchase-request-lines/{id}/final-reviews",
+                                                QuoteFixtures.LINE)
+                                        .header("X-Pr-Line-Id", QuoteFixtures.LINE)
+                                        .header("X-Run-Id", headerRun)
+                                        .requestAttr(
+                                                ToolRun.NAME,
+                                                new ToolRun(run, "FINAL_REVIEW", "P20101"))
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(
+                                                json.writeValueAsString(
+                                                        new FinalReviews.PrepareRequest(
+                                                                basis, List.of(explanations)))))
+                        .andExpect(status().isOk())
+                        .andReturn();
+        return UUID.fromString(
+                json.readTree(result.getResponse().getContentAsString())
+                        .path("data")
+                        .path("quoteComparisonId")
+                        .stringValue());
+    }
+
+    private void expectSelectionConflict(UUID review, UUID vendor, String code) throws Exception {
+        mvc.perform(
+                        post(
+                                        "/api/v1/purchase-request-lines/{id}/erp-transfers",
+                                        QuoteFixtures.LINE)
+                                .header("Idempotency-Key", UUID.randomUUID().toString())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        json.writeValueAsString(
+                                                new Handoffs.SelectRequest(
+                                                        review,
+                                                        vendor,
+                                                        "Selection",
+                                                        UUID.randomUUID(),
+                                                        1,
+                                                        "a".repeat(64)))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value(code));
     }
 
     @Test
@@ -879,7 +1137,8 @@ class FinalReviewTests {
                     new FinalReviews.PrepareRequest(
                             basis,
                             List.of(new FinalReviews.ExplanationInput(vendor, text, List.of()))),
-                    QuoteFixtures.LINE);
+                    QuoteFixtures.LINE,
+                    UUID.randomUUID());
             return "OK";
         } catch (com.venfit.backend.common.ApiException e) {
             return e.code().name();
